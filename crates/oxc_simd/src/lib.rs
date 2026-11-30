@@ -35,4 +35,4 @@ mod simd;
 
 pub use cpu::{Avx2, Avx512, BASELINE, Cpu, DynCpu, Generic, Neon};
 pub use prefetch::prefetch;
-pub use simd::{Operand512, Vec128, Vec256, Vec512, VecData128, VecData256, VecData512};
+pub use simd::{Vec128, Vec256, Vec512, VecData128, VecData256, VecData512};

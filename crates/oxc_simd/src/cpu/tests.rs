@@ -458,15 +458,9 @@ fn quadruple_neon(_cpu: Neon, x: u32) -> u32 {
 }
 
 /// `Avx512` has no version of its own, so uses the AVX2 one.
-#[cfg_attr(
-    not(target_arch = "x86_64"),
-    expect(
-        unreachable_code,
-        reason = "this crate can see `Avx2` is uninhabited, so `avx2()` never returns"
-    )
-)]
 fn quadruple(x: u32, cpu: impl Cpu) -> u32 {
     match DynCpu::from(cpu) {
+        #[cfg(target_arch = "x86_64")]
         DynCpu::Avx512(cpu) => quadruple_avx2(cpu.avx2(), x),
         DynCpu::Avx2(cpu) => quadruple_avx2(cpu, x),
         DynCpu::Neon(cpu) => quadruple_neon(cpu, x),
@@ -487,15 +481,9 @@ fn is_zero_neon(v: Vec128<Neon>) -> bool {
     v.is_zero()
 }
 
-#[cfg_attr(
-    not(target_arch = "x86_64"),
-    expect(
-        unreachable_code,
-        reason = "this crate can see `Avx2` is uninhabited, so `avx2()` never returns"
-    )
-)]
 fn is_zero(cpu: impl Cpu) -> bool {
     match DynCpu::from(cpu) {
+        #[cfg(target_arch = "x86_64")]
         DynCpu::Avx512(cpu) => is_zero_avx2(Vec128::splat(0, cpu.avx2())),
         DynCpu::Avx2(cpu) => is_zero_avx2(Vec128::splat(0, cpu)),
         DynCpu::Neon(cpu) => is_zero_neon(Vec128::splat(0, cpu)),
@@ -518,15 +506,9 @@ fn add_if_zero_neon(x: u32, v: Vec256<Neon>, y: u32) -> u32 {
     if v.into_halves().0.is_zero() { x + y } else { x }
 }
 
-#[cfg_attr(
-    not(target_arch = "x86_64"),
-    expect(
-        unreachable_code,
-        reason = "this crate can see `Avx2` is uninhabited, so `avx2()` never returns"
-    )
-)]
 fn add_if_zero(x: u32, y: u32, cpu: impl Cpu) -> u32 {
     match DynCpu::from(cpu) {
+        #[cfg(target_arch = "x86_64")]
         DynCpu::Avx512(cpu) => add_if_zero_avx2(x, Vec256::splat(0, cpu.avx2()), y),
         DynCpu::Avx2(cpu) => add_if_zero_avx2(x, Vec256::splat(0, cpu), y),
         DynCpu::Neon(cpu) => add_if_zero_neon(x, Vec256::splat(0, cpu), y),

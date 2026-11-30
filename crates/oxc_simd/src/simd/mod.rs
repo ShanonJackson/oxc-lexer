@@ -111,7 +111,7 @@ mod vec512;
 pub use data::{VecData128, VecData256, VecData512};
 pub use vec128::Vec128;
 pub use vec256::Vec256;
-pub use vec512::{Operand512, Vec512};
+pub use vec512::Vec512;
 
 use vec256::Vec256Inner;
 
