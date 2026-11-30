@@ -14,12 +14,15 @@ use crate::{
 
 /// Ask the CPU to fetch the cache line containing `ptr` into all levels of the cache.
 ///
-/// Only a hint. Only AVX2 has an implementation. On other CPUs, it does nothing.
+/// Only a hint. Only x86_64 has an implementation (the AVX2 one, which AVX-512 uses too).
+/// On other CPUs, it does nothing.
 #[cpu_multiversion]
 #[inline(always)]
 pub fn prefetch(ptr: *const u8, cpu: impl Cpu) {
-    if let DynCpu::Avx2(cpu) = DynCpu::from(cpu) {
-        prefetch_avx2(ptr, cpu);
+    match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => prefetch_avx2(ptr, cpu.avx2()),
+        DynCpu::Avx2(cpu) => prefetch_avx2(ptr, cpu),
+        DynCpu::Neon(_) | DynCpu::Generic(_) => {}
     }
 }
 

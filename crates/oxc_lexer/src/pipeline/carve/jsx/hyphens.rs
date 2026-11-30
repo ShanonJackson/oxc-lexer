@@ -14,8 +14,9 @@ use crate::pipeline::{bitmap::Bitmaps, source::Source};
 #[inline(always)]
 pub(super) fn jsx_glue_hyphens(src: Source, bitmaps: &Bitmaps, a: usize, b: usize, cpu: impl Cpu) {
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => jsx_glue_hyphens_avx2(src, bitmaps, a, b, cpu.avx2()),
         DynCpu::Avx2(cpu) => jsx_glue_hyphens_avx2(src, bitmaps, a, b, cpu),
-        _ => jsx_glue_hyphens_generic(src, bitmaps, a, b),
+        DynCpu::Neon(_) | DynCpu::Generic(_) => jsx_glue_hyphens_generic(src, bitmaps, a, b),
     }
 }
 

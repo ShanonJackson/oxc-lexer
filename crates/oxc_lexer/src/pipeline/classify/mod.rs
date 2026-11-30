@@ -76,6 +76,7 @@ pub(super) fn classify(src: Source, ts: bool, mut planes: Planes, cpu: impl Cpu)
     planes.clear_block(src.block_count());
     let (blocks, _) = src.padded().as_chunks::<64>();
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => classify_avx2(ts, blocks, src.len(), planes, cpu.avx2()),
         DynCpu::Avx2(cpu) => classify_avx2(ts, blocks, src.len(), planes, cpu),
         DynCpu::Neon(cpu) => classify_neon(ts, blocks, src.len(), planes, cpu),
         DynCpu::Generic(_) => classify_generic(ts, blocks, src.len(), planes),

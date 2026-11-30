@@ -26,6 +26,7 @@ pub(super) fn scan_block_comment(
     cpu: impl Cpu,
 ) -> (usize, bool, Option<u32>) {
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => scan_block_comment_avx2(src, i, cpu.avx2()),
         DynCpu::Avx2(cpu) => scan_block_comment_avx2(src, i, cpu),
         DynCpu::Neon(cpu) => scan_block_comment_neon(src, i, cpu),
         DynCpu::Generic(_) => scan_block_comment_generic(src, i),
@@ -38,6 +39,7 @@ pub(super) fn scan_block_comment(
 #[inline(always)]
 pub(super) fn scan_line_comment(src: Source, i: usize, cpu: impl Cpu) -> (usize, Option<u32>) {
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => scan_line_comment_avx2(src, i, cpu.avx2()),
         DynCpu::Avx2(cpu) => scan_line_comment_avx2(src, i, cpu),
         DynCpu::Neon(cpu) => scan_line_comment_neon(src, i, cpu),
         DynCpu::Generic(_) => scan_line_comment_generic(src, i),

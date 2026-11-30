@@ -242,9 +242,10 @@ impl Multiversion<'_> {
         }
     }
 
-    /// The entry points for all the feature sets: `__avx2`, `__neon` and `__generic`.
+    /// The entry points for all the feature sets: `__avx512`, `__avx2`, `__neon` and `__generic`.
     ///
-    /// They all exist on every platform. `__avx2` only has AVX2's target features on x86_64,
+    /// They all exist on every platform. `__avx512` and `__avx2` only have their target features
+    /// on x86_64,
     /// and `__neon` only has Neon's on aarch64. See [`entry_point`] for what they do elsewhere.
     ///
     /// [`entry_point`]: Self::entry_point
@@ -259,7 +260,7 @@ impl Multiversion<'_> {
     /// before calling `__impl`. It can never be called there. See the docs on `cpu_multiversion`
     /// for why. That's:
     ///
-    /// - `__avx2` on platforms other than x86_64
+    /// - `__avx512` and `__avx2` on platforms other than x86_64
     /// - `__neon` on platforms other than aarch64
     /// - `__neon` on aarch64 with Neon disabled at compile time
     /// - `__generic` where a SIMD feature set is enabled at compile time
@@ -320,8 +321,8 @@ impl Multiversion<'_> {
             let variant = cpu.variant();
             let call = self.call(cpu.lower_name());
 
-            // SAFETY: `Avx2` and `Neon` types guarantee the CPU supports the features their
-            // entry points use. `__generic` only has `#[target_feature(enable = "sse2")]`
+            // SAFETY: `Avx512`, `Avx2` and `Neon` types guarantee the CPU supports the features
+            // their entry points use. `__generic` only has `#[target_feature(enable = "sse2")]`
             // when SSE2 is enabled for the whole crate, so the CPU supports it.
             quote! {
                 #variant(#cpu_name) => unsafe { #call },
