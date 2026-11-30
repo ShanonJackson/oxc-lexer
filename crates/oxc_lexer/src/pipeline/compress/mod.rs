@@ -11,6 +11,7 @@ use crate::{
 use crate::pipeline::{bitmap::Bitmap, kinds::Kinds, lanes::Lanes, lex::Lex};
 
 mod avx2;
+mod avx512;
 mod common;
 mod generic;
 mod neon;
@@ -20,6 +21,7 @@ mod pair_luts;
 mod tests;
 
 use avx2::{build_spans_avx2, compress_blocks_avx2, lanes_post_avx2};
+use avx512::compress_blocks_avx512;
 use generic::{build_spans_generic, compress_blocks_generic, lanes_post_generic};
 use neon::{build_spans_neon, compress_blocks_neon, lanes_post_neon};
 
@@ -103,7 +105,7 @@ fn compress_blocks(
 ) -> usize {
     match DynCpu::from(cpu) {
         DynCpu::Avx512(cpu) => {
-            compress_blocks_avx2(token_start, kinds, b0, b1, starts, stage_kinds, cpu.avx2())
+            compress_blocks_avx512(token_start, kinds, b0, b1, starts, stage_kinds, cpu)
         }
         DynCpu::Avx2(cpu) => {
             compress_blocks_avx2(token_start, kinds, b0, b1, starts, stage_kinds, cpu)
