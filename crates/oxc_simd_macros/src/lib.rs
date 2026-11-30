@@ -428,8 +428,7 @@ pub fn cpu_version(args: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// `DynCpu::for_each_supported` calls the inner function with the feature set
-/// `DynCpu::detect` returns, then with the generic one, if it's different.
+/// `DynCpu::for_each_supported` calls the inner function with each feature set this CPU supports:
 ///
 /// - On an x86_64 CPU with AVX-512, that's AVX-512, then AVX2, then generic.
 /// - On an x86_64 CPU with AVX2 but not AVX-512, that's AVX2, then generic.

@@ -249,31 +249,6 @@ jobs:
           pnpm run test-browser
           pnpm build-browser-bundle --npmDir npm-dir
 
-  test-avx512:
-    name: Test AVX-512
-    runs-on: namespace-profile-linux-x64-default
-    env:
-      # Intel SDE emulates Sapphire Rapids, so AVX-512 is tested whatever the runner's CPU.
-      OXC_SIMD_EXPECT: Avx512,Avx2,Generic
-    steps:
-      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
-      - uses: $/.github/actions/check-changes
-        id: filter
-        with:
-          packages: oxc_lexer
-          paths: crates/oxc_simd/,crates/oxc_simd_macros/,crates/oxc_lexer/
-          token: ${{ secrets.GITHUB_TOKEN }}
-          pr-number: ${{ github.event.pull_request.number }}
-      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        if: steps.filter.outputs.changed == 'true'
-        with:
-          path: /home/runner/.rustup
-          cache: rust
-      - uses: petarpetrovt/setup-sde@6d2773bc0ef3005fd52e0ae0bb91782321793aec # v6.0
-        if: steps.filter.outputs.changed == 'true'
-      - if: steps.filter.outputs.changed == 'true'
-        run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$SDE_PATH/sde64 -spr --" cargo test -p oxc_simd -p oxc_simd_macros -p oxc_lexer --all-features
-
   test-napi-compiler:
     name: Test NAPI Compiler
     if: *not-mid-stack

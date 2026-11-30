@@ -21,11 +21,7 @@ pub(super) const FL_MISC: u32 = 6;
 static CLS_JS: [u16; 256] = cls_table(false);
 static CLS_TS: [u16; 256] = cls_table(true);
 
-/// Each byte's classification: its `FL_*` flags in the high byte, and its kind in the low byte.
-///
-/// The AVX-512 kernel builds its lookup tables from this too.
-///
-/// Only called at compile time.
+/// Each byte's `FL_*` flags (high byte) and kind (low byte), also used by the AVX-512 tables.
 pub(super) const fn cls_table(ts: bool) -> [u16; 256] {
     let cpu = BASELINE;
 

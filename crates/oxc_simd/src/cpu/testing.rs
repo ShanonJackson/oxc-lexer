@@ -36,16 +36,10 @@ impl DynCpu {
     }
 
     /// The CPU feature sets that this CPU supports, best first.
-    #[cfg_attr(
-        not(target_arch = "x86_64"),
-        expect(
-            unreachable_code,
-            reason = "this crate can see `Avx2` is uninhabited, so `avx2()` never returns"
-        )
-    )]
     fn supported() -> [Option<DynCpu>; 3] {
         let detected = DynCpu::detect();
         let avx2 = match detected {
+            #[cfg(target_arch = "x86_64")]
             DynCpu::Avx512(cpu) => Some(DynCpu::Avx2(cpu.avx2())),
             _ => None,
         };
