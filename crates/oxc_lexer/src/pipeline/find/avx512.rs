@@ -14,7 +14,7 @@ pub fn find_avx512<const K: usize>(
     cpu: Avx512,
 ) -> usize {
     let n = src.len();
-    // Most finds hit within a few bytes, where a 32-byte window is cheaper than a 64-byte one.
+    // Most finds hit within a few bytes, where a 32-byte load splits a cache line less often.
     if i < n {
         let m = avx2::any_of(Vec256::read_unaligned(src.window(i), cpu.avx2()), needles).movemask();
         let m = if n - i < 32 { m & ((1u32 << (n - i)) - 1) } else { m };
@@ -23,14 +23,20 @@ pub fn find_avx512<const K: usize>(
         }
         i += 32;
     }
-    while i < n {
+    while i + 64 <= n {
         let m = any_of(Vec512::read_unaligned(src.window(i), cpu), needles);
-        // The last window reaches into the padding, so its bits past n are dropped.
-        let m = if n - i < 64 { m & ((1u64 << (n - i)) - 1) } else { m };
         if m != 0 {
             return i + m.trailing_zeros() as usize;
         }
         i += 64;
+    }
+    if i < n {
+        // The last window reaches into the padding, so its bits past n are dropped.
+        let m =
+            any_of(Vec512::read_unaligned(src.window(i), cpu), needles) & ((1u64 << (n - i)) - 1);
+        if m != 0 {
+            return i + m.trailing_zeros() as usize;
+        }
     }
     n
 }
