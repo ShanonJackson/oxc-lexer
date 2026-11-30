@@ -281,8 +281,8 @@ pub fn cpu_multiversion(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   and `#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]`.
 ///
 /// - `Avx512`:
-///   The same, with `Avx512`, and AVX-512's target features (F, BW, CD, DQ, VL, VBMI, VBMI2)
-///   as well as AVX2's, on x86_64.
+///   The same, with `Avx512` or `Vec512`, and AVX-512's target features
+///   (F, BW, CD, DQ, VL, VBMI, VBMI2) as well as AVX2's, on x86_64.
 ///
 /// `Avx2` and `Neon` versions exist on every platform, so they're compiled and type-checked
 /// everywhere. Their target features only apply on the platform which has them.

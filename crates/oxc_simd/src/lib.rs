@@ -6,8 +6,9 @@
 //!   - [`Cpu`] trait which they all implement.
 //!   - [`BASELINE`] const which is the most capable SIMD implementation
 //!     statically known to exist on this CPU.
-//! - SIMD vector types: [`Vec128`] and [`Vec256`].
-//! - Vector data types: [`VecData128`] and [`VecData256`], to read/write SIMD vectors from/to.
+//! - SIMD vector types: [`Vec128`] and [`Vec256`], and [`Vec512`] for AVX-512 only.
+//! - Vector data types: [`VecData128`], [`VecData256`] and [`VecData512`], to read/write SIMD
+//!   vectors from/to.
 //! - Macros which compile code for each CPU feature set: [`cpu_multiversion`] and [`cpu_version`].
 //! - Macro for testing SIMD code `test_cpus` (with `testing` Cargo feature).
 //!
@@ -33,4 +34,4 @@ mod simd;
 
 pub use cpu::{Avx2, Avx512, BASELINE, Cpu, DynCpu, Generic, Neon};
 pub use prefetch::prefetch;
-pub use simd::{Vec128, Vec256, VecData128, VecData256};
+pub use simd::{Operand512, Vec128, Vec256, Vec512, VecData128, VecData256, VecData512};

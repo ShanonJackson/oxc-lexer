@@ -4,6 +4,9 @@
 //!
 //! [`Vec128`] and [`Vec256`] wrap a platform's SIMD vector types and intrinsics in a safe API.
 //!
+//! [`Vec512`] does the same for AVX-512's 512-bit vectors. Only the [`Avx512`] feature set
+//! has them, so it isn't generic over the CPU type. See the [`vec512`] module.
+//!
 //! They're generic over a CPU feature set `C` which implements [`CpuSimd`] ([`Avx2`] or [`Neon`]).
 //! The CPU feature set types ([`Avx2`] and [`Neon`]) can only be created when the CPU is proven
 //! to support these features. Vector types hold a `C: CpuSimd`, so a [`Vec128<Avx2>`]
@@ -79,6 +82,7 @@
 //! - [`operand`]: traits which let an operation take either a vector or a scalar.
 //!
 //! [`Avx2`]: crate::cpu::Avx2
+//! [`Avx512`]: crate::cpu::Avx512
 //! [`Neon`]: crate::cpu::Neon
 //! [`movemask`]: Vec256::movemask
 //! [`shuffle_u32s`]: Vec256::shuffle_u32s
@@ -102,10 +106,12 @@ mod neon;
 mod operand;
 mod vec128;
 mod vec256;
+mod vec512;
 
-pub use data::{VecData128, VecData256};
+pub use data::{VecData128, VecData256, VecData512};
 pub use vec128::Vec128;
 pub use vec256::Vec256;
+pub use vec512::{Operand512, Vec512};
 
 use vec256::Vec256Inner;
 
