@@ -5,9 +5,7 @@ use std::arch::x86_64::{_pdep_u64, _pext_u64};
 
 use crate::{cpu::Avx512, cpu_version};
 
-/// Gather the bits of `x` at the set bits of `mask` into the low bits (`pext`).
-///
-/// Only for AVX-512 CPUs: `pext` is microcoded and slow on Zen 1 and 2, which have AVX2.
+/// Gather `x`'s bits at `mask`'s set bits to the low bits (`pext`); slow on Zen 1/2, so AVX-512 only.
 #[cpu_version(Avx512)]
 #[expect(clippy::inline_always, reason = "one instruction")]
 #[inline(always)]
@@ -15,7 +13,10 @@ pub fn pext_u64(x: u64, mask: u64, _cpu: Avx512) -> u64 {
     cfg_select! {
         // SAFETY: `Avx512`'s features include BMI2
         target_arch = "x86_64" => unsafe { _pext_u64(x, mask) },
-        _ => unreachable!("{x}{mask}"),
+        _ => {
+            let _ = (x, mask);
+            unreachable!()
+        }
     }
 }
 
@@ -27,7 +28,10 @@ pub fn pdep_u64(x: u64, mask: u64, _cpu: Avx512) -> u64 {
     cfg_select! {
         // SAFETY: `Avx512`'s features include BMI2
         target_arch = "x86_64" => unsafe { _pdep_u64(x, mask) },
-        _ => unreachable!("{x}{mask}"),
+        _ => {
+            let _ = (x, mask);
+            unreachable!()
+        }
     }
 }
 

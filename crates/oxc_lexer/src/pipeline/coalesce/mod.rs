@@ -3,11 +3,7 @@
 
 use std::slice;
 
-use oxc_simd::{
-    Cpu, DynCpu,
-    bits::{pdep_u64, pext_u64},
-    cpu_multiversion, prefetch,
-};
+use oxc_simd::{Cpu, DynCpu, cpu_multiversion, pdep_u64, pext_u64, prefetch};
 
 use crate::{error::DiagCode, token::TokenKind};
 
