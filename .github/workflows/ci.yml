@@ -273,6 +273,14 @@ jobs:
         if: steps.filter.outputs.changed == 'true'
       - if: steps.filter.outputs.changed == 'true'
         run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$SDE_PATH/sde64 -spr --" cargo test -p oxc_simd -p oxc_simd_macros -p oxc_lexer --all-features
+      # `vpcompress*` storing straight to memory is microcoded and very slow on AMD Zen 4.
+      - name: Check AVX-512 compresses are register-only
+        if: steps.filter.outputs.changed == 'true'
+        run: |
+          cargo build --release -p oxc_lexer --example cpb
+          asm=$(objdump -d --no-show-raw-insn target/release/examples/cpb)
+          grep -qE 'vpcompress[bwdq]' <<< "$asm"
+          if grep -E 'vpcompress[bwdq]\s+%[xyz]mm[0-9]+,\s*-?(0x[0-9a-f]+)?\(' <<< "$asm"; then exit 1; fi
 
   test-napi-compiler:
     name: Test NAPI Compiler
