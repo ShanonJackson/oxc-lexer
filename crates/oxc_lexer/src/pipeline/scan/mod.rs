@@ -1,6 +1,7 @@
 use oxc_simd::{Cpu, DynCpu, cpu_multiversion};
 
 mod avx2;
+mod avx512;
 mod common;
 mod generic;
 mod neon;
@@ -13,6 +14,7 @@ pub(super) use common::{
 };
 
 use avx2::{scan_block_comment_avx2, scan_line_comment_avx2};
+use avx512::{scan_block_comment_avx512, scan_line_comment_avx512};
 use generic::{scan_block_comment_generic, scan_line_comment_generic};
 use neon::{scan_block_comment_neon, scan_line_comment_neon};
 
@@ -26,7 +28,7 @@ pub(super) fn scan_block_comment(
     cpu: impl Cpu,
 ) -> (usize, bool, Option<u32>) {
     match DynCpu::from(cpu) {
-        DynCpu::Avx512(cpu) => scan_block_comment_avx2(src, i, cpu.avx2()),
+        DynCpu::Avx512(cpu) => scan_block_comment_avx512(src, i, cpu),
         DynCpu::Avx2(cpu) => scan_block_comment_avx2(src, i, cpu),
         DynCpu::Neon(cpu) => scan_block_comment_neon(src, i, cpu),
         DynCpu::Generic(_) => scan_block_comment_generic(src, i),
@@ -39,7 +41,7 @@ pub(super) fn scan_block_comment(
 #[inline(always)]
 pub(super) fn scan_line_comment(src: Source, i: usize, cpu: impl Cpu) -> (usize, Option<u32>) {
     match DynCpu::from(cpu) {
-        DynCpu::Avx512(cpu) => scan_line_comment_avx2(src, i, cpu.avx2()),
+        DynCpu::Avx512(cpu) => scan_line_comment_avx512(src, i, cpu),
         DynCpu::Avx2(cpu) => scan_line_comment_avx2(src, i, cpu),
         DynCpu::Neon(cpu) => scan_line_comment_neon(src, i, cpu),
         DynCpu::Generic(_) => scan_line_comment_generic(src, i),

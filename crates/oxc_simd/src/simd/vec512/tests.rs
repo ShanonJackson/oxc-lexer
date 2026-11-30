@@ -221,3 +221,12 @@ fn compress_u64(cpu: Avx512) {
         assert_eq!(got, expected, "mask {mask:#x}");
     }
 }
+
+#[test_cpus]
+fn and(cpu: Avx512) {
+    let (a, b) = (bytes(0), bytes(1));
+    let va = Vec512::read_unaligned(&a, cpu);
+    let expected: [u8; 64] = array::from_fn(|i| a[i] & b[i]);
+    assert_eq!(to_bytes(va & Vec512::read_unaligned(&b, cpu)), expected);
+    assert_eq!(to_bytes(va & 0x0F), a.map(|x| x & 0x0F));
+}

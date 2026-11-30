@@ -1,10 +1,12 @@
 use oxc_simd::{Cpu, DynCpu, cpu_multiversion};
 
 mod avx2;
+mod avx512;
 mod generic;
 mod neon;
 
 use avx2::{bracket_bits_avx2, find_avx2};
+use avx512::{bracket_bits_avx512, find_avx512};
 use generic::{bracket_bits_generic, find_generic};
 use neon::{bracket_bits_neon, find_neon};
 
@@ -26,7 +28,7 @@ pub(super) fn find<const K: usize>(
     cpu: impl Cpu,
 ) -> usize {
     match DynCpu::from(cpu) {
-        DynCpu::Avx512(cpu) => find_avx2(src, i, needles, cpu.avx2()),
+        DynCpu::Avx512(cpu) => find_avx512(src, i, needles, cpu),
         DynCpu::Avx2(cpu) => find_avx2(src, i, needles, cpu),
         DynCpu::Neon(cpu) => find_neon(src, i, needles, cpu),
         DynCpu::Generic(_) => find_generic(src, i, needles),
@@ -38,7 +40,7 @@ pub(super) fn find<const K: usize>(
 #[inline(always)]
 pub(super) fn bracket_bits(src: &[u8], base: usize, cpu: impl Cpu) -> u64 {
     match DynCpu::from(cpu) {
-        DynCpu::Avx512(cpu) => bracket_bits_avx2(src, base, cpu.avx2()),
+        DynCpu::Avx512(cpu) => bracket_bits_avx512(src, base, cpu),
         DynCpu::Avx2(cpu) => bracket_bits_avx2(src, base, cpu),
         DynCpu::Neon(cpu) => bracket_bits_neon(src, base, cpu),
         DynCpu::Generic(_) => bracket_bits_generic(src, base),
