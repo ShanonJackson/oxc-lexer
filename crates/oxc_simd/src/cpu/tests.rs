@@ -336,7 +336,7 @@ fn const_fn_at_runtime() {
 
 #[test]
 fn generic_params() {
-    for cpu in [DynCpu::detect(), BASELINE_DYN] {
+    DynCpu::for_each_supported(|cpu| {
         // SAFETY: `identity` is safe to call
         assert_eq!(unsafe { identity(String::from("x"), cpu) }, "x");
         assert_eq!(with_bounds("x", 2u8, 3u8, cpu), ("x", 2, 3));
@@ -355,26 +355,26 @@ fn generic_params() {
         assert_eq!(Counter(100).plus_len::<5, _>([1u8, 2], cpu), 107);
         assert_eq!(Counter(100).plus_counter(1u8, cpu), 101);
         assert_eq!(Wrapper(3u8).convert::<u32>(cpu), 3);
-    }
+    });
 }
 
 #[test]
 fn nested_items_with_self() {
-    for cpu in [DynCpu::detect(), BASELINE_DYN] {
+    DynCpu::for_each_supported(|cpu| {
         assert_eq!(nested_items(5, cpu), 6);
-    }
+    });
 }
 
 #[test]
 fn attributes() {
-    for cpu in [DynCpu::detect(), BASELINE_DYN] {
+    DynCpu::for_each_supported(|cpu| {
         assert_eq!(unused_in_body(3, cpu), 3);
         assert_eq!(cold_add_one(1, cpu), 2);
         assert_eq!(caller_line(cpu), line!());
         assert_eq!(Counter(5).plus_unused(1, cpu), 5);
         assert_eq!(Counter(5).plus_unused_cfg_attr(1, cpu), 5);
         assert_eq!(Counter(5).caller_line(cpu), line!());
-    }
+    });
 }
 
 #[cpu_version(Avx512)]
@@ -724,8 +724,13 @@ macro_rules! wrapped_tests {
                 // `Generic` and the other SIMD feature set are uninhabited, and for that SIMD
                 // feature set this always matches. `allow`, not `expect`, because it doesn't always.
                 #[allow(irrefutable_let_patterns, clippy::allow_attributes)]
-                let DynCpu::$cpu(cpu) = DynCpu::detect() else { return };
+                DynCpu::for_each_supported(|cpu| {
+                    let DynCpu::$cpu(cpu) = cpu else { return };
+                    wrapped_with(cpu);
+                });
+            }
 
+            fn wrapped_with(cpu: $cpu) {
                 assert_eq!(generics(&[1u8, 2], &[3, 4], false, cpu), 2);
                 assert_eq!(generics(&[1u8, 2], &[3, 4], true, cpu), 4);
                 assert_eq!(size::<u64>(cpu), 8);

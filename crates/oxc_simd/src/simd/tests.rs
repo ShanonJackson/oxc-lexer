@@ -22,6 +22,9 @@ pub(super) fn simd_cpu() -> Option<
     },
 > {
     match DynCpu::detect() {
+        // Every CPU with AVX-512 supports AVX2 too, so test the AVX2 vectors there as well
+        #[cfg(target_arch = "x86_64")]
+        DynCpu::Avx512(cpu) => Some(cpu.avx2()),
         #[cfg(target_arch = "x86_64")]
         DynCpu::Avx2(cpu) => Some(cpu),
         #[cfg(target_arch = "aarch64")]
