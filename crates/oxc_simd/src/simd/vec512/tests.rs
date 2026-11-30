@@ -162,3 +162,69 @@ fn compress_u8(cpu: Avx512) {
     assert_eq!(to_bytes(v.compress_u8(u64::MAX)), bytes);
     assert_eq!(to_bytes(v.compress_u8(0)), [0; 64]);
 }
+
+#[test_cpus]
+fn sub_u8(cpu: Avx512) {
+    let a = bytes(0);
+    let b = bytes(1);
+    let va = Vec512::read_unaligned(&a, cpu);
+    let expected: [u8; 64] = array::from_fn(|i| a[i].wrapping_sub(b[i]));
+    assert_eq!(to_bytes(va.sub_u8(Vec512::read_unaligned(&b, cpu))), expected);
+    assert_eq!(to_bytes(va.sub_u8(0x81)), a.map(|x| x.wrapping_sub(0x81)));
+}
+
+#[test_cpus]
+fn compare(cpu: Avx512) {
+    for seed in 0..4 {
+        let bytes = bytes(seed);
+        let v = Vec512::read_unaligned(&bytes, cpu);
+        for n in [0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF, bytes[5]] {
+            assert_eq!(v.eq_u8(n), mask_of(&bytes, |b| b == n));
+            assert_eq!(v.le_u8(n), mask_of(&bytes, |b| b <= n));
+        }
+        let other = bytes.map(|b| b.rotate_left(1));
+        let vo = Vec512::read_unaligned(&other, cpu);
+        let expected: u64 = (0..64).map(|i| u64::from(bytes[i] <= other[i]) << i).sum();
+        assert_eq!(v.le_u8(vo), expected);
+        assert_eq!(v.eq_u8(v), u64::MAX);
+    }
+}
+
+#[test_cpus]
+fn permute2_u32(cpu: Avx512) {
+    let a = Vec512::read_unaligned(&bytes(0), cpu);
+    let b = Vec512::read_unaligned(&bytes(1), cpu);
+    let table: Vec<u32> = to_u32s(a).into_iter().chain(to_u32s(b)).collect();
+    let index_sets: [[u32; 16]; 3] = [
+        array::from_fn(|i| u32::try_from(i).unwrap() * 2),
+        array::from_fn(|i| 31 - u32::try_from(i).unwrap()),
+        array::from_fn(|i| (u32::try_from(i).unwrap() * 7) | 0xFFFF_FF00),
+    ];
+    for indices in index_sets {
+        let iv = Vec512::read_unaligned(
+            indices.map(u32::to_le_bytes).as_flattened().try_into().unwrap(),
+            cpu,
+        );
+        let expected: [u32; 16] = array::from_fn(|i| table[(indices[i] & 31) as usize]);
+        assert_eq!(to_u32s(a.permute2_u32(iv, b)), expected);
+    }
+}
+
+#[test_cpus]
+fn compress_u64(cpu: Avx512) {
+    let v = Vec512::read_unaligned(&bytes(2), cpu);
+    let bytes = to_bytes(v);
+    let u64s: [u64; 8] =
+        array::from_fn(|i| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap()));
+    for mask in 0..=255u8 {
+        let mut expected = [0u64; 8];
+        let kept = (0..8).filter(|i| (mask >> i) & 1 == 1).map(|i| u64s[i]);
+        for (slot, value) in expected.iter_mut().zip(kept) {
+            *slot = value;
+        }
+        let got = to_bytes(v.compress_u64(mask));
+        let got: [u64; 8] =
+            array::from_fn(|i| u64::from_le_bytes(got[i * 8..i * 8 + 8].try_into().unwrap()));
+        assert_eq!(got, expected, "mask {mask:#x}");
+    }
+}

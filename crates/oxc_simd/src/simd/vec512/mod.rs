@@ -186,6 +186,22 @@ impl Vec512 {
     }
 }
 
+/// Byte arithmetic.
+impl Vec512 {
+    /// Subtract either another [`Vec512`] or a `u8` from each byte, wrapping on overflow.
+    #[inline(always)]
+    pub fn sub_u8(self, other: impl Operand512) -> Self {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                let other = other.into_vec512(self.cpu);
+                // SAFETY: `Vec512` type guarantees CPU supports AVX-512, including BW
+                Self::new(unsafe { _mm512_sub_epi8(self.inner, other.inner) }, self.cpu)
+            }
+            _ => unused!(self, other),
+        }
+    }
+}
+
 /// Methods which treat the vector as 16 `u32`s.
 impl Vec512 {
     /// Create a [`Vec512`] by repeating `n` 16 times.
@@ -209,6 +225,39 @@ impl Vec512 {
                 Self::new(unsafe { _mm512_add_epi32(self.inner, other.inner) }, self.cpu)
             }
             _ => unused!(self, other),
+        }
+    }
+
+    /// Pick 16 `u32`s from this [`Vec512`] and `other`, as one 32-entry table.
+    ///
+    /// `u32` N of the result is `table[indices[N] & 31]`, where `u32`s 0-15 of the table are
+    /// `self`, and 16-31 are `other`. Values can move between any lanes.
+    #[inline(always)]
+    pub fn permute2_u32(self, indices: Self, other: Self) -> Self {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                // SAFETY: `Vec512` type guarantees CPU supports AVX-512
+                let v = unsafe { _mm512_permutex2var_epi32(self.inner, indices.inner, other.inner) };
+                Self::new(v, self.cpu)
+            }
+            _ => unused!(self, indices, other),
+        }
+    }
+
+    /// Move the `u64`s of this [`Vec512`] whose bit in `mask` is set to the start of the result,
+    /// in order. The rest of the result is zero.
+    ///
+    /// The register form of `vpcompressq`. See [`compress_u8`].
+    ///
+    /// [`compress_u8`]: Self::compress_u8
+    #[inline(always)]
+    pub fn compress_u64(self, mask: u8) -> Self {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                // SAFETY: `Vec512` type guarantees CPU supports AVX-512
+                Self::new(unsafe { _mm512_maskz_compress_epi64(mask, self.inner) }, self.cpu)
+            }
+            _ => unused!(self, mask),
         }
     }
 
@@ -299,6 +348,37 @@ impl Vec512 {
                 unsafe { _mm512_movepi8_mask(self.inner) }
             }
             _ => unused!(self),
+        }
+    }
+
+    /// Compare each byte of this [`Vec512`] to either another [`Vec512`] or a `u8`.
+    ///
+    /// Bit N of the result is set if byte N is equal.
+    #[inline(always)]
+    pub fn eq_u8(self, other: impl Operand512) -> u64 {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                let other = other.into_vec512(self.cpu);
+                // SAFETY: `Vec512` type guarantees CPU supports AVX-512, including BW
+                unsafe { _mm512_cmpeq_epi8_mask(self.inner, other.inner) }
+            }
+            _ => unused!(self, other),
+        }
+    }
+
+    /// Compare each byte of this [`Vec512`] to either another [`Vec512`] or a `u8`,
+    /// as unsigned integers.
+    ///
+    /// Bit N of the result is set if byte N is less than or equal.
+    #[inline(always)]
+    pub fn le_u8(self, other: impl Operand512) -> u64 {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                let other = other.into_vec512(self.cpu);
+                // SAFETY: `Vec512` type guarantees CPU supports AVX-512, including BW
+                unsafe { _mm512_cmple_epu8_mask(self.inner, other.inner) }
+            }
+            _ => unused!(self, other),
         }
     }
 
