@@ -245,8 +245,8 @@ impl Multiversion<'_> {
     /// The entry points for all the feature sets: `__avx512`, `__avx2`, `__neon` and `__generic`.
     ///
     /// They all exist on every platform. `__avx512` and `__avx2` only have their target features
-    /// on x86_64,
-    /// and `__neon` only has Neon's on aarch64. See [`entry_point`] for what they do elsewhere.
+    /// on x86_64, and `__neon` only has Neon's on aarch64.
+    /// See [`entry_point`] for what they do elsewhere.
     ///
     /// [`entry_point`]: Self::entry_point
     fn entry_points(&self) -> TokenStream {

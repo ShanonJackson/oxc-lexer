@@ -67,7 +67,7 @@ mod runtime_x86_64 {
             DynCpu::from(BASELINE)
         };
 
-        // SAFETY: `DynCpu` is `#[repr(u8)]` on x86_64 and its variants' fields are all zero-sized,
+        // SAFETY: `DynCpu` is `#[repr(u8)]` and its variants' fields are all zero-sized,
         // so it's just its discriminant
         let discriminant = unsafe { mem::transmute::<DynCpu, i8>(cpu) };
         DETECTED.store(discriminant, Ordering::Relaxed);
