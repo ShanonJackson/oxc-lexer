@@ -3,6 +3,8 @@
 // Inlined so the intrinsics get the AVX-512 target features of the functions calling them
 #![expect(clippy::inline_always)]
 
+use std::ops::BitAnd;
+
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
@@ -161,6 +163,22 @@ impl Vec512 {
                 let other = other.into_vec512(self.cpu);
                 // SAFETY: `Vec512` type guarantees CPU supports AVX-512, including BW
                 Self::new(unsafe { _mm512_sub_epi8(self.inner, other.inner) }, self.cpu)
+            }
+            _ => unused!(self, other),
+        }
+    }
+}
+
+impl<T: Operand512> BitAnd<T> for Vec512 {
+    type Output = Self;
+
+    #[inline(always)]
+    fn bitand(self, other: T) -> Self {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                let other = other.into_vec512(self.cpu);
+                // SAFETY: `Vec512` type guarantees CPU supports AVX-512
+                Self::new(unsafe { _mm512_and_si512(self.inner, other.inner) }, self.cpu)
             }
             _ => unused!(self, other),
         }

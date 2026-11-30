@@ -62,7 +62,7 @@ pub fn bracket_bits_avx2(src: &[u8], base: usize, cpu: Avx2) -> u64 {
 // The byte sets passed to `find` are ordered to make such pairs.
 #[cpu_version(Avx2)]
 #[inline(always)]
-fn any_of<const N: usize>(v: Vec256<Avx2>, needles: [u8; N]) -> Vec256<Avx2> {
+pub(super) fn any_of<const N: usize>(v: Vec256<Avx2>, needles: [u8; N]) -> Vec256<Avx2> {
     // Not needles.map, which is std code built without AVX2 and may call the compares out of line.
     let mut m = [Vec256::zero(v.cpu()); N];
     for (slot, &c) in m.iter_mut().zip(&needles) {
