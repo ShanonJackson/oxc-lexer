@@ -3,12 +3,12 @@
 
 use std::slice;
 
-use oxc_simd::{Cpu, cpu_multiversion, prefetch};
+use oxc_simd::{Avx512, Cpu, DynCpu, Vec512, cpu_multiversion, cpu_version, prefetch};
 
 use crate::{error::DiagCode, token::TokenKind};
 
 use crate::pipeline::{
-    bitmap::{Bitmap, Bitmaps},
+    bitmap::{BIT_POSITIONS, Bitmap, Bitmaps},
     bytes::{is_digit, is_word, is_ws},
     disambiguate::DisambiguateState,
     kinds::Kinds,
@@ -104,10 +104,10 @@ pub fn coalesce(
             prefetch(src.as_ptr().wrapping_add(base as usize), cpu);
             prefetch(kinds.as_ptr().wrapping_add(base as usize) as *const u8, cpu);
             rare_masks[w & (KWB - 1)] = rare;
-            // SAFETY: a batch pushes at most 64 positions a block, plus up to 8 slots past them.
+            // SAFETY: a batch pushes at most 64 positions a block, and CANDIDATE_SLOTS past them.
             unsafe {
                 candidate_count =
-                    push_positions::<8>(kw_candidates, candidate_count, base, candidates);
+                    push_candidates(kw_candidates, candidate_count, base, candidates, cpu);
                 event_count = push_positions::<2>(events, event_count, base, event_bits);
             }
         }
@@ -181,6 +181,51 @@ impl BlockMasks {
     fn dot_digit_starts(self) -> u64 {
         self.token_start & self.dot & ((self.digit >> 1) | (self.digit_next << 63))
     }
+}
+
+/// Write a block's keyword candidates' positions to out[len..]; returns the new len.
+///
+/// Always fills [`CANDIDATE_SLOTS`] slots, whatever the count.
+#[cpu_multiversion]
+#[inline(always)]
+unsafe fn push_candidates(out: *mut u32, len: usize, base: u32, mask: u64, cpu: impl Cpu) -> usize {
+    match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => push_positions_avx512(out, len, base, mask, cpu),
+        _ => push_positions::<8>(out, len, base, mask),
+    }
+}
+
+/// Slots past the last position which [`push_candidates`] may write: the most that one
+/// [`push_positions`] or [`push_positions_avx512`] fills beyond a block's positions.
+pub(super) const CANDIDATE_SLOTS: usize = 16;
+
+/// Write mask's bit positions to out[len..], always filling 16 slots; returns the new len.
+///
+/// `vpcompressb` gathers the positions of the set bits as bytes, which are widened to `u32`s
+/// 16 at a time. A block rarely has more than 16 candidates, so the rest are only widened
+/// if needed. The scalar version extracts each bit with `tzcnt` and `blsr`.
+#[cpu_version(Avx512)]
+#[inline(always)]
+unsafe fn push_positions_avx512(
+    out: *mut u32,
+    len: usize,
+    base: u32,
+    mask: u64,
+    cpu: Avx512,
+) -> usize {
+    let count = mask.count_ones() as usize;
+    let offsets = BIT_POSITIONS.read(cpu).compress_u8(mask);
+    let base = Vec512::splat_u32(base, cpu);
+    let out = out.add(len).cast::<u8>();
+    offsets.widen_u8_to_u32::<0>().add_u32(base).store_unaligned(out);
+    if count > 16 {
+        offsets.widen_u8_to_u32::<1>().add_u32(base).store_unaligned(out.add(64));
+        if count > 32 {
+            offsets.widen_u8_to_u32::<2>().add_u32(base).store_unaligned(out.add(128));
+            offsets.widen_u8_to_u32::<3>().add_u32(base).store_unaligned(out.add(192));
+        }
+    }
+    len + count
 }
 
 /// Write mask's bit positions to out[len..], always filling N slots; returns the new len.

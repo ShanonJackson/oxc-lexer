@@ -5,20 +5,12 @@ use oxc_span::Span;
 
 use crate::token::{TRIVIA_MAX, TRIVIA_MIN, tk};
 
-use crate::pipeline::{bitmap::Bitmap, kinds::Kinds};
+use crate::pipeline::{
+    bitmap::{BIT_POSITIONS, Bitmap},
+    kinds::Kinds,
+};
 
 use super::avx2::build_spans_avx2;
-
-/// Bytes 0 to 63: each byte's position in a block.
-static POSITIONS: VecData512 = {
-    let mut bytes = [0u8; 64];
-    let mut i = 0;
-    while i < 64 {
-        bytes[i] = i as u8;
-        i += 1;
-    }
-    VecData512::from_bytes(bytes)
-};
 
 /// Stage the token starts and kinds of blocks `b0..b1`, at most 64 a block; returns the count.
 ///
@@ -42,7 +34,7 @@ pub(super) fn compress_blocks_avx512(
     assert!(b0 <= b1 && b1 - b0 <= starts.len().min(stage_kinds.len()) / 64);
     let (st, kind) = (token_start.as_ptr(), kinds.as_ptr());
     let (starts, stage_kinds) = (starts.as_mut_ptr(), stage_kinds.as_mut_ptr());
-    let positions = POSITIONS.read(cpu);
+    let positions = BIT_POSITIONS.read(cpu);
 
     let mut m = 0usize;
     for b in b0..b1 {

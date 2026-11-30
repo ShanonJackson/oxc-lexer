@@ -1,6 +1,20 @@
 use std::cell::Cell;
 
-use oxc_simd::{Cpu, cpu_multiversion};
+use oxc_simd::{Cpu, VecData512, cpu_multiversion};
+
+/// Bytes 0 to 63: each bit's position in a block's bitmap word.
+///
+/// The AVX-512 kernels turn a block's bitmap word into the positions of its set bits
+/// by compressing this with it (`Vec512::compress_u8`).
+pub(super) static BIT_POSITIONS: VecData512 = {
+    let mut bytes = [0u8; 64];
+    let mut i = 0;
+    while i < 64 {
+        bytes[i] = i as u8;
+        i += 1;
+    }
+    VecData512::from_bytes(bytes)
+};
 
 /// One bit per source byte, a u64 per 64-byte block, shared by the stages that refine it.
 #[derive(Clone, Copy)]
