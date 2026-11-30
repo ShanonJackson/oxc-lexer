@@ -8,7 +8,9 @@
     reason = "conversions call vector methods, which must inline into the function calling them"
 )]
 
-use super::{CpuSimd, Vec128, Vec256};
+use crate::cpu::Avx512;
+
+use super::{CpuSimd, Vec128, Vec256, Vec512};
 
 /// Right-hand side of a [`Vec128`] operation.
 ///
@@ -93,5 +95,25 @@ impl<C: CpuSimd> Operand256<u32, C> for u32 {
     #[inline(always)]
     fn into_vec256(self, cpu: C) -> Vec256<C> {
         Vec256::splat_u32(self, cpu)
+    }
+}
+
+/// Right-hand side of a [`Vec512`] operation: another [`Vec512`], or a `u8` repeated to fill one.
+pub trait Operand512 {
+    /// Convert to a [`Vec512`].
+    fn into_vec512(self, cpu: Avx512) -> Vec512;
+}
+
+impl Operand512 for Vec512 {
+    #[inline(always)]
+    fn into_vec512(self, _cpu: Avx512) -> Vec512 {
+        self
+    }
+}
+
+impl Operand512 for u8 {
+    #[inline(always)]
+    fn into_vec512(self, cpu: Avx512) -> Vec512 {
+        Vec512::splat(self, cpu)
     }
 }

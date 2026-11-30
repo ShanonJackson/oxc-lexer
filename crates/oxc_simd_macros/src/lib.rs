@@ -1,6 +1,7 @@
 //! Proc macros for `oxc_simd`'s CPU feature sets.
 //!
-//! `oxc_simd` has a type for each CPU feature set which it has SIMD code for (`Avx2` and `Neon`),
+//! `oxc_simd` has a type for each CPU feature set which it has SIMD code for
+//! (`Avx512`, `Avx2` and `Neon`),
 //! and `Generic` for none. Holding one proves that the CPU supports that feature set.
 //! See the docs on its `cpu` module.
 //!
@@ -47,17 +48,18 @@ mod version;
 /// }
 /// ```
 ///
-/// `compress` becomes a function which calls one of 3 entry points, depending on the type of `cpu`.
+/// `compress` becomes a function which calls one of 4 entry points, depending on the type of `cpu`.
 /// It's `#[inline(always)]`, so when called with a specific type (e.g. `Avx2`),
 /// it compiles to a direct call to that entry point.
 ///
 /// The entry points are functions defined inside `compress`:
 ///
+/// - `__avx512`: Takes `cpu: Avx512`. Compiled with AVX-512 (and AVX2) enabled on x86_64.
 /// - `__avx2`: Takes `cpu: Avx2`. Compiled with AVX2 enabled on x86_64.
 /// - `__neon`: Takes `cpu: Neon`. Compiled with Neon enabled on aarch64.
 /// - `__generic`: Takes `cpu: Generic`.
 ///
-/// All 3 exist on every platform. On a platform which doesn't have a SIMD feature set,
+/// All 4 exist on every platform. On a platform which doesn't have a SIMD feature set,
 /// that feature set's type is uninhabited, so its entry point can never be called,
 /// and the compiler removes it. Its target features only apply on the platform which has them,
 /// so there are none there. `Generic` is uninhabited where a SIMD feature set is enabled
@@ -217,7 +219,11 @@ mod version;
 ///         __impl(src, n, cpu)
 ///     }
 ///
+///     // `__avx512` is the same as `__avx2`, with `Avx512`'s target features
+///
 ///     match DynCpu::from(cpu) {
+///         // SAFETY: `Avx512` type guarantees the CPU supports the features `__avx512` uses
+///         DynCpu::Avx512(cpu) => unsafe { __avx512(src, n, cpu) },
 ///         // SAFETY: `Avx2` type guarantees the CPU supports the features `__avx2` uses
 ///         DynCpu::Avx2(cpu) => unsafe { __avx2(src, n, cpu) },
 ///         // SAFETY: `Neon` type guarantees the CPU supports the features `__neon` uses
@@ -242,6 +248,7 @@ pub fn cpu_multiversion(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Applied to a function with one of:
 ///
+/// - `#[cpu_version(Avx512)]`
 /// - `#[cpu_version(Avx2)]`
 /// - `#[cpu_version(Neon)]`
 /// - `#[cpu_version(Generic)]`
@@ -272,6 +279,10 @@ pub fn cpu_multiversion(args: TokenStream, item: TokenStream) -> TokenStream {
 /// - `Neon`:
 ///   The same, with `Neon`, `Vec128<Neon>` or `Vec256<Neon>`,
 ///   and `#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]`.
+///
+/// - `Avx512`:
+///   The same, with `Avx512` or `Vec512`, and AVX-512's target features
+///   (F, BW, CD, DQ, VL, VBMI, VBMI2) as well as AVX2's, on x86_64.
 ///
 /// `Avx2` and `Neon` versions exist on every platform, so they're compiled and type-checked
 /// everywhere. Their target features only apply on the platform which has them.
@@ -353,6 +364,7 @@ pub fn cpu_version(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// - `cpu: impl Cpu`
 /// - `cpu: DynCpu`
+/// - `cpu: Avx512`
 /// - `cpu: Avx2`
 /// - `cpu: Neon`
 ///
@@ -416,10 +428,10 @@ pub fn cpu_version(args: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// `DynCpu::for_each_supported` calls the inner function with the feature set
-/// `DynCpu::detect` returns, then with the generic one, if it's different.
+/// `DynCpu::for_each_supported` calls the inner function with each feature set this CPU supports:
 ///
-/// - On an x86_64 CPU with AVX2, that's AVX2, then generic.
+/// - On an x86_64 CPU with AVX-512, that's AVX-512, then AVX2, then generic.
+/// - On an x86_64 CPU with AVX2 but not AVX-512, that's AVX2, then generic.
 /// - On aarch64, that's Neon only.
 ///
 /// If the inner function panics, `for_each_supported` prints which feature set it panicked with,
@@ -444,7 +456,7 @@ pub fn cpu_version(args: TokenStream, item: TokenStream) -> TokenStream {
 /// which compiles it with the feature set's target features, for the same reason as above.
 ///
 /// The parameter can have any name, but the macro only recognises the types by name,
-/// so they must be written `impl Cpu`, `DynCpu`, `Avx2`, or `Neon`.
+/// so they must be written `impl Cpu`, `DynCpu`, `Avx512`, `Avx2`, or `Neon`.
 ///
 /// The test can't return a value. A test can return a `Result`, but ignoring it would let a test
 /// which returns an `Err` pass.

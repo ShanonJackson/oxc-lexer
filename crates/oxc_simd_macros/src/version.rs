@@ -37,7 +37,8 @@ struct Proof {
 
 /// The expansion of `#[cpu_version(Avx2)]` on a function.
 ///
-/// `args` is the attribute's argument: `Avx2`, `Neon` or `Generic`. `item` is the function.
+/// `args` is the attribute's argument: `Avx512`, `Avx2`, `Neon` or `Generic`.
+/// `item` is the function.
 pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let cpu = parse_cpu(args)?;
     let func = Func::parse(item, Macro::Version)?;
@@ -177,12 +178,15 @@ fn wrap(func: &Func, cpu: Cpu, proof: &Proof) -> TokenStream {
 /// The feature set in the macro's arguments, e.g. `Cpu::Avx2` for `#[cpu_version(Avx2)]`.
 fn parse_cpu(args: TokenStream) -> Result<Cpu> {
     let cpu = parse2::<Ident>(args.clone()).ok().and_then(|ident| Cpu::from_ident(&ident));
-    cpu.ok_or_else(|| Error::new_spanned(args, "`cpu_version` takes `Avx2`, `Neon` or `Generic`"))
+    cpu.ok_or_else(|| {
+        Error::new_spanned(args, "`cpu_version` takes `Avx512`, `Avx2`, `Neon` or `Generic`")
+    })
 }
 
 /// Find a parameter which proves that the CPU supports `cpu`'s feature set.
 ///
 /// That's a parameter whose type is written as `Avx2`, `Vec128<Avx2>` or `Vec256<Avx2>`.
+/// For `Avx512`, it's `Avx512` or `Vec512`, which only exists for AVX-512.
 /// Only the type's name is checked here. The output checks that it's the real type.
 ///
 /// For `v: Vec128<Avx2>`:
@@ -194,6 +198,9 @@ fn find_proof(func: &Func, cpu: Cpu) -> Result<Proof> {
     let proof = func.params.iter().find_map(|param| {
         let ty = match type_name(&param.ty) {
             Some((name, None)) if name == cpu.name() => cpu.ty(),
+            Some((name, None)) if cpu == Cpu::Avx512 && name == "Vec512" => {
+                quote!(::oxc_simd::Vec512)
+            }
             Some((name, Some(arg)))
                 if (name == "Vec128" || name == "Vec256") && arg == cpu.name() =>
             {
@@ -207,11 +214,16 @@ fn find_proof(func: &Func, cpu: Cpu) -> Result<Proof> {
     });
 
     proof.ok_or_else(|| {
-        let cpu = cpu.name();
-        let message = format!(
-            "`cpu_version({cpu})` functions must have an `{cpu}`, \
-            `Vec128<{cpu}>`, or `Vec256<{cpu}>` parameter"
-        );
+        let message = if cpu == Cpu::Avx512 {
+            "`cpu_version(Avx512)` functions must have an `Avx512` or `Vec512` parameter"
+                .to_string()
+        } else {
+            let cpu = cpu.name();
+            format!(
+                "`cpu_version({cpu})` functions must have an `{cpu}`, \
+                `Vec128<{cpu}>`, or `Vec256<{cpu}>` parameter"
+            )
+        };
         Error::new_spanned(&func.name, message)
     })
 }
@@ -224,7 +236,8 @@ fn find_proof(func: &Func, cpu: Cpu) -> Result<Proof> {
 /// A `DynCpu` parameter is allowed. It's one type, so the function is still only compiled once,
 /// and it can pass the `DynCpu` on to code which picks an implementation at runtime.
 fn check_no_cpu_params(func: &Func) -> Result<()> {
-    const CPU_TYPES: [&str; 5] = ["Avx2", "Neon", "Generic", "Vec128", "Vec256"];
+    const CPU_TYPES: [&str; 7] =
+        ["Avx512", "Avx2", "Neon", "Generic", "Vec128", "Vec256", "Vec512"];
 
     let has_cpu_type = |ty: &Type| {
         is_impl_cpu(ty)

@@ -12,51 +12,53 @@ use super::{BASELINE, DynCpu};
 impl DynCpu {
     /// Call `f` with each CPU feature set that this CPU supports, best first.
     ///
-    /// That's the one [`detect`] returns, then the generic one, if it's different.
-    /// Where a SIMD feature set is enabled at compile time, the generic one doesn't exist,
-    /// so `f` is only called once.
+    /// That's the one [`detect`] returns, then AVX2 if that was AVX-512, then generic if it exists.
     ///
     /// If `f` panics, print which CPU feature set it panicked with,
     /// so a test failure says which one failed.
     ///
     /// # Panics
     ///
-    /// Panics if the `OXC_SIMD_EXPECT` environment variable is set, and isn't the name of the
-    /// CPU feature set which [`detect`] returns (e.g. `Avx2`). CI sets it, so that a CI machine
-    /// which doesn't support the expected SIMD feature set fails, instead of quietly testing
-    /// fewer feature sets.
+    /// Panics if `OXC_SIMD_EXPECT` (comma-separated, e.g. `Avx512,Avx2`) names a set not tested.
     ///
     /// [`detect`]: Self::detect
     pub fn for_each_supported(mut f: impl FnMut(DynCpu)) {
-        let detected = DynCpu::detect();
-        check_expected(detected);
+        let supported = Self::supported();
+        check_expected(&supported);
 
-        let mut run = |cpu: DynCpu| {
+        for cpu in supported.into_iter().flatten() {
             // Dropped while unwinding if `f` panics, which prints `cpu`'s name
             let report = ReportCpuOnPanic(cpu);
             f(cpu);
             // `f` didn't panic, so don't report
             mem::forget(report);
+        }
+    }
+
+    /// The CPU feature sets that this CPU supports, best first.
+    fn supported() -> [Option<DynCpu>; 3] {
+        let detected = DynCpu::detect();
+        let avx2 = match detected {
+            #[cfg(target_arch = "x86_64")]
+            DynCpu::Avx512(cpu) => Some(DynCpu::Avx2(cpu.avx2())),
+            _ => None,
         };
 
-        run(detected);
-
         // `BASELINE` is `Generic`, except where a SIMD feature set is enabled at compile time,
-        // when it's the same as `detected`. No need to run `f` twice in that case.
+        // when it's the same as `detected` or `avx2`. No need to run `f` twice in that case.
         let baseline = DynCpu::from(BASELINE);
-        if baseline != detected {
-            run(baseline);
-        }
+        let baseline = (baseline != detected && Some(baseline) != avx2).then_some(baseline);
+
+        [Some(detected), avx2, baseline]
     }
 }
 
-/// Panic if the `OXC_SIMD_EXPECT` environment variable is set, and isn't the name of `detected`.
-/// See [`DynCpu::for_each_supported`].
+/// Panic if `OXC_SIMD_EXPECT` names a CPU feature set which isn't in `supported`.
 ///
 /// Reading an environment variable takes a lock and allocates, and `for_each_supported` is called
 /// for every conformance fixture, so this only checks it until the check passes once.
 /// If it fails, every later call checks again, and fails again.
-fn check_expected(detected: DynCpu) {
+fn check_expected(supported: &[Option<DynCpu>]) {
     /// Whether the check has passed.
     static CHECKED: AtomicBool = AtomicBool::new(false);
 
@@ -65,12 +67,16 @@ fn check_expected(detected: DynCpu) {
     }
 
     if let Some(expected) = env::var_os("OXC_SIMD_EXPECT") {
-        let actual = detected.name();
-        assert!(
-            expected == actual,
-            "`OXC_SIMD_EXPECT` is `{}`, but the best CPU feature set this CPU supports is `{actual}`",
-            expected.display(),
-        );
+        let expected = expected.to_string_lossy();
+        let names = || supported.iter().flatten().map(|cpu| cpu.name());
+        for name in expected.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+            assert!(
+                names().any(|supported| supported == name),
+                "`OXC_SIMD_EXPECT` is `{expected}`, but this CPU doesn't support `{name}`. \
+                It supports: {}",
+                names().collect::<Vec<_>>().join(", "),
+            );
+        }
     }
 
     CHECKED.store(true, Ordering::Relaxed);

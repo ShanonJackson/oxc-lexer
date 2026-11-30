@@ -416,6 +416,7 @@ pub(super) fn kw_match<const IS_TS: bool>(word: &[u8; 16], len: usize, cpu: impl
     let len = len.min(16);
     let (slot, is_match) = if IS_TS {
         match DynCpu::from(cpu) {
+            DynCpu::Avx512(cpu) => ts_match_avx2(word, len, cpu.avx2()),
             DynCpu::Avx2(cpu) => ts_match_avx2(word, len, cpu),
             DynCpu::Neon(cpu) => ts_match_neon(word, len, cpu),
             DynCpu::Generic(_) => ts_match_generic(word, len),
@@ -423,6 +424,7 @@ pub(super) fn kw_match<const IS_TS: bool>(word: &[u8; 16], len: usize, cpu: impl
     } else {
         let slot = keyword_hash_js(u16::from_le_bytes([word[0], word[1]]), len, cpu);
         let is_match = match DynCpu::from(cpu) {
+            DynCpu::Avx512(cpu) => js_match_avx2(word, slot, cpu.avx2()),
             DynCpu::Avx2(cpu) => js_match_avx2(word, slot, cpu),
             DynCpu::Neon(cpu) => js_match_neon(word, slot, cpu),
             DynCpu::Generic(_) => js_match_generic(word, slot),

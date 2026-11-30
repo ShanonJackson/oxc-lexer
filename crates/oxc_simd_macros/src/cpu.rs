@@ -10,6 +10,8 @@ use syn::Ident;
 /// and a `DynCpu` variant which holds it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Cpu {
+    /// x86_64 with AVX-512 F, BW, CD, DQ, VL, VBMI and VBMI2, plus AVX2, BMI2 and POPCNT
+    Avx512,
     /// x86_64 with AVX2, BMI2 and POPCNT
     Avx2,
     /// aarch64 with Neon
@@ -23,7 +25,7 @@ impl Cpu {
     ///
     /// The macros generate code for each feature set in this order,
     /// e.g. `#[cpu_multiversion]`'s entry points and the arms of its `match`.
-    pub const ALL: [Cpu; 3] = [Cpu::Avx2, Cpu::Neon, Cpu::Generic];
+    pub const ALL: [Cpu; 4] = [Cpu::Avx512, Cpu::Avx2, Cpu::Neon, Cpu::Generic];
 
     /// The feature set called `ident`, e.g. the `Avx2` in `#[cpu_version(Avx2)]`.
     pub fn from_ident(ident: &Ident) -> Option<Cpu> {
@@ -34,6 +36,7 @@ impl Cpu {
     /// Name of the type, and of the `DynCpu` variant.
     pub fn name(self) -> &'static str {
         match self {
+            Cpu::Avx512 => "Avx512",
             Cpu::Avx2 => "Avx2",
             Cpu::Neon => "Neon",
             Cpu::Generic => "Generic",
@@ -43,6 +46,7 @@ impl Cpu {
     /// Name in lower case, for the names of generated functions, e.g. `__avx2`.
     pub fn lower_name(self) -> &'static str {
         match self {
+            Cpu::Avx512 => "avx512",
             Cpu::Avx2 => "avx2",
             Cpu::Neon => "neon",
             Cpu::Generic => "generic",
@@ -72,7 +76,7 @@ impl Cpu {
     /// Must match the `cfg_select!` in the type's definition in `oxc_simd`'s `cpu` module.
     pub fn uninhabited_cfg(self) -> TokenStream {
         match self {
-            Cpu::Avx2 => quote!(not(target_arch = "x86_64")),
+            Cpu::Avx512 | Cpu::Avx2 => quote!(not(target_arch = "x86_64")),
             Cpu::Neon => quote!(not(all(target_arch = "aarch64", target_feature = "neon"))),
             Cpu::Generic => quote! {
                 any(
@@ -92,6 +96,14 @@ impl Cpu {
     /// Other platforms don't have those target features, so there the attribute does nothing.
     pub fn target_feature_attr(self) -> TokenStream {
         match self {
+            Cpu::Avx512 => quote! {
+                #[cfg_attr(
+                    target_arch = "x86_64",
+                    target_feature(enable = "avx2,bmi2,popcnt"),
+                    target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl"),
+                    target_feature(enable = "avx512vbmi,avx512vbmi2")
+                )]
+            },
             Cpu::Avx2 => quote! {
                 #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi2,popcnt"))]
             },

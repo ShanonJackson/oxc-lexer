@@ -1,6 +1,48 @@
 use std::cell::Cell;
 
-use oxc_simd::{Cpu, cpu_multiversion};
+use oxc_simd::{Avx512, Cpu, Vec512, VecData512, cpu_multiversion, cpu_version};
+
+/// Bytes 0 to 63, compressed by a bitmap word to get the positions of its set bits.
+static BIT_POSITIONS: VecData512 = {
+    let mut bytes = [0u8; 64];
+    let mut i = 0;
+    while i < 64 {
+        bytes[i] = i as u8;
+        i += 1;
+    }
+    VecData512::from_bytes(bytes)
+};
+
+/// Write `base` plus the position of each set bit of `mask` to `out`; returns the count.
+///
+/// # SAFETY
+///
+/// `out` must be valid for writing 64 `u32`s. At least 16 are always written.
+#[cpu_version(Avx512)]
+#[inline(always)]
+pub(super) unsafe fn write_positions_avx512(
+    out: *mut u32,
+    base: u32,
+    mask: u64,
+    cpu: Avx512,
+) -> usize {
+    let count = mask.count_ones() as usize;
+    let offsets = BIT_POSITIONS.read(cpu).compress_u8(mask);
+    let base = Vec512::splat_u32(base, cpu);
+    let out = out.cast::<u8>();
+    // SAFETY: the caller keeps 64 `u32`s writable, and each store writes 16
+    unsafe {
+        offsets.widen_u8_to_u32::<0>().add_u32(base).store_unaligned(out);
+        if count > 16 {
+            offsets.widen_u8_to_u32::<1>().add_u32(base).store_unaligned(out.add(64));
+            if count > 32 {
+                offsets.widen_u8_to_u32::<2>().add_u32(base).store_unaligned(out.add(128));
+                offsets.widen_u8_to_u32::<3>().add_u32(base).store_unaligned(out.add(192));
+            }
+        }
+    }
+    count
+}
 
 /// One bit per source byte, a u64 per 64-byte block, shared by the stages that refine it.
 #[derive(Clone, Copy)]

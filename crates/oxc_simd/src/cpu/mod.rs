@@ -1,10 +1,12 @@
 //! Types representing CPU feature sets, used to choose between SIMD and generic implementations.
 //!
+//! - [`Avx512`]: x86_64 with AVX-512 (F, BW, CD, DQ, VL, VBMI and VBMI2), plus everything
+//!   [`Avx2`] has.
 //! - [`Avx2`]: x86_64 with AVX2, BMI2 and POPCNT.
 //! - [`Neon`]: aarch64 with Neon.
 //! - [`Generic`]: No SIMD.
 //!
-//! All 3 types exist on all platforms. On a platform where a feature set is never used,
+//! All 4 types exist on all platforms. On a platform where a feature set is never used,
 //! its type is uninhabited - it can never be created.
 //!
 //! [`DynCpu`] is an enum of these types. [`DynCpu::detect`] returns the best one available.
@@ -17,13 +19,14 @@
 //!
 //! ```ignore
 //! match DynCpu::from(cpu) {
+//!     DynCpu::Avx512(cpu) => classify_avx512(self, cpu),
 //!     DynCpu::Avx2(cpu) => classify_avx2(self, cpu),
 //!     DynCpu::Neon(cpu) => classify_neon(self, cpu),
 //!     DynCpu::Generic(_) => classify_generic(self),
 //! }
 //! ```
 //!
-//! [`DynCpu`] has all 3 variants on every platform. On a platform which doesn't have
+//! [`DynCpu`] has all 4 variants on every platform. On a platform which doesn't have
 //! a feature set, its type is uninhabited, so its arm can never run, and the compiler removes it.
 //! The arm is still needed, because the type's field is private, so outside this module
 //! rustc doesn't know that it's uninhabited.
@@ -47,20 +50,25 @@
 //! can do either a compile-time or runtime features check, depending on whether it's called with
 //! a concrete type (e.g. `Avx2`) or [`DynCpu`].
 //!
-//! [`Avx2`], [`Neon`] and [`Generic`] types are all zero-sized, so can be passed between functions
-//! without any runtime cost. They operate at the level of the type system only.
+//! [`Avx512`], [`Avx2`], [`Neon`] and [`Generic`] types are all zero-sized, so can be passed
+//! between functions without any runtime cost. They operate at the level of the type system only.
+//!
+//! [`Avx512::avx2`] gives the [`Avx2`] for code with no AVX-512 version, so [`Avx2`] stays
+//! inhabited on x86_64 even with AVX-512 enabled at compile time.
 //!
 //! # SAFETY
 //!
 //! These types are unforgeable.
 //!
 //! - Each has a private field, so code outside this module can't create them.
-//! - Only 3 places create them:
-//!   - `DynCpu::detect` only creates an [`Avx2`] if that feature set is available.
-//!     Otherwise it creates a [`Generic`], which guarantees nothing.
-//!   - [`BASELINE`] is only an [`Avx2`] or a [`Neon`] when that feature set is enabled
-//!     at compile time, which guarantees it's available.
+//! - Only 4 places create them:
+//!   - `DynCpu::detect` only creates an [`Avx512`] or an [`Avx2`] if that feature set is available.
+//!     Otherwise it creates [`BASELINE`].
+//!   - [`BASELINE`] is only an [`Avx512`], an [`Avx2`] or a [`Neon`] when that feature set
+//!     is enabled at compile time, which guarantees it's available.
 //!     Otherwise it's a [`Generic`], which guarantees nothing.
+//!   - [`Avx512::avx2`] creates an [`Avx2`] from an [`Avx512`].
+//!     The AVX-512 feature set includes all of AVX2's, so the [`Avx512`] proves it's available.
 //!   - `CpuPrivate::DISPATCH` holds an instance of the type, on platforms where it can exist.
 //!     The trait is private, so only code in this module can read it.
 //!     Only [`DynCpu::from`] reads it, and it takes an instance of the same type,
@@ -126,8 +134,8 @@ pub trait Cpu: CpuPrivate + Copy {
 ///   holding the [`DynCpu`] variant for that same type.
 /// - [`Dispatch::Never`] only for a type which is uninhabited on this platform.
 ///
-/// For [`Avx2`], [`Neon`] and [`Generic`], that means the `cfg_select!` in the implementation
-/// must match the one on the type's field.
+/// For [`Avx512`], [`Avx2`], [`Neon`] and [`Generic`], that means the `cfg_select!`
+/// in the implementation must match the one on the type's field.
 ///
 /// [`DISPATCH`]: Self::DISPATCH
 unsafe trait CpuPrivate {
@@ -146,7 +154,8 @@ enum Dispatch {
     /// A type which always means the same feature set, and which can exist on this platform.
     ///
     /// Holds the [`DynCpu`] for the type, which [`DynCpu::from`] returns.
-    /// [`Avx2`], [`Neon`] and [`Generic`] each have only one value, so this can hold it.
+    /// [`Avx512`], [`Avx2`], [`Neon`] and [`Generic`] each have only one value,
+    /// so this can hold it.
     Static(DynCpu),
     /// A type which is uninhabited on this platform, so is never dispatched.
     ///
@@ -169,27 +178,18 @@ enum Dispatch {
 ///
 /// [`detect`]: Self::detect
 //
-// x86_64 without all of AVX2, BMI2 and POPCNT features enabled at compile time is
-// the only circumstance in which runtime feature detection is necessary,
-// and the only case where `DynCpu` has more than 1 inhabited variant, so isn't a ZST.
-// `Neon` is uninhabited, so `Generic` (0) and `Avx2` (1) are the only usable variants,
-// making this type equivalent to a `bool`.
-#[cfg(all(
-    target_arch = "x86_64",
-    not(all(target_feature = "avx2", target_feature = "bmi2", target_feature = "popcnt"))
-))]
+// `Avx2` and `Avx512` are both inhabited on x86_64, so `DynCpu` is 1 byte there.
+#[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)] // So `detect` can transmute it to/from `AtomicI8`
 pub enum DynCpu {
     Generic(Generic) = 0,
     Avx2(Avx2) = 1,
     Neon(Neon) = 2,
+    Avx512(Avx512) = 3,
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    not(all(target_feature = "avx2", target_feature = "bmi2", target_feature = "popcnt"))
-))]
+#[cfg(target_arch = "x86_64")]
 const _: () = assert!(size_of::<DynCpu>() == 1);
 
 /// Enum representing a CPU feature set.
@@ -201,31 +201,24 @@ const _: () = assert!(size_of::<DynCpu>() == 1);
 ///
 /// [`detect`]: Self::detect
 //
-// Runtime feature detection is not required for either:
-// - x86_64 with AVX2, BMI2 and POPCNT all enabled at compile time
-// - any architecture other than x86_64
+// Runtime feature detection is not required on any architecture other than x86_64.
 //
 // Only one variant of `DynCpu` is inhabited, so we use standard Rust repr (no `#[repr(u8)]`)
 // so that `DynCpu` is a ZST.
-#[cfg(not(all(
-    target_arch = "x86_64",
-    not(all(target_feature = "avx2", target_feature = "bmi2", target_feature = "popcnt"))
-)))]
+#[cfg(not(target_arch = "x86_64"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DynCpu {
     Generic(Generic),
     Avx2(Avx2),
     Neon(Neon),
+    Avx512(Avx512),
 }
 
-#[cfg(not(all(
-    target_arch = "x86_64",
-    not(all(target_feature = "avx2", target_feature = "bmi2", target_feature = "popcnt"))
-)))]
+#[cfg(not(target_arch = "x86_64"))]
 const _: () = assert!(size_of::<DynCpu>() == 0);
 
 /// [`DynCpu`] always has alignment 1.
-/// This also guarantees [`Generic`], [`Avx2`] and [`Neon`] have alignment 1.
+/// This also guarantees [`Generic`], [`Avx2`], [`Avx512`] and [`Neon`] have alignment 1.
 const _: () = assert!(align_of::<DynCpu>() == 1);
 
 impl DynCpu {
@@ -235,6 +228,7 @@ impl DynCpu {
             DynCpu::Generic(_) => "Generic",
             DynCpu::Avx2(_) => "Avx2",
             DynCpu::Neon(_) => "Neon",
+            DynCpu::Avx512(_) => "Avx512",
         }
     }
 
@@ -314,6 +308,49 @@ unsafe impl CpuPrivate for Avx2 {
 impl Debug for Avx2 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Avx2")
+    }
+}
+
+/// x86_64 AVX-512 F, BW, CD, DQ, VL, VBMI and VBMI2, plus [`Avx2`]'s. Uninhabited elsewhere.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Avx512(
+    cfg_select! {
+        target_arch = "x86_64" => (),
+        _ => Never,
+    },
+);
+
+impl Avx512 {
+    /// Get the [`Avx2`] feature set, which every CPU with AVX-512 also supports.
+    #[expect(clippy::inline_always, reason = "zero-sized, folds away")]
+    #[cfg_attr(
+        target_arch = "x86_64",
+        expect(clippy::unused_self, reason = "`self` is the proof that AVX2 is available")
+    )]
+    #[inline(always)]
+    pub const fn avx2(self) -> Avx2 {
+        cfg_select! {
+            target_arch = "x86_64" => Avx2(()),
+            _ => match self.0 {},
+        }
+    }
+}
+
+impl Cpu for Avx512 {}
+
+// SAFETY: This `cfg_select!` matches the one on `Avx512`'s field, so `DISPATCH` is `Static`
+// (holding an `Avx512`) where `Avx512` can exist, and `Never` where it can't
+unsafe impl CpuPrivate for Avx512 {
+    const DISPATCH: Dispatch = cfg_select! {
+        target_arch = "x86_64" => Dispatch::Static(DynCpu::Avx512(Avx512(()))),
+        _ => Dispatch::Never,
+    };
+}
+
+// Not derived, which would print the private field, e.g. `Avx512(())`
+impl Debug for Avx512 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Avx512")
     }
 }
 
@@ -415,12 +452,37 @@ impl Debug for Generic {
     }
 }
 
+/// Feature set to use without detecting the CPU's features: all of AVX-512's are enabled.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "bmi2",
+    target_feature = "popcnt",
+    target_feature = "avx512f",
+    target_feature = "avx512bw",
+    target_feature = "avx512cd",
+    target_feature = "avx512dq",
+    target_feature = "avx512vl",
+    target_feature = "avx512vbmi",
+    target_feature = "avx512vbmi2",
+))]
+pub const BASELINE: Avx512 = Avx512(());
+
 /// Feature set to use without detecting the CPU's features.
 ///
 /// AVX2, BMI2 and POPCNT are enabled at compile time, which guarantees that they're available.
 #[cfg(all(
     target_arch = "x86_64",
-    all(target_feature = "avx2", target_feature = "bmi2", target_feature = "popcnt")
+    all(target_feature = "avx2", target_feature = "bmi2", target_feature = "popcnt"),
+    not(all(
+        target_feature = "avx512f",
+        target_feature = "avx512bw",
+        target_feature = "avx512cd",
+        target_feature = "avx512dq",
+        target_feature = "avx512vl",
+        target_feature = "avx512vbmi",
+        target_feature = "avx512vbmi2",
+    )),
 ))]
 pub const BASELINE: Avx2 = Avx2(());
 

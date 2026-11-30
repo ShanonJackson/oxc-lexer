@@ -1,6 +1,7 @@
 //! Byte arrays which are aligned for SIMD vectors.
 //!
-//! [`VecData128`] is 16 bytes aligned on 16, and [`VecData256`] is 32 bytes aligned on 32.
+//! [`VecData128`] is 16 bytes aligned on 16, [`VecData256`] is 32 bytes aligned on 32,
+//! and [`VecData512`] is 64 bytes aligned on 64.
 //! Their `read` methods read them into a [`Vec128`] or [`Vec256`] with an aligned load,
 //! and the vectors' `write` methods write back to them with an aligned store.
 //!
@@ -23,8 +24,10 @@ use std::{
     ptr,
 };
 
+use crate::cpu::Avx512;
+
 use super::{
-    CpuSimd, Vec128, Vec256,
+    CpuSimd, Vec128, Vec256, Vec512,
     arrays::{IntArray128, IntArray256},
 };
 
@@ -270,6 +273,31 @@ impl DerefMut for VecData256 {
     }
 }
 
+/// 64 bytes, aligned on 64 (one cache line), for reading into a [`Vec512`].
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+pub struct VecData512([u8; 64]);
+
+impl VecData512 {
+    /// Create a [`VecData512`] from an array of bytes.
+    #[inline(always)]
+    pub const fn from_bytes(bytes: [u8; 64]) -> Self {
+        Self(bytes)
+    }
+
+    /// Get a `*const u8` to the start, valid for aligned reads of 64 bytes.
+    #[inline(always)]
+    pub const fn as_ptr(&self) -> *const u8 {
+        self.0.as_slice().as_ptr()
+    }
+
+    /// Read this [`VecData512`] into a [`Vec512`].
+    #[inline(always)]
+    pub fn read(&self, cpu: Avx512) -> Vec512 {
+        Vec512::read(self, cpu)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::array;
@@ -350,5 +378,14 @@ mod tests {
         let [low, high] = data.as_halves();
         assert_eq!(low.as_ptr(), start);
         assert_eq!(high.as_ptr(), start.wrapping_add(16));
+    }
+
+    #[test]
+    fn vec_data512() {
+        let bytes: [u8; 64] = array::from_fn(|i| u8::try_from(i).unwrap());
+        let data = VecData512::from_bytes(bytes);
+        assert_eq!(data.0, bytes);
+        assert_eq!(data.as_ptr().addr() % 64, 0);
+        assert_eq!(data.as_ptr(), ptr::from_ref(&data).cast::<u8>());
     }
 }

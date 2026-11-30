@@ -11,6 +11,7 @@ use crate::{
 use crate::pipeline::{bitmap::Bitmap, kinds::Kinds, lanes::Lanes, lex::Lex};
 
 mod avx2;
+mod avx512;
 mod common;
 mod generic;
 mod neon;
@@ -20,6 +21,7 @@ mod pair_luts;
 mod tests;
 
 use avx2::{build_spans_avx2, compress_blocks_avx2, lanes_post_avx2};
+use avx512::{build_spans_avx512, compress_blocks_avx512};
 use generic::{build_spans_generic, compress_blocks_generic, lanes_post_generic};
 use neon::{build_spans_neon, compress_blocks_neon, lanes_post_neon};
 
@@ -102,6 +104,9 @@ fn compress_blocks(
     cpu: impl Cpu,
 ) -> usize {
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => {
+            compress_blocks_avx512(token_start, kinds, b0, b1, starts, stage_kinds, cpu)
+        }
         DynCpu::Avx2(cpu) => {
             compress_blocks_avx2(token_start, kinds, b0, b1, starts, stage_kinds, cpu)
         }
@@ -125,6 +130,7 @@ fn build_spans(
     cpu: impl Cpu,
 ) -> usize {
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => build_spans_avx512(stage_kind, stage_pos, spans, sig_kinds, cpu),
         DynCpu::Avx2(cpu) => build_spans_avx2(stage_kind, stage_pos, spans, sig_kinds, cpu),
         DynCpu::Neon(cpu) => build_spans_neon(stage_kind, stage_pos, spans, sig_kinds, cpu),
         DynCpu::Generic(_) => build_spans_generic(stage_kind, stage_pos, spans, sig_kinds),
@@ -143,6 +149,7 @@ pub fn lanes_post(
     cpu: impl Cpu,
 ) {
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => lanes_post_avx2(src, kinds, spans, src_len, lanes, cpu.avx2()),
         DynCpu::Avx2(cpu) => lanes_post_avx2(src, kinds, spans, src_len, lanes, cpu),
         DynCpu::Neon(cpu) => lanes_post_neon(src, kinds, spans, src_len, lanes, cpu),
         DynCpu::Generic(_) => lanes_post_generic(src, kinds, spans, src_len, lanes),

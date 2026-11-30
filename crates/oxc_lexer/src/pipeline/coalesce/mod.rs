@@ -3,12 +3,12 @@
 
 use std::slice;
 
-use oxc_simd::{Cpu, cpu_multiversion, prefetch};
+use oxc_simd::{Cpu, DynCpu, cpu_multiversion, prefetch};
 
 use crate::{error::DiagCode, token::TokenKind};
 
 use crate::pipeline::{
-    bitmap::{Bitmap, Bitmaps},
+    bitmap::{Bitmap, Bitmaps, write_positions_avx512},
     bytes::{is_digit, is_word, is_ws},
     disambiguate::DisambiguateState,
     kinds::Kinds,
@@ -107,7 +107,7 @@ pub fn coalesce(
             // SAFETY: a batch pushes at most 64 positions a block, plus up to 8 slots past them.
             unsafe {
                 candidate_count =
-                    push_positions::<8>(kw_candidates, candidate_count, base, candidates);
+                    push_candidates(kw_candidates, candidate_count, base, candidates, cpu);
                 event_count = push_positions::<2>(events, event_count, base, event_bits);
             }
         }
@@ -180,6 +180,16 @@ impl BlockMasks {
     #[inline(always)]
     fn dot_digit_starts(self) -> u64 {
         self.token_start & self.dot & ((self.digit >> 1) | (self.digit_next << 63))
+    }
+}
+
+/// Write a block's keyword candidates' positions to out[len..]; returns the new len.
+#[cpu_multiversion]
+#[inline(always)]
+unsafe fn push_candidates(out: *mut u32, len: usize, base: u32, mask: u64, cpu: impl Cpu) -> usize {
+    match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => len + write_positions_avx512(out.add(len), base, mask, cpu),
+        _ => push_positions::<8>(out, len, base, mask),
     }
 }
 

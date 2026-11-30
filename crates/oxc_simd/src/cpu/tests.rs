@@ -4,7 +4,7 @@ use crate::simd::{Vec128, Vec256};
 
 use crate::{cpu_multiversion, cpu_version};
 
-use super::{Avx2, BASELINE, Cpu, DynCpu, Neon};
+use super::{Avx2, Avx512, BASELINE, Cpu, DynCpu, Neon};
 
 #[cpu_multiversion]
 const fn add_one(x: u32, _cpu: impl Cpu) -> u32 {
@@ -327,6 +327,7 @@ fn const_fn_at_runtime() {
     assert_eq!(Counter::double_of(6, cpu), 12);
 
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => assert_eq!(add_one(1, cpu), 2),
         DynCpu::Avx2(cpu) => assert_eq!(add_one(1, cpu), 2),
         DynCpu::Neon(cpu) => assert_eq!(add_one(1, cpu), 2),
         DynCpu::Generic(cpu) => assert_eq!(add_one(1, cpu), 2),
@@ -376,6 +377,12 @@ fn attributes() {
     }
 }
 
+#[cpu_version(Avx512)]
+#[inline]
+fn double_avx512(x: u32, _cpu: Avx512) -> u32 {
+    x * 2
+}
+
 #[cpu_version(Avx2)]
 #[inline]
 fn double_avx2(x: u32, _cpu: Avx2) -> u32 {
@@ -394,14 +401,22 @@ fn double_generic(x: u32) -> u32 {
     x * 2
 }
 
-/// `double_avx2` and `double_neon` have a parameter which proves the CPU supports the feature set,
-/// so calling them is safe.
+/// `double_avx512`, `double_avx2` and `double_neon` have a parameter which proves the CPU supports
+/// the feature set, so calling them is safe.
 fn double(x: u32, cpu: impl Cpu) -> u32 {
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => double_avx512(x, cpu),
         DynCpu::Avx2(cpu) => double_avx2(x, cpu),
         DynCpu::Neon(cpu) => double_neon(x, cpu),
         DynCpu::Generic(_) => double_generic(x),
     }
+}
+
+#[cpu_version(Avx512)]
+#[expect(clippy::inline_always, reason = "tests an `#[inline(always)]` function")]
+#[inline(always)]
+fn triple_avx512(x: u32, _cpu: Avx512) -> u32 {
+    x * 3
 }
 
 #[cpu_version(Avx2)]
@@ -418,10 +433,11 @@ fn triple_neon(x: u32, _cpu: Neon) -> u32 {
     x * 3
 }
 
-/// `triple_avx2` and `triple_neon` are `#[inline(always)]`, so have no `#[target_feature]`,
-/// and calling them is safe.
+/// `triple_avx512`, `triple_avx2` and `triple_neon` are `#[inline(always)]`,
+/// so have no `#[target_feature]`, and calling them is safe.
 fn triple(x: u32, cpu: impl Cpu) -> u32 {
     match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => triple_avx512(x, cpu),
         DynCpu::Avx2(cpu) => triple_avx2(x, cpu),
         DynCpu::Neon(cpu) => triple_neon(x, cpu),
         DynCpu::Generic(_) => x * 3,
@@ -443,6 +459,8 @@ fn quadruple_neon(_cpu: Neon, x: u32) -> u32 {
 
 fn quadruple(x: u32, cpu: impl Cpu) -> u32 {
     match DynCpu::from(cpu) {
+        #[cfg(target_arch = "x86_64")]
+        DynCpu::Avx512(cpu) => quadruple_avx2(cpu.avx2(), x),
         DynCpu::Avx2(cpu) => quadruple_avx2(cpu, x),
         DynCpu::Neon(cpu) => quadruple_neon(cpu, x),
         DynCpu::Generic(_) => x * 4,
@@ -464,6 +482,8 @@ fn is_zero_neon(v: Vec128<Neon>) -> bool {
 
 fn is_zero(cpu: impl Cpu) -> bool {
     match DynCpu::from(cpu) {
+        #[cfg(target_arch = "x86_64")]
+        DynCpu::Avx512(cpu) => is_zero_avx2(Vec128::splat(0, cpu.avx2())),
         DynCpu::Avx2(cpu) => is_zero_avx2(Vec128::splat(0, cpu)),
         DynCpu::Neon(cpu) => is_zero_neon(Vec128::splat(0, cpu)),
         DynCpu::Generic(_) => true,
@@ -487,6 +507,8 @@ fn add_if_zero_neon(x: u32, v: Vec256<Neon>, y: u32) -> u32 {
 
 fn add_if_zero(x: u32, y: u32, cpu: impl Cpu) -> u32 {
     match DynCpu::from(cpu) {
+        #[cfg(target_arch = "x86_64")]
+        DynCpu::Avx512(cpu) => add_if_zero_avx2(x, Vec256::splat(0, cpu.avx2()), y),
         DynCpu::Avx2(cpu) => add_if_zero_avx2(x, Vec256::splat(0, cpu), y),
         DynCpu::Neon(cpu) => add_if_zero_neon(x, Vec256::splat(0, cpu), y),
         DynCpu::Generic(_) => x + y,
@@ -494,6 +516,12 @@ fn add_if_zero(x: u32, y: u32, cpu: impl Cpu) -> u32 {
 }
 
 /// An `unsafe` function isn't wrapped, so it has `#[target_feature]`, as well as being unsafe.
+#[cpu_version(Avx512)]
+#[inline]
+unsafe fn halve_avx512(x: u32, _cpu: Avx512) -> u32 {
+    x / 2
+}
+
 #[cpu_version(Avx2)]
 #[inline]
 unsafe fn halve_avx2(x: u32, _cpu: Avx2) -> u32 {
@@ -508,6 +536,8 @@ unsafe fn halve_neon(x: u32, _cpu: Neon) -> u32 {
 
 fn halve(x: u32, cpu: impl Cpu) -> u32 {
     match DynCpu::from(cpu) {
+        // SAFETY: `Avx512` type guarantees the CPU supports the features `halve_avx512` uses
+        DynCpu::Avx512(cpu) => unsafe { halve_avx512(x, cpu) },
         // SAFETY: `Avx2` type guarantees the CPU supports the features `halve_avx2` uses
         DynCpu::Avx2(cpu) => unsafe { halve_avx2(x, cpu) },
         // SAFETY: `Neon` type guarantees the CPU supports the features `halve_neon` uses
@@ -675,8 +705,13 @@ macro_rules! wrapped_tests {
                 // `Generic` and the other SIMD feature set are uninhabited, and for that SIMD
                 // feature set this always matches. `allow`, not `expect`, because it doesn't always.
                 #[allow(irrefutable_let_patterns, clippy::allow_attributes)]
-                let DynCpu::$cpu(cpu) = DynCpu::detect() else { return };
+                DynCpu::for_each_supported(|cpu| {
+                    let DynCpu::$cpu(cpu) = cpu else { return };
+                    wrapped_with(cpu);
+                });
+            }
 
+            fn wrapped_with(cpu: $cpu) {
                 assert_eq!(generics(&[1u8, 2], &[3, 4], false, cpu), 2);
                 assert_eq!(generics(&[1u8, 2], &[3, 4], true, cpu), 4);
                 assert_eq!(size::<u64>(cpu), 8);
@@ -745,16 +780,26 @@ fn cpu_version_fns() {
     assert_eq!(Counter(100).plus_generic(1), 101);
 }
 
-/// Check [`DynCpu::detect`] returns [`Avx2`] only if the CPU supports AVX2, BMI2 and POPCNT.
+/// Check [`DynCpu::detect`] returns [`Avx512`] only if the CPU supports all its features,
+/// and otherwise [`Avx2`] only if the CPU supports AVX2, BMI2 and POPCNT.
 ///
 /// Calls it twice, so at least 1 call reads the cached result.
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn detect() {
-    let supported = is_x86_feature_detected!("avx2")
+    let avx2 = is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("bmi2")
         && is_x86_feature_detected!("popcnt");
+    let avx512 = avx2
+        && is_x86_feature_detected!("avx512f")
+        && is_x86_feature_detected!("avx512bw")
+        && is_x86_feature_detected!("avx512cd")
+        && is_x86_feature_detected!("avx512dq")
+        && is_x86_feature_detected!("avx512vl")
+        && is_x86_feature_detected!("avx512vbmi")
+        && is_x86_feature_detected!("avx512vbmi2");
     for _ in 0..2 {
-        assert_eq!(matches!(DynCpu::detect(), DynCpu::Avx2(_)), supported);
+        assert_eq!(matches!(DynCpu::detect(), DynCpu::Avx512(_)), avx512);
+        assert_eq!(matches!(DynCpu::detect(), DynCpu::Avx2(_)), avx2 && !avx512);
     }
 }
