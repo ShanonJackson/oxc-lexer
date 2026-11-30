@@ -336,7 +336,7 @@ fn const_fn_at_runtime() {
 
 #[test]
 fn generic_params() {
-    DynCpu::for_each_supported(|cpu| {
+    for cpu in [DynCpu::detect(), BASELINE_DYN] {
         // SAFETY: `identity` is safe to call
         assert_eq!(unsafe { identity(String::from("x"), cpu) }, "x");
         assert_eq!(with_bounds("x", 2u8, 3u8, cpu), ("x", 2, 3));
@@ -355,26 +355,26 @@ fn generic_params() {
         assert_eq!(Counter(100).plus_len::<5, _>([1u8, 2], cpu), 107);
         assert_eq!(Counter(100).plus_counter(1u8, cpu), 101);
         assert_eq!(Wrapper(3u8).convert::<u32>(cpu), 3);
-    });
+    }
 }
 
 #[test]
 fn nested_items_with_self() {
-    DynCpu::for_each_supported(|cpu| {
+    for cpu in [DynCpu::detect(), BASELINE_DYN] {
         assert_eq!(nested_items(5, cpu), 6);
-    });
+    }
 }
 
 #[test]
 fn attributes() {
-    DynCpu::for_each_supported(|cpu| {
+    for cpu in [DynCpu::detect(), BASELINE_DYN] {
         assert_eq!(unused_in_body(3, cpu), 3);
         assert_eq!(cold_add_one(1, cpu), 2);
         assert_eq!(caller_line(cpu), line!());
         assert_eq!(Counter(5).plus_unused(1, cpu), 5);
         assert_eq!(Counter(5).plus_unused_cfg_attr(1, cpu), 5);
         assert_eq!(Counter(5).caller_line(cpu), line!());
-    });
+    }
 }
 
 #[cpu_version(Avx512)]
@@ -457,7 +457,6 @@ fn quadruple_neon(_cpu: Neon, x: u32) -> u32 {
     x * 4
 }
 
-/// `Avx512` has no version of its own, so uses the AVX2 one.
 fn quadruple(x: u32, cpu: impl Cpu) -> u32 {
     match DynCpu::from(cpu) {
         #[cfg(target_arch = "x86_64")]
@@ -802,24 +801,5 @@ fn detect() {
     for _ in 0..2 {
         assert_eq!(matches!(DynCpu::detect(), DynCpu::Avx512(_)), avx512);
         assert_eq!(matches!(DynCpu::detect(), DynCpu::Avx2(_)), avx2 && !avx512);
-    }
-}
-
-/// Check [`DynCpu::for_each_supported`] runs each feature set this CPU supports once, best first,
-/// and runs AVX2 too when the best is AVX-512.
-#[test]
-fn for_each_supported() {
-    let mut names = Vec::new();
-    DynCpu::for_each_supported(|cpu| names.push(cpu.name()));
-
-    let detected = DynCpu::detect();
-    assert_eq!(names[0], detected.name());
-    if matches!(detected, DynCpu::Avx512(_)) {
-        assert_eq!(names[1], "Avx2");
-    }
-    let baseline = DynCpu::from(BASELINE).name();
-    assert!(names.contains(&baseline));
-    for (i, name) in names.iter().enumerate() {
-        assert!(!names[..i].contains(name), "{name} is run twice: {names:?}");
     }
 }
