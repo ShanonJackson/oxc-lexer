@@ -6,7 +6,7 @@ use oxc_span::Span;
 use crate::token::{TRIVIA_MAX, TRIVIA_MIN, tk};
 
 use crate::pipeline::{
-    bitmap::{BIT_POSITIONS, Bitmap},
+    bitmap::{Bitmap, write_positions_avx512},
     kinds::Kinds,
 };
 
@@ -28,7 +28,6 @@ pub(super) fn compress_blocks_avx512(
     assert!(b0 <= b1 && b1 - b0 <= starts.len().min(stage_kinds.len()) / 64);
     let (st, kind) = (token_start.as_ptr(), kinds.as_ptr());
     let (starts, stage_kinds) = (starts.as_mut_ptr(), stage_kinds.as_mut_ptr());
-    let positions = BIT_POSITIONS.read(cpu);
 
     let mut m = 0usize;
     for b in b0..b1 {
@@ -38,22 +37,11 @@ pub(super) fn compress_blocks_avx512(
             if mword == 0 {
                 continue;
             }
-            let count = mword.count_ones() as usize;
 
             let block_kinds = Vec512::load_unaligned(kind.add(b * 64), cpu);
             block_kinds.compress_u8(mword).store_unaligned(stage_kinds.add(m));
 
-            let offsets = positions.compress_u8(mword);
-            let base = Vec512::splat_u32((b * 64) as u32, cpu);
-            let out = starts.add(m).cast::<u8>();
-            offsets.widen_u8_to_u32::<0>().add_u32(base).store_unaligned(out);
-            offsets.widen_u8_to_u32::<1>().add_u32(base).store_unaligned(out.add(64));
-            if count > 32 {
-                offsets.widen_u8_to_u32::<2>().add_u32(base).store_unaligned(out.add(128));
-                offsets.widen_u8_to_u32::<3>().add_u32(base).store_unaligned(out.add(192));
-            }
-
-            m += count;
+            m += write_positions_avx512(starts.add(m), (b * 64) as u32, mword, cpu);
         }
     }
     m

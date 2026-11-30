@@ -8,7 +8,7 @@ use std::arch::x86_64::*;
 
 use crate::cpu::Avx512;
 
-use super::VecData512;
+use super::{VecData512, operand::Operand512};
 
 #[cfg_attr(target_arch = "x86_64", expect(unused_imports))]
 use super::macros::unused;
@@ -29,26 +29,6 @@ type Vec512Inner = cfg_select! {
 pub struct Vec512 {
     inner: Vec512Inner,
     cpu: Avx512,
-}
-
-/// Right-hand side of a [`Vec512`] operation.
-pub trait Operand512 {
-    /// Convert to a [`Vec512`].
-    fn into_vec512(self, cpu: Avx512) -> Vec512;
-}
-
-impl Operand512 for Vec512 {
-    #[inline(always)]
-    fn into_vec512(self, _cpu: Avx512) -> Vec512 {
-        self
-    }
-}
-
-impl Operand512 for u8 {
-    #[inline(always)]
-    fn into_vec512(self, cpu: Avx512) -> Vec512 {
-        Vec512::splat(self, cpu)
-    }
 }
 
 /// Internal methods and accessors.

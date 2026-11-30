@@ -24,6 +24,7 @@ fn main() {
         }
     }
     assert!(!files.is_empty(), "usage: cpb [--iters N] [--cpu NAME] [--ts|--js] FILE...");
+    assert!(iters > 0, "--iters must be at least 1");
 
     let mut cpus = Vec::new();
     DynCpu::for_each_supported(|cpu| {
