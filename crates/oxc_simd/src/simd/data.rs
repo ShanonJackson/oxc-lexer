@@ -285,12 +285,6 @@ impl VecData512 {
         Self(bytes)
     }
 
-    /// Get a reference to the bytes of this [`VecData512`], in const contexts too.
-    #[inline(always)]
-    pub const fn as_bytes(&self) -> &[u8; 64] {
-        &self.0
-    }
-
     /// Get a `*const u8` to the start, valid for aligned reads of 64 bytes.
     #[inline(always)]
     pub const fn as_ptr(&self) -> *const u8 {
@@ -301,16 +295,6 @@ impl VecData512 {
     #[inline(always)]
     pub fn read(&self, cpu: Avx512) -> Vec512 {
         Vec512::read(self, cpu)
-    }
-}
-
-impl Deref for VecData512 {
-    type Target = [u8; 64];
-
-    /// Get a reference to the bytes of this [`VecData512`].
-    #[inline(always)]
-    fn deref(&self) -> &[u8; 64] {
-        self.as_bytes()
     }
 }
 
@@ -400,8 +384,7 @@ mod tests {
     fn vec_data512() {
         let bytes: [u8; 64] = array::from_fn(|i| u8::try_from(i).unwrap());
         let data = VecData512::from_bytes(bytes);
-        assert_eq!(*data, bytes);
-        assert_eq!(data.as_bytes(), &bytes);
+        assert_eq!(data.0, bytes);
         assert_eq!(data.as_ptr().addr() % 64, 0);
         assert_eq!(data.as_ptr(), ptr::from_ref(&data).cast::<u8>());
     }
