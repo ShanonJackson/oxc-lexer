@@ -8,11 +8,7 @@ use oxc_simd::DynCpu;
 
 use crate::{LexOptions, Lexer, PAD, Tokens};
 
-/// Create a [`Lexer`] which lexes with CPU feature set `cpu`,
-/// instead of the best one this CPU supports.
-///
-/// For benchmarks, which reuse one [`Lexer`] for many lexes.
-/// Its [`Lexer::lex`] needs `src` padded with [`PAD`] zeroed bytes.
+/// Create a [`Lexer`] which lexes with CPU feature set `cpu`, for benchmarks.
 #[inline]
 pub fn lexer_with_cpu(cpu: DynCpu) -> Lexer {
     Lexer::new_with_cpu(cpu)

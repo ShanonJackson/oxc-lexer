@@ -13,11 +13,6 @@ use crate::pipeline::{
 use super::avx2::build_spans_avx2;
 
 /// Stage the token starts and kinds of blocks `b0..b1`, at most 64 a block; returns the count.
-///
-/// Each block's kinds and positions are compressed by its token-start mask with `vpcompressb`,
-/// where the AVX2 kernel looks up a shuffle for each 8 bits of the mask.
-/// The positions are compressed as bytes, then widened to `u32`s, 16 at a time.
-/// Most blocks have at most 32 tokens, so the last 32 are only widened if needed.
 #[cpu_version(Avx512)]
 #[inline(never)]
 pub(super) fn compress_blocks_avx512(
@@ -29,7 +24,6 @@ pub(super) fn compress_blocks_avx512(
     stage_kinds: &mut [u8],
     cpu: Avx512,
 ) -> usize {
-    // Blocks b0..b1 must be in both handles, with 64 stage slots for each.
     assert!(b1 <= token_start.len().min(kinds.len() / 64));
     assert!(b0 <= b1 && b1 - b0 <= starts.len().min(stage_kinds.len()) / 64);
     let (st, kind) = (token_start.as_ptr(), kinds.as_ptr());
@@ -39,7 +33,6 @@ pub(super) fn compress_blocks_avx512(
     let mut m = 0usize;
     for b in b0..b1 {
         // SAFETY: block b is in both handles, and m <= 64 * (b - b0) leaves it 64 stage slots.
-        // Each store below writes at most 64 bytes of kinds, or 64 `u32`s of positions, from m.
         unsafe {
             let mword = *st.add(b);
             if mword == 0 {
@@ -66,8 +59,7 @@ pub(super) fn compress_blocks_avx512(
     m
 }
 
-/// `u32` indices for [`Vec512::permute2_u32`] which interleave the low 8 `u32`s of 2 vectors,
-/// then the high 8: `a[0], b[0], a[1], b[1], ...`.
+/// [`Vec512::permute2_u32`] indices which interleave 2 vectors' low 8 `u32`s, then high 8.
 static INTERLEAVE: [VecData512; 2] = {
     let mut halves = [[0u8; 64]; 2];
     let mut half = 0;
@@ -89,13 +81,6 @@ static INTERLEAVE: [VecData512; 2] = {
 };
 
 /// Write the kept staged tokens to every slot below the returned count, 64 at a time.
-///
-/// A token is kept unless it's trivia (except a hashbang). Its span is its start and the next
-/// token's start. Each 16 tokens' starts and ends are interleaved into 16 spans,
-/// and the kept ones compressed with `vpcompressq`, 8 at a time. The kinds of all 64 are
-/// compressed with one `vpcompressb`.
-///
-/// The last tokens, fewer than 64, are left to the AVX2 kernel.
 #[cpu_version(Avx512)]
 pub(super) fn build_spans_avx512(
     stage_kind: &[u8],
@@ -105,7 +90,6 @@ pub(super) fn build_spans_avx512(
     cpu: Avx512,
 ) -> usize {
     let m = stage_kind.len();
-    // Each staged token needs the next one's start, and a slot each for its span and kind.
     assert!(stage_pos.len() > m && spans.len().min(sig_kinds.len()) >= m);
     const _: () = assert!(size_of::<Span>() == size_of::<u64>());
     let (sp, out) = (spans.as_mut_ptr().cast::<u64>(), sig_kinds.as_mut_ptr().cast::<u8>());

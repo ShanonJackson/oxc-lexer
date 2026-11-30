@@ -1,7 +1,4 @@
 //! Tests for [`Vec512`].
-//!
-//! Each test only runs if the CPU supports AVX-512. Otherwise it passes without checking anything.
-//! Each checks the vector operation against the scalar equivalent, for every byte value.
 
 use std::array;
 
@@ -11,8 +8,7 @@ use crate::{
     test_cpus,
 };
 
-/// 64 bytes which differ from each other, and cover the whole range 0-255 over 4 calls
-/// (`seed` 0 to 3), so each test sees every byte value, in every lane position.
+/// 64 distinct bytes; `seed` 0 to 3 together cover every byte value.
 fn bytes(seed: u8) -> [u8; 64] {
     array::from_fn(|i| {
         u8::try_from(i).unwrap().wrapping_mul(4).wrapping_add(seed).wrapping_mul(0x5B)
@@ -45,7 +41,6 @@ fn read_write(cpu: Avx512) {
         assert_eq!(to_bytes(Vec512::read(&VecData512::from_bytes(bytes), cpu)), bytes);
         assert_eq!(to_bytes(VecData512::from_bytes(bytes).read(cpu)), bytes);
 
-        // Unaligned, at every offset in a cache line
         let mut buf = [0u8; 128];
         for offset in 0..64 {
             buf[offset..offset + 64].copy_from_slice(&bytes);
@@ -71,7 +66,6 @@ fn lookup128(cpu: Avx512) {
     for seed in 0..4 {
         let bytes = bytes(seed);
         let looked_up = to_bytes(Vec512::read_unaligned(&bytes, cpu).lookup128(lo, hi));
-        // The top bit of the index is ignored
         assert_eq!(looked_up, bytes.map(|b| table[(b & 0x7F) as usize]));
     }
 }
@@ -154,7 +148,6 @@ fn compress_u8(cpu: Avx512) {
             *slot = byte;
         }
         assert_eq!(to_bytes(v.compress_u8(mask)), expected, "mask {mask:#x}");
-        // Next mask: xorshift, with some all-set and all-clear masks too
         mask ^= mask << 13;
         mask ^= mask >> 7;
         mask ^= mask << 17;

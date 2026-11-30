@@ -14,8 +14,7 @@ use crate::{
 
 /// Ask the CPU to fetch the cache line containing `ptr` into all levels of the cache.
 ///
-/// Only a hint. Only x86_64 has an implementation (the AVX2 one, which AVX-512 uses too).
-/// On other CPUs, it does nothing.
+/// Only a hint. Only x86_64 has an implementation. On other CPUs, it does nothing.
 #[cpu_multiversion]
 #[inline(always)]
 pub fn prefetch(ptr: *const u8, cpu: impl Cpu) {

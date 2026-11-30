@@ -1,24 +1,4 @@
-//! Measure the lexer's throughput in TSC cycles per byte, with each CPU feature set
-//! this CPU supports.
-//!
-//! ```sh
-//! cargo run -p oxc_lexer --release --example cpb -- [--iters N] [--cpu NAME] [--ts|--js] FILE...
-//! ```
-//!
-//! A `.ts`/`.tsx`/`.mts`/`.cts` file is lexed as TS, a `.jsx`/`.tsx` file as JSX,
-//! unless `--ts` or `--js` overrides it. Each file is lexed `N` times (default 200)
-//! with each CPU feature set, after a warm-up, with one [`Lexer`] and one [`Tokens`] reused
-//! throughout, as a caller lexing many files would.
-//!
-//! `--cpu NAME` (e.g. `--cpu Avx2`, repeatable) measures only those feature sets.
-//!
-//! Prints the minimum and median cycles per byte, and how much faster the minimum is
-//! than the last feature set's (the generic one, where it exists). The minimum is
-//! the least disturbed by other work on the machine, so compare minimums.
-//!
-//! Cycles are the time-stamp counter's, which counts at a fixed rate, not the core's clock.
-//! With frequency scaling, they're a measure of time, not of core cycles.
-//! Pin the process to one core (e.g. `taskset -c 2`) for stable results.
+//! Lexer TSC cycles/byte per CPU feature set: `cpb [--iters N] [--cpu NAME] [--ts|--js] FILE...`
 
 #![expect(clippy::print_stdout, clippy::print_stderr, reason = "it's a benchmark's output")]
 #![expect(clippy::cast_precision_loss, reason = "cycle counts are far below 2^52")]
@@ -76,7 +56,6 @@ fn main() {
         let mut cells = Vec::new();
         for &cpu in &cpus {
             let (min, med, count) = measure(&buf, n, options, cpu, iters);
-            // Every feature set must produce the same tokens, or the comparison is meaningless
             assert_eq!(*token_count.get_or_insert(count), count, "{name}: token count differs");
             mins.push(min);
             cells.push(format!("{:>7.3}/{:<7.3}", min as f64 / n as f64, med as f64 / n as f64));
@@ -121,7 +100,6 @@ fn measure(
 ) -> (u64, u64, usize) {
     let mut lexer = lexer_with_cpu(cpu);
     let mut tokens = Tokens::new();
-    // Warm up caches, branch predictors and the lexer's buffers.
     for _ in 0..iters.div_ceil(10).max(3) {
         lexer.lex(black_box(buf), n, options, &mut tokens);
     }
@@ -144,7 +122,6 @@ fn rdtsc() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
         // SAFETY: `rdtscp` exists on every x86_64 CPU this benchmark runs on.
-        // It waits for earlier instructions to finish, so the lex is inside the measurement.
         unsafe {
             let mut aux = 0;
             std::arch::x86_64::__rdtscp(&raw mut aux)
@@ -152,7 +129,6 @@ fn rdtsc() -> u64 {
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        // Nanoseconds elsewhere.
         use std::{sync::OnceLock, time::Instant};
         static START: OnceLock<Instant> = OnceLock::new();
         u64::try_from(START.get_or_init(Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)

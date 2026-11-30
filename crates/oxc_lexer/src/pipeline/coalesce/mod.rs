@@ -184,8 +184,6 @@ impl BlockMasks {
 }
 
 /// Write a block's keyword candidates' positions to out[len..]; returns the new len.
-///
-/// Always fills [`CANDIDATE_SLOTS`] slots, whatever the count.
 #[cpu_multiversion]
 #[inline(always)]
 unsafe fn push_candidates(out: *mut u32, len: usize, base: u32, mask: u64, cpu: impl Cpu) -> usize {
@@ -195,15 +193,10 @@ unsafe fn push_candidates(out: *mut u32, len: usize, base: u32, mask: u64, cpu: 
     }
 }
 
-/// Slots past the last position which [`push_candidates`] may write: the most that one
-/// [`push_positions`] or [`push_positions_avx512`] fills beyond a block's positions.
+/// Slots past the last position which a push may write.
 pub(super) const CANDIDATE_SLOTS: usize = 16;
 
 /// Write mask's bit positions to out[len..], always filling 16 slots; returns the new len.
-///
-/// `vpcompressb` gathers the positions of the set bits as bytes, which are widened to `u32`s
-/// 16 at a time. A block rarely has more than 16 candidates, so the rest are only widened
-/// if needed. The scalar version extracts each bit with `tzcnt` and `blsr`.
 #[cpu_version(Avx512)]
 #[inline(always)]
 unsafe fn push_positions_avx512(

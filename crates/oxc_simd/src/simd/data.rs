@@ -273,13 +273,7 @@ impl DerefMut for VecData256 {
     }
 }
 
-/// 64 bytes, aligned on 64, for reading into a [`Vec512`] with an aligned load.
-///
-/// 64 bytes is a whole cache line, so a read of one never touches 2 cache lines.
-///
-/// Derefs to `[u8; 64]`, so can be indexed like an array, except in const contexts.
-///
-/// [`Vec512`]: super::Vec512
+/// 64 bytes, aligned on 64 (one cache line), for reading into a [`Vec512`].
 #[derive(Clone, Copy)]
 #[repr(C, align(64))]
 pub struct VecData512([u8; 64]);
@@ -291,26 +285,19 @@ impl VecData512 {
         Self(bytes)
     }
 
-    /// Get a reference to the bytes of this [`VecData512`].
-    ///
-    /// Same as [`Deref`], but can be used in const contexts.
+    /// Get a reference to the bytes of this [`VecData512`], in const contexts too.
     #[inline(always)]
     pub const fn as_bytes(&self) -> &[u8; 64] {
         &self.0
     }
 
-    /// Get a `*const u8` pointing to start of the array.
-    ///
-    /// This pointer is guaranteed to be valid for aligned reads of 64 bytes.
+    /// Get a `*const u8` to the start, valid for aligned reads of 64 bytes.
     #[inline(always)]
     pub const fn as_ptr(&self) -> *const u8 {
         self.0.as_slice().as_ptr()
     }
 
-    /// Read this [`VecData512`] into a [`Vec512`]. Same as [`Vec512::read`].
-    ///
-    /// [`Vec512`]: super::Vec512
-    /// [`Vec512::read`]: super::Vec512::read
+    /// Read this [`VecData512`] into a [`Vec512`].
     #[inline(always)]
     pub fn read(&self, cpu: Avx512) -> Vec512 {
         Vec512::read(self, cpu)

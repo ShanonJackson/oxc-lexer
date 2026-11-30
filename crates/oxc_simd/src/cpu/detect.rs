@@ -1,7 +1,4 @@
-/// On x86_64 without all of [`Avx512`]'s features enabled at compile time,
-/// detect CPU features at runtime.
-///
-/// [`Avx512`]: crate::cpu::Avx512
+/// On x86_64 without all of AVX-512's features enabled at compile time, detect at runtime.
 #[cfg(all(
     target_arch = "x86_64",
     not(all(
@@ -48,10 +45,6 @@ mod runtime_x86_64 {
     ///
     /// If threads race to call this, they each check the CPU and store the same value.
     /// No thread blocks or sleeps.
-    ///
-    /// `is_x86_feature_detected!` is `true` without checking for a feature enabled at compile
-    /// time. It also checks that the operating system saves the registers which the feature uses
-    /// (for AVX-512, the mask registers and the upper halves of the 512-bit registers).
     #[cold]
     #[inline(never)]
     fn detect_uncached() -> DynCpu {
@@ -71,8 +64,6 @@ mod runtime_x86_64 {
         } else if avx2 {
             DynCpu::Avx2(Avx2(()))
         } else {
-            // `Generic`, or `Avx2` where AVX2, BMI2 and POPCNT are enabled at compile time,
-            // in which case `avx2` is always `true` anyway
             DynCpu::from(BASELINE)
         };
 
@@ -86,13 +77,12 @@ mod runtime_x86_64 {
 
 /// No runtime feature check is required on:
 ///
-/// - x86_64 with all of [`Avx512`]'s features enabled at compile time
+/// - x86_64 with all of AVX-512's features enabled at compile time
 /// - aarch64
 /// - any other platform
 ///
 /// [`BASELINE`] is already the best CPU feature set available.
 ///
-/// [`Avx512`]: super::Avx512
 /// [`BASELINE`]: super::BASELINE
 #[cfg(not(all(
     target_arch = "x86_64",

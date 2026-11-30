@@ -53,14 +53,8 @@
 //! [`Avx512`], [`Avx2`], [`Neon`] and [`Generic`] types are all zero-sized, so can be passed
 //! between functions without any runtime cost. They operate at the level of the type system only.
 //!
-//! # AVX-512 and AVX2
-//!
-//! Every CPU with [`Avx512`]'s features has [`Avx2`]'s too, so [`Avx512::avx2`] gives an [`Avx2`].
-//! Code with no AVX-512 implementation uses it to call the AVX2 one.
-//!
-//! [`Avx2`] is inhabited on x86_64 even where AVX-512 is enabled at compile time, for that reason.
-//! It also means the AVX2 code is still tested on a CPU which supports AVX-512.
-//! See `DynCpu::for_each_supported`.
+//! [`Avx512::avx2`] gives the [`Avx2`] for code with no AVX-512 version, so [`Avx2`] stays
+//! inhabited on x86_64 even with AVX-512 enabled at compile time.
 //!
 //! # SAFETY
 //!
@@ -184,9 +178,7 @@ enum Dispatch {
 ///
 /// [`detect`]: Self::detect
 //
-// On x86_64, at least 2 variants are inhabited: `Avx2` and `Avx512`, and `Generic` too unless
-// AVX2, BMI2 and POPCNT are enabled at compile time. So `DynCpu` is 1 byte there.
-// `Neon` is uninhabited.
+// `Avx2` and `Avx512` are both inhabited on x86_64, so `DynCpu` is 1 byte there.
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)] // So `detect` can transmute it to/from `AtomicI8`
@@ -319,23 +311,7 @@ impl Debug for Avx2 {
     }
 }
 
-/// x86_64 AVX-512 CPU feature set.
-///
-/// AVX-512 F, BW, CD, DQ and VL (the x86-64-v4 level), plus VBMI and VBMI2,
-/// and everything [`Avx2`] has (AVX2, BMI2 and POPCNT).
-/// That's Intel Ice Lake and later server and workstation CPUs, and AMD Zen 4 and later.
-///
-/// VBMI2 excludes Skylake-X and Cascade Lake, which have the x86-64-v4 level but lower
-/// their clock speed when running 512-bit instructions, so AVX-512 often doesn't pay there.
-///
-/// Every CPU with these features has [`Avx2`]'s too, so [`avx2`] gives an [`Avx2`].
-///
-/// On platforms other than x86_64, this type is uninhabited - `Avx512` can never be created.
-/// So [`DynCpu::Avx512`] can never exist there, and the compiler removes code which handles it.
-///
-/// The type still exists there, so [`DynCpu`] has the same variants on every platform.
-///
-/// [`avx2`]: Self::avx2
+/// x86_64 AVX-512 F, BW, CD, DQ, VL, VBMI and VBMI2, plus [`Avx2`]'s. Uninhabited elsewhere.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Avx512(
     cfg_select! {
@@ -346,8 +322,6 @@ pub struct Avx512(
 
 impl Avx512 {
     /// Get the [`Avx2`] feature set, which every CPU with AVX-512 also supports.
-    ///
-    /// Code which has no AVX-512 implementation uses it to call the AVX2 one.
     #[expect(clippy::inline_always, reason = "zero-sized, folds away")]
     #[cfg_attr(
         target_arch = "x86_64",
@@ -356,9 +330,7 @@ impl Avx512 {
     #[inline(always)]
     pub const fn avx2(self) -> Avx2 {
         cfg_select! {
-            // `Avx512`'s features include all of `Avx2`'s, so `self` proves they're available
             target_arch = "x86_64" => Avx2(()),
-            // `Avx512` is uninhabited, so `self` can't exist
             _ => match self.0 {},
         }
     }
@@ -480,10 +452,7 @@ impl Debug for Generic {
     }
 }
 
-/// Feature set to use without detecting the CPU's features.
-///
-/// All of [`Avx512`]'s features are enabled at compile time,
-/// which guarantees that they're available.
+/// Feature set to use without detecting the CPU's features: all of AVX-512's are enabled.
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx2",
