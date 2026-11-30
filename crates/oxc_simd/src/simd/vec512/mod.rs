@@ -186,6 +186,49 @@ impl Vec512 {
     }
 }
 
+/// Methods which treat the vector as 16 `u32`s.
+impl Vec512 {
+    /// Create a [`Vec512`] by repeating `n` 16 times.
+    #[inline(always)]
+    pub fn splat_u32(n: u32, cpu: Avx512) -> Self {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                // SAFETY: `Avx512` type guarantees CPU supports AVX-512
+                Self::new(unsafe { _mm512_set1_epi32(n.cast_signed()) }, cpu)
+            }
+            _ => unused!(n, cpu),
+        }
+    }
+
+    /// Add each `u32` of this [`Vec512`] to the same `u32` of `other`, wrapping on overflow.
+    #[inline(always)]
+    pub fn add_u32(self, other: Self) -> Self {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                // SAFETY: `Vec512` type guarantees CPU supports AVX-512
+                Self::new(unsafe { _mm512_add_epi32(self.inner, other.inner) }, self.cpu)
+            }
+            _ => unused!(self, other),
+        }
+    }
+
+    /// Zero-extend 16 bytes of this [`Vec512`] to 16 `u32`s: bytes `16 * Q` to `16 * Q + 15`.
+    #[inline(always)]
+    pub fn widen_u8_to_u32<const Q: i32>(self) -> Self {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                // SAFETY: `Vec512` type guarantees CPU supports AVX-512.
+                // `_mm512_extracti32x4_epi32` checks at compile time that `Q` is 0 to 3.
+                let v = unsafe {
+                    _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32::<Q>(self.inner))
+                };
+                Self::new(v, self.cpu)
+            }
+            _ => unused!(self),
+        }
+    }
+}
+
 /// Lookup and blend.
 impl Vec512 {
     /// Look up each byte of this [`Vec512`] in a 128-entry table: bytes 0-63 are `lo`,
@@ -204,6 +247,26 @@ impl Vec512 {
                 Self::new(unsafe { _mm512_permutex2var_epi8(lo.inner, self.inner, hi.inner) }, self.cpu)
             }
             _ => unused!(self, lo, hi),
+        }
+    }
+
+    /// Move the bytes of this [`Vec512`] whose bit in `mask` is set to the start of the result,
+    /// in order. The rest of the result is zero.
+    ///
+    /// So byte N of the result is the byte at the position of the Nth set bit of `mask`
+    /// (counting from 0), for N below `mask.count_ones()`.
+    ///
+    /// One instruction (`vpcompressb`, AVX-512 VBMI2). The register form,
+    /// which is fast on every CPU with it. Storing straight to memory (`vpcompressb` with
+    /// a memory operand) is much slower on AMD Zen 4.
+    #[inline(always)]
+    pub fn compress_u8(self, mask: u64) -> Self {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                // SAFETY: `Vec512` type guarantees CPU supports AVX-512, including VBMI2
+                Self::new(unsafe { _mm512_maskz_compress_epi8(mask, self.inner) }, self.cpu)
+            }
+            _ => unused!(self, mask),
         }
     }
 

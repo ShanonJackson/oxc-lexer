@@ -114,3 +114,51 @@ fn test_u8(cpu: Avx512) {
         assert_eq!(v.test_u8(Vec512::read_unaligned(&other, cpu)), expected);
     }
 }
+
+/// Get the `u32`s of a [`Vec512`].
+fn to_u32s(v: Vec512) -> [u32; 16] {
+    let bytes = to_bytes(v);
+    array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()))
+}
+
+#[test_cpus]
+fn u32s(cpu: Avx512) {
+    assert_eq!(to_u32s(Vec512::splat_u32(0x8765_4321, cpu)), [0x8765_4321; 16]);
+
+    let a = Vec512::read_unaligned(&bytes(0), cpu);
+    let b = Vec512::read_unaligned(&bytes(1), cpu);
+    let expected: [u32; 16] = array::from_fn(|i| to_u32s(a)[i].wrapping_add(to_u32s(b)[i]));
+    assert_eq!(to_u32s(a.add_u32(b)), expected);
+}
+
+#[test_cpus]
+fn widen_u8_to_u32(cpu: Avx512) {
+    let bytes = bytes(2);
+    let v = Vec512::read_unaligned(&bytes, cpu);
+    let quarter = |q: usize| -> [u32; 16] { array::from_fn(|i| u32::from(bytes[q * 16 + i])) };
+    assert_eq!(to_u32s(v.widen_u8_to_u32::<0>()), quarter(0));
+    assert_eq!(to_u32s(v.widen_u8_to_u32::<1>()), quarter(1));
+    assert_eq!(to_u32s(v.widen_u8_to_u32::<2>()), quarter(2));
+    assert_eq!(to_u32s(v.widen_u8_to_u32::<3>()), quarter(3));
+}
+
+#[test_cpus]
+fn compress_u8(cpu: Avx512) {
+    let bytes = bytes(3);
+    let v = Vec512::read_unaligned(&bytes, cpu);
+    let mut mask = 0x9E37_79B9_7F4A_7C15u64;
+    for _ in 0..200 {
+        let mut expected = [0u8; 64];
+        let kept = (0..64).filter(|i| (mask >> i) & 1 == 1).map(|i| bytes[i]);
+        for (slot, byte) in expected.iter_mut().zip(kept) {
+            *slot = byte;
+        }
+        assert_eq!(to_bytes(v.compress_u8(mask)), expected, "mask {mask:#x}");
+        // Next mask: xorshift, with some all-set and all-clear masks too
+        mask ^= mask << 13;
+        mask ^= mask >> 7;
+        mask ^= mask << 17;
+    }
+    assert_eq!(to_bytes(v.compress_u8(u64::MAX)), bytes);
+    assert_eq!(to_bytes(v.compress_u8(0)), [0; 64]);
+}
