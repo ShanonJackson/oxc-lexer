@@ -3,7 +3,11 @@
 
 use std::slice;
 
-use oxc_simd::{Avx512, Cpu, DynCpu, Vec512, cpu_multiversion, cpu_version, prefetch};
+use oxc_simd::{
+    Avx512, Cpu, DynCpu, Vec512,
+    bits::{pdep_u64, pext_u64},
+    cpu_multiversion, cpu_version, prefetch,
+};
 
 use crate::{error::DiagCode, token::TokenKind};
 
@@ -80,11 +84,7 @@ pub fn coalesce(
         let dot_digits = masks.dot_digit_starts();
         let mut digit_runs = masks.token_start & masks.digit;
         if digit_runs != 0 {
-            // Runs ending at a word char or dot need gluing, found by carrying back reversed
-            let glue_after = !masks.digit & (masks.digit << 1) & (masks.word | masks.dot);
-            let digits_rev = masks.digit.reverse_bits();
-            let (sum, out) = digits_rev.overflowing_add((glue_after >> 1).reverse_bits());
-            let mut glue = ((sum & !digits_rev).reverse_bits() << 1) | u64::from(out);
+            let mut glue = glued_digit_runs(masks.digit, masks.word | masks.dot, cpu);
             if masks.digit >> 63 != 0 {
                 let tail = (!masks.digit_next).trailing_zeros();
                 let dot_next = if has_next { dot.block(w + 1, cpu) } else { 0 };
@@ -132,6 +132,23 @@ pub fn coalesce(
             coalesce_events(lex, state, batch, &rare_masks, cursor, cpu);
         }
         kw_flush(is_ts, src, word, kinds, kw_candidates, candidate_count, cpu);
+    }
+}
+
+/// Starts of the digit runs followed by one of `after`, except a run ending at bit 63.
+#[cpu_multiversion]
+#[inline(always)]
+fn glued_digit_runs(digit: u64, after: u64, cpu: impl Cpu) -> u64 {
+    let starts = digit & !(digit << 1);
+    let ends = !digit & (digit << 1);
+    match DynCpu::from(cpu) {
+        DynCpu::Avx512(cpu) => pdep_u64(pext_u64(after, ends, cpu), starts, cpu),
+        _ => {
+            // Carry back from each glued end to its run's start, reversed
+            let digits_rev = digit.reverse_bits();
+            let (sum, out) = digits_rev.overflowing_add(((ends & after) >> 1).reverse_bits());
+            ((sum & !digits_rev).reverse_bits() << 1) | u64::from(out)
+        }
     }
 }
 

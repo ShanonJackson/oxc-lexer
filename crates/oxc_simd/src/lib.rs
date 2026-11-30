@@ -28,6 +28,7 @@ pub use oxc_simd_macros::{cpu_multiversion, cpu_version};
 #[cfg(any(test, feature = "testing"))]
 pub use oxc_simd_macros::test_cpus;
 
+pub mod bits;
 mod cpu;
 mod prefetch;
 mod simd;
