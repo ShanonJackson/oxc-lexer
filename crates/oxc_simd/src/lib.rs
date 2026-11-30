@@ -9,6 +9,7 @@
 //! - SIMD vector types: [`Vec128`] and [`Vec256`], and [`Vec512`] for AVX-512 only.
 //! - Vector data types: [`VecData128`], [`VecData256`] and [`VecData512`], to read/write SIMD
 //!   vectors from/to.
+//! - [`pext_u64`] and [`pdep_u64`] for AVX-512 CPUs.
 //! - Macros which compile code for each CPU feature set: [`cpu_multiversion`] and [`cpu_version`].
 //! - Macro for testing SIMD code `test_cpus` (with `testing` Cargo feature).
 //!
@@ -28,10 +29,12 @@ pub use oxc_simd_macros::{cpu_multiversion, cpu_version};
 #[cfg(any(test, feature = "testing"))]
 pub use oxc_simd_macros::test_cpus;
 
+mod bits;
 mod cpu;
 mod prefetch;
 mod simd;
 
+pub use bits::{pdep_u64, pext_u64};
 pub use cpu::{Avx2, Avx512, BASELINE, Cpu, DynCpu, Generic, Neon};
 pub use prefetch::prefetch;
 pub use simd::{Vec128, Vec256, Vec512, VecData128, VecData256, VecData512};
