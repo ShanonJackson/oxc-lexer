@@ -76,7 +76,8 @@ impl Cpu {
     /// Must match the `cfg_select!` in the type's definition in `oxc_simd`'s `cpu` module.
     pub fn uninhabited_cfg(self) -> TokenStream {
         match self {
-            Cpu::Avx512 | Cpu::Avx2 => quote!(not(target_arch = "x86_64")),
+            Cpu::Avx512 => quote!(not(all(target_arch = "x86_64", not(oxc_no_avx512)))),
+            Cpu::Avx2 => quote!(not(target_arch = "x86_64")),
             Cpu::Neon => quote!(not(all(target_arch = "aarch64", target_feature = "neon"))),
             Cpu::Generic => quote! {
                 any(

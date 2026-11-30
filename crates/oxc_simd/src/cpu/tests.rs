@@ -810,6 +810,7 @@ fn detect() {
         && is_x86_feature_detected!("bmi2")
         && is_x86_feature_detected!("popcnt");
     let avx512 = avx2
+        && cfg!(not(oxc_no_avx512))
         && is_x86_feature_detected!("avx512f")
         && is_x86_feature_detected!("avx512bw")
         && is_x86_feature_detected!("avx512cd")

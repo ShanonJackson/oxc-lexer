@@ -20,7 +20,7 @@ mod runtime_x86_64 {
         sync::atomic::{AtomicI8, Ordering},
     };
 
-    use crate::cpu::{Avx2, Avx512, BASELINE, DynCpu};
+    use crate::cpu::{Avx2, BASELINE, DynCpu};
 
     /// Discriminant of the detected [`DynCpu`], or -1 if not detected yet.
     static DETECTED: AtomicI8 = AtomicI8::new(-1);
@@ -51,16 +51,22 @@ mod runtime_x86_64 {
         let avx2 = is_x86_feature_detected!("avx2")
             && is_x86_feature_detected!("bmi2")
             && is_x86_feature_detected!("popcnt");
-        let cpu = if avx2
+        #[cfg(not(oxc_no_avx512))]
+        let avx512 = avx2
             && is_x86_feature_detected!("avx512f")
             && is_x86_feature_detected!("avx512bw")
             && is_x86_feature_detected!("avx512cd")
             && is_x86_feature_detected!("avx512dq")
             && is_x86_feature_detected!("avx512vl")
             && is_x86_feature_detected!("avx512vbmi")
-            && is_x86_feature_detected!("avx512vbmi2")
-        {
-            DynCpu::Avx512(Avx512(()))
+            && is_x86_feature_detected!("avx512vbmi2");
+        #[cfg(oxc_no_avx512)]
+        let avx512 = false;
+        let cpu = if avx512 {
+            cfg_select! {
+                oxc_no_avx512 => unreachable!(),
+                _ => DynCpu::Avx512(crate::cpu::Avx512(())),
+            }
         } else if avx2 {
             DynCpu::Avx2(Avx2(()))
         } else {

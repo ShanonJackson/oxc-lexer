@@ -311,11 +311,12 @@ impl Debug for Avx2 {
     }
 }
 
-/// x86_64 AVX-512 F, BW, CD, DQ, VL, VBMI and VBMI2, plus [`Avx2`]'s. Uninhabited elsewhere.
+/// x86_64 AVX-512 F, BW, CD, DQ, VL, VBMI and VBMI2, plus [`Avx2`]'s.
+/// Uninhabited elsewhere, and with `--cfg oxc_no_avx512`, which leaves the AVX-512 code out.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Avx512(
     cfg_select! {
-        target_arch = "x86_64" => (),
+        all(target_arch = "x86_64", not(oxc_no_avx512)) => (),
         _ => Never,
     },
 );
@@ -342,7 +343,9 @@ impl Cpu for Avx512 {}
 // (holding an `Avx512`) where `Avx512` can exist, and `Never` where it can't
 unsafe impl CpuPrivate for Avx512 {
     const DISPATCH: Dispatch = cfg_select! {
-        target_arch = "x86_64" => Dispatch::Static(DynCpu::Avx512(Avx512(()))),
+        all(target_arch = "x86_64", not(oxc_no_avx512)) => {
+            Dispatch::Static(DynCpu::Avx512(Avx512(())))
+        }
         _ => Dispatch::Never,
     };
 }
@@ -455,6 +458,7 @@ impl Debug for Generic {
 /// Feature set to use without detecting the CPU's features: all of AVX-512's are enabled.
 #[cfg(all(
     target_arch = "x86_64",
+    not(oxc_no_avx512),
     target_feature = "avx2",
     target_feature = "bmi2",
     target_feature = "popcnt",
@@ -474,15 +478,18 @@ pub const BASELINE: Avx512 = Avx512(());
 #[cfg(all(
     target_arch = "x86_64",
     all(target_feature = "avx2", target_feature = "bmi2", target_feature = "popcnt"),
-    not(all(
-        target_feature = "avx512f",
-        target_feature = "avx512bw",
-        target_feature = "avx512cd",
-        target_feature = "avx512dq",
-        target_feature = "avx512vl",
-        target_feature = "avx512vbmi",
-        target_feature = "avx512vbmi2",
-    )),
+    any(
+        oxc_no_avx512,
+        not(all(
+            target_feature = "avx512f",
+            target_feature = "avx512bw",
+            target_feature = "avx512cd",
+            target_feature = "avx512dq",
+            target_feature = "avx512vl",
+            target_feature = "avx512vbmi",
+            target_feature = "avx512vbmi2",
+        ))
+    ),
 ))]
 pub const BASELINE: Avx2 = Avx2(());
 
