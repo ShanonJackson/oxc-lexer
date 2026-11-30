@@ -10,19 +10,23 @@ use crate::pipeline::{
 
 use super::{Planes, mask_tail, punct::PUNCT_CHARS};
 
-const FL_WORD: u32 = 0;
-const FL_WS: u32 = 1;
-const FL_DIGIT: u32 = 2;
-const FL_DOT: u32 = 3;
-const FL_OPCH: u32 = 4;
-const FL_KWINIT: u32 = 5;
-const FL_MISC: u32 = 6;
+pub(super) const FL_WORD: u32 = 0;
+pub(super) const FL_WS: u32 = 1;
+pub(super) const FL_DIGIT: u32 = 2;
+pub(super) const FL_DOT: u32 = 3;
+pub(super) const FL_OPCH: u32 = 4;
+pub(super) const FL_KWINIT: u32 = 5;
+pub(super) const FL_MISC: u32 = 6;
 
 static CLS_JS: [u16; 256] = cls_table(false);
 static CLS_TS: [u16; 256] = cls_table(true);
 
+/// Each byte's classification: its `FL_*` flags in the high byte, and its kind in the low byte.
+///
+/// The AVX-512 kernel builds its lookup tables from this too.
+///
 /// Only called at compile time.
-const fn cls_table(ts: bool) -> [u16; 256] {
+pub(super) const fn cls_table(ts: bool) -> [u16; 256] {
     let cpu = BASELINE;
 
     let mut punct_kinds = [tk!(Invalid); 256];
