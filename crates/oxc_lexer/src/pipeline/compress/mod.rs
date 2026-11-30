@@ -21,7 +21,7 @@ mod pair_luts;
 mod tests;
 
 use avx2::{build_spans_avx2, compress_blocks_avx2, lanes_post_avx2};
-use avx512::{build_spans_avx512, compress_blocks_avx512};
+use avx512::{build_spans_avx512, compress_blocks_avx512, lanes_post_avx512};
 use generic::{build_spans_generic, compress_blocks_generic, lanes_post_generic};
 use neon::{build_spans_neon, compress_blocks_neon, lanes_post_neon};
 
@@ -149,7 +149,7 @@ pub fn lanes_post(
     cpu: impl Cpu,
 ) {
     match DynCpu::from(cpu) {
-        DynCpu::Avx512(cpu) => lanes_post_avx2(src, kinds, spans, src_len, lanes, cpu.avx2()),
+        DynCpu::Avx512(cpu) => lanes_post_avx512(src, kinds, spans, src_len, lanes, cpu),
         DynCpu::Avx2(cpu) => lanes_post_avx2(src, kinds, spans, src_len, lanes, cpu),
         DynCpu::Neon(cpu) => lanes_post_neon(src, kinds, spans, src_len, lanes, cpu),
         DynCpu::Generic(_) => lanes_post_generic(src, kinds, spans, src_len, lanes),

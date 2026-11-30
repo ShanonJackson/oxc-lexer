@@ -8,9 +8,13 @@ use crate::token::{TRIVIA_MAX, TRIVIA_MIN, tk};
 use crate::pipeline::{
     bitmap::{BIT_POSITIONS, Bitmap},
     kinds::Kinds,
+    lanes::Lanes,
 };
 
-use super::avx2::build_spans_avx2;
+use super::{
+    avx2::build_spans_avx2,
+    common::{emit_value, invalid_diags},
+};
 
 /// Stage the token starts and kinds of blocks `b0..b1`, at most 64 a block; returns the count.
 #[cpu_version(Avx512)]
@@ -124,4 +128,42 @@ pub(super) fn build_spans_avx512(
 
     let (kinds, pos) = (&stage_kind[j..], &stage_pos[j..]);
     w + build_spans_avx2(kinds, pos, &mut spans[w..], &mut sig_kinds[w..], cpu.avx2())
+}
+
+/// Push the values of the number and escaped identifier tokens, 64 kinds at a time.
+#[cpu_version(Avx512)]
+pub(super) fn lanes_post_avx512(
+    src: &[u8],
+    kinds: &[u8],
+    spans: &[Span],
+    src_len: u32,
+    lanes: &mut Lanes,
+    cpu: Avx512,
+) {
+    let m = kinds.len();
+    let spans = &spans[..m];
+    let mut invalid = 0u64;
+    let mut i = 0usize;
+    while i < m {
+        // The last kinds, padded with Eof, which is neither a value nor invalid.
+        let mut tail = [tk!(Eof); 64];
+        let window = if m - i >= 64 {
+            kinds[i..].first_chunk().unwrap()
+        } else {
+            tail[..m - i].copy_from_slice(&kinds[i..]);
+            &tail
+        };
+        let v = Vec512::read_unaligned(window, cpu);
+        invalid |= v.eq_u8(tk!(Invalid));
+        let mut hits = (v.eq_u8(tk!(Number)) | v.eq_u8(tk!(BigInt)))
+            | (v.eq_u8(tk!(IdentEscaped)) | v.eq_u8(tk!(PrivateIdentEscaped)));
+        while hits != 0 {
+            emit_value(src, kinds, spans, i + hits.trailing_zeros() as usize, lanes, cpu);
+            hits &= hits - 1;
+        }
+        i += 64;
+    }
+    if invalid != 0 {
+        invalid_diags(src, kinds, spans, src_len, lanes);
+    }
 }
