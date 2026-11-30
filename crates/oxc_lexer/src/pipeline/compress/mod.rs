@@ -21,7 +21,7 @@ mod pair_luts;
 mod tests;
 
 use avx2::{build_spans_avx2, compress_blocks_avx2, lanes_post_avx2};
-use avx512::compress_blocks_avx512;
+use avx512::{build_spans_avx512, compress_blocks_avx512};
 use generic::{build_spans_generic, compress_blocks_generic, lanes_post_generic};
 use neon::{build_spans_neon, compress_blocks_neon, lanes_post_neon};
 
@@ -130,9 +130,7 @@ fn build_spans(
     cpu: impl Cpu,
 ) -> usize {
     match DynCpu::from(cpu) {
-        DynCpu::Avx512(cpu) => {
-            build_spans_avx2(stage_kind, stage_pos, spans, sig_kinds, cpu.avx2())
-        }
+        DynCpu::Avx512(cpu) => build_spans_avx512(stage_kind, stage_pos, spans, sig_kinds, cpu),
         DynCpu::Avx2(cpu) => build_spans_avx2(stage_kind, stage_pos, spans, sig_kinds, cpu),
         DynCpu::Neon(cpu) => build_spans_neon(stage_kind, stage_pos, spans, sig_kinds, cpu),
         DynCpu::Generic(_) => build_spans_generic(stage_kind, stage_pos, spans, sig_kinds),
