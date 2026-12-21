@@ -11,7 +11,7 @@ use crate::{
 };
 
 use crate::pipeline::{
-    bitmap::{Bitmap, Bitmaps},
+    bitmap::{Bitmap, Bitmaps, SPARE_BLOCKS},
     carve::carve,
     classify::{Planes, classify},
     coalesce::{BATCH_SLOTS, coalesce},
@@ -139,8 +139,7 @@ impl Lexer {
             opener: &mut self.opener,
             kinds: self.kinds.as_chunks_mut().0,
         };
-        // Only TS input gets the TS keyword initials.
-        classify(src, options.ts, planes, cpu);
+        classify(src, &options, planes, cpu);
 
         let bitmaps = &Bitmaps {
             token_start: Bitmap::new(&mut self.token_start),
@@ -186,8 +185,7 @@ impl Lexer {
     #[cpu_multiversion]
     #[inline(never)]
     fn ensure(&mut self, src: Source, _cpu: impl Cpu) {
-        // One spare block past the source, which the bit scans may read.
-        let blocks = src.block_count() + 1;
+        let blocks = src.block_count() + SPARE_BLOCKS;
         if self.block_capacity < blocks {
             self.token_start.resize(blocks, 0);
             self.word.resize(blocks, 0);
