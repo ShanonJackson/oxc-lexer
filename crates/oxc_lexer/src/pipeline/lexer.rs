@@ -79,7 +79,7 @@ impl Lexer {
             block_capacity: 0,
             stage_pos: Box::new([0; STAGE_CAP]),
             stage_kind: Box::new([0; STAGE_CAP]),
-            state: LexState::default(),
+            state: LexState::new(cpu),
             cpu,
         }
     }
