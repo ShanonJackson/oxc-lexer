@@ -43,9 +43,23 @@ pub fn mm32(a: Vec128<Neon>, b: Vec128<Neon>) -> u32 {
 #[cpu_version(Neon)]
 #[inline(always)]
 pub fn mm64(a: Vec128<Neon>, b: Vec128<Neon>, c: Vec128<Neon>, d: Vec128<Neon>) -> u64 {
+    mm64_of_halves(mm64_half(a, b), mm64_half(c, d))
+}
+
+/// First step of [`mm64`], for the first or the last two of its vectors.
+///
+/// Folding two vectors into one as soon as possible frees a register.
+#[cpu_version(Neon)]
+#[inline(always)]
+pub fn mm64_half(a: Vec128<Neon>, b: Vec128<Neon>) -> Vec128<Neon> {
     let m = LANE_BITS.read(a.cpu());
-    let ab = (a & m).pairwise_add_u8(b & m);
-    let cd = (c & m).pairwise_add_u8(d & m);
+    (a & m).pairwise_add_u8(b & m)
+}
+
+/// Last step of [`mm64`], for the two results of [`mm64_half`].
+#[cpu_version(Neon)]
+#[inline(always)]
+pub fn mm64_of_halves(ab: Vec128<Neon>, cd: Vec128<Neon>) -> u64 {
     let s = ab.pairwise_add_u8(cd);
     s.pairwise_add_u8(s).get_u64::<0>()
 }
