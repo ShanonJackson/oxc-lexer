@@ -37,6 +37,9 @@ pub(super) struct LexState {
     /// Carve's nesting stacks.
     pub substitutions: Substitutions,
     pub jsx_stack: Vec<JsxFrame>,
+    /// Whether carve looks for HTML-like comments in a source without JSX. As few sources have one,
+    /// it only does after coalesce met one between the operators, which starts the lex over.
+    pub html_comments: bool,
 }
 
 impl LexState {
@@ -49,6 +52,7 @@ impl LexState {
             diag_suppress: Vec::new(),
             substitutions: Substitutions::default(),
             jsx_stack: Vec::new(),
+            html_comments: false,
         }
     }
 
@@ -60,6 +64,7 @@ impl LexState {
         self.disambiguate.begin(n, options.ts, options.source_type_module, cpu);
         self.unicode_leads.clear();
         self.diag_suppress.clear();
+        self.html_comments = false;
     }
 
     /// Resolve the unicode leads, drop diagnostics in suppressed ranges, and return the lanes.

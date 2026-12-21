@@ -8,7 +8,7 @@ use crate::pipeline::{
 
 /// String-body scan, together with the quote. LF and CR are watched so raw line terminators can be
 /// diagnosed.
-const STRING_BYTES: ByteSet<3> = ByteSet::new([b'\\', b'\n', b'\r']);
+pub const STRING_BYTES: ByteSet<3> = ByteSet::new([b'\\', b'\n', b'\r']);
 
 /// Regex-body scan, together with [`REGEX_MORE_BYTES`]. LF, CR and the 0xE2 lead are watched so line
 /// terminators in the body can be diagnosed.

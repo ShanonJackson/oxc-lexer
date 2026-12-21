@@ -30,6 +30,7 @@ pub struct Lexer {
     digit: Vec<u64>,
     dot: Vec<u64>,
     misc: Vec<u64>,
+    opener: Vec<u64>,
     kinds: Vec<u8>,
     kw_candidates: Vec<u32>,
     events: Vec<u32>,
@@ -73,6 +74,7 @@ impl Lexer {
             digit: Vec::new(),
             dot: Vec::new(),
             misc: Vec::new(),
+            opener: Vec::new(),
             kinds: Vec::new(),
             kw_candidates: Vec::new(),
             events: Vec::new(),
@@ -100,11 +102,22 @@ impl Lexer {
         let src = Source::new(src, n);
         // Lend the caller's lane buffers to the stages, so they fill them in place.
         self.state.begin(mem::take(&mut tokens.lanes), src.len(), &options, self.cpu);
-        let count = self.lex_raw(src, &mut tokens.kinds, &mut tokens.spans, options, self.cpu);
+        // A script that hides itself from browsers without JavaScript starts with `<!--`.
+        self.state.html_comments = src.bytes().trim_ascii_start().starts_with(b"<!--");
+        let (kinds, spans) = (&mut tokens.kinds, &mut tokens.spans);
+        let count = self.lex_raw(src, kinds, spans, options, self.cpu).unwrap_or_else(|| {
+            // Coalesce met an HTML-like comment that carve didn't look for.
+            let lanes = mem::take(&mut self.state.lanes);
+            self.state.begin(lanes, src.len(), &options, self.cpu);
+            self.state.html_comments = true;
+            self.lex_raw(src, kinds, spans, options, self.cpu).unwrap()
+        });
         tokens.lanes =
             self.state.finish(src.bytes(), &tokens.kinds[..count], &tokens.spans[..count]);
     }
 
+    /// Lex all but what [`LexState::finish`] does, and return the number of tokens, or None if carve
+    /// has to look for HTML-like comments, which it didn't.
     #[cpu_multiversion]
     fn lex_raw(
         &mut self,
@@ -113,7 +126,7 @@ impl Lexer {
         out_spans: &mut Vec<Span>,
         options: LexOptions,
         cpu: impl Cpu,
-    ) -> usize {
+    ) -> Option<usize> {
         self.ensure(src, cpu);
         let planes = Planes {
             token_start: &mut self.token_start,
@@ -123,6 +136,7 @@ impl Lexer {
             digit: &mut self.digit,
             dot: &mut self.dot,
             misc: &mut self.misc,
+            opener: &mut self.opener,
             kinds: self.kinds.as_chunks_mut().0,
         };
         // Only TS input gets the TS keyword initials.
@@ -136,23 +150,27 @@ impl Lexer {
             digit: Bitmap::new(&mut self.digit),
             dot: Bitmap::new(&mut self.dot),
             misc: Bitmap::new(&mut self.misc),
+            opener: Bitmap::new(&mut self.opener),
         };
         // SAFETY: zeroed is Eof, and classify and the stages write only declared kinds.
         let kinds = unsafe { Kinds::new(&mut self.kinds) };
         let lex = Lex { src, bitmaps, kinds, options: &options };
         if src.len() == 0 {
-            return compress(
+            return Some(compress(
                 lex,
                 &mut self.stage_pos,
                 &mut self.stage_kind,
                 out_kinds,
                 out_spans,
                 cpu,
-            );
+            ));
         }
         let escaped_ident_count = misc_pre(lex, &mut self.state, cpu);
         carve(lex, &mut self.state, cpu);
         coalesce(lex, &mut self.kw_candidates, &mut self.events, &mut self.state, cpu);
+        if self.state.disambiguate.html_comment_met && !self.state.html_comments && !options.jsx {
+            return None;
+        }
         misc_post(lex, escaped_ident_count, cpu);
         if !self.state.lanes.irregular_whitespaces.is_empty() {
             let spans = &mut self.state.lanes.irregular_whitespaces;
@@ -162,7 +180,7 @@ impl Lexer {
             compress(lex, &mut self.stage_pos, &mut self.stage_kind, out_kinds, out_spans, cpu);
         let (values, spans) = (kind_bytes(&out_kinds[..count]), &out_spans[..count]);
         lanes_post(src.padded(), values, spans, src.len() as u32, &mut self.state.lanes, cpu);
-        count
+        Some(count)
     }
 
     #[cpu_multiversion]
@@ -178,6 +196,7 @@ impl Lexer {
             self.digit.resize(blocks, 0);
             self.dot.resize(blocks, 0);
             self.misc.resize(blocks, 0);
+            self.opener.resize(blocks, 0);
             self.kinds.resize(blocks * 64, 0);
             self.block_capacity = blocks;
         }
