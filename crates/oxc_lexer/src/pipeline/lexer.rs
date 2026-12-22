@@ -4,7 +4,7 @@ use crate::{PAD, options::LexOptions, token::kind_bytes, tokens::Tokens};
 
 use crate::pipeline::{
     carve::carve,
-    classify::{Planes, classify},
+    classify::classify,
     coalesce::coalesce,
     compress::{Stage, compress, lanes_post},
     lex::{Lex, LexState},
@@ -14,7 +14,7 @@ use crate::pipeline::{
 };
 
 pub struct Lexer {
-    /// The memory of the [`Planes`].
+    /// The memory which `classify` fills in, and the later stages share.
     bitmaps: Vec<u64>,
     kinds: Vec<u8>,
     stage: Box<Stage>,
@@ -98,9 +98,7 @@ impl Lexer {
         let Tokens { kinds: out_kinds, spans: out_spans, lanes } = tokens;
         lanes.clear(cpu);
         state.begin(src.len(), &options, html_comments, cpu);
-        let mut planes = Planes::new(src.block_count(), &mut self.bitmaps, &mut self.kinds);
-        classify(src, &options, &mut planes, cpu);
-        let (bitmaps, kinds) = planes.share();
+        let (bitmaps, kinds) = classify(src, &options, &mut self.bitmaps, &mut self.kinds, cpu);
         let lex = Lex { src, bitmaps: &bitmaps, kinds, options: &options };
         if src.len() == 0 {
             return Some(compress(lex, stage, out_kinds, out_spans, cpu));

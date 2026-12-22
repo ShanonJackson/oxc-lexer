@@ -14,26 +14,13 @@ use super::{
 
 #[cpu_version(Avx2)]
 #[inline(never)]
-pub(super) fn classify_avx2(
-    options: &LexOptions,
-    src: &[[u8; 64]],
-    n: usize,
-    out: &mut Planes,
-    cpu: Avx2,
-) {
+pub(super) fn classify_avx2(options: &LexOptions, src: &[[u8; 64]], out: &mut Planes, cpu: Avx2) {
     // The merged LUT variants differ only in the keyword-initial bits; the
     // selection happens once, outside the loop.
     let mrg_lo = if options.ts { MERGED_LUTS.lo_ts } else { MERGED_LUTS.lo };
     let openers = if options.jsx { JSX_OPENERS.lut } else { OPENERS.lut };
     let mut cw: u64 = 0;
     let mut cs: u64 = 0;
-    // Process ceil(n/64) blocks. When n is not a multiple of 64 the final
-    // block overreads up to 63 bytes into the caller-guaranteed zeroed PAD
-    // and is masked below - this replaces the byte-at-a-time scalar tail,
-    // which cost ~18 cyc per tail byte (up to ~1.1k cyc when n mod 64 is
-    // near 63) and dominated small-file lexing.
-    let nb_ceil = n.div_ceil(64);
-    let (src, out) = (&src[..nb_ceil], out.first(nb_ceil));
     let Planes {
         token_start: st,
         word,
@@ -44,7 +31,7 @@ pub(super) fn classify_avx2(
         misc,
         opener,
         kinds: kind,
-    } = out;
+    } = out.first(src.len());
     let v_punct_lo = Vec256::splat_v128(PUNCT_HASH_LO.read(cpu));
     let v_punct_hi = Vec256::splat_v128(PUNCT_HASH_HI.read(cpu));
     let punct_kinds_halves = PUNCT_HASH_KINDS.as_halves();
@@ -55,13 +42,13 @@ pub(super) fn classify_avx2(
     let v_mhi = Vec256::splat_v128(MERGED_LUTS.hi.read(cpu));
     let v_wblo = Vec256::splat_v128(WORD_LUTS.lo.read(cpu));
     let v_wbhi = Vec256::splat_v128(WORD_LUTS.hi.read(cpu));
-    for b in 0..nb_ceil {
-        let (h, _) = src[b].as_chunks::<32>();
+    for (b, src) in src.iter().enumerate() {
+        let (h, _) = src.as_chunks::<32>();
         let v0 = Vec256::read_unaligned(&h[0], cpu);
         let v1 = Vec256::read_unaligned(&h[1], cpu);
         let open0 = v_openers.shuffle_u8s(v0).eq_u8(v0).movemask() as u64;
         let open1 = v_openers.shuffle_u8s(v1).eq_u8(v1).movemask() as u64;
-        opener[b] = open0 | (open1 << 32);
+        opener[b].write(open0 | (open1 << 32));
         let hn0 = v0.shr_u16::<4>() & 0x0f;
         let hn1 = v1.shr_u16::<4>() & 0x0f;
         let tb0 = v_wblo.shuffle_u8s(v0) & v_wbhi.shuffle_u8s(hn0);
@@ -83,31 +70,31 @@ pub(super) fn classify_avx2(
         let d1 = (tb1 & DIGIT_MASK).gt_i8(0);
         let wordm = (w0.movemask() as u64) | ((w1.movemask() as u64) << 32);
         let wsm = (ws0.movemask() as u64) | ((ws1.movemask() as u64) << 32);
-        word[b] = wordm;
-        digit[b] = (d0.movemask() as u64) | ((d1.movemask() as u64) << 32);
+        word[b].write(wordm);
+        digit[b].write((d0.movemask() as u64) | ((d1.movemask() as u64) << 32));
         let misc0 = (v0.eq_u8(b'#') | v0.eq_u8(b'\\') | v0).movemask() as u64;
         let misc1 = (v1.eq_u8(b'#') | v1.eq_u8(b'\\') | v1).movemask() as u64;
         // VT and FF are the only bytes with the top bit of tb set.
         let vt_ff = (tb0.movemask() as u64) | ((tb1.movemask() as u64) << 32);
-        misc[b] = misc0 | (misc1 << 32) | vt_ff;
+        misc[b].write(misc0 | (misc1 << 32) | vt_ff);
         let t0 = v_mlo.shuffle_u8s(v0) & v_mhi.shuffle_u8s(hn0);
         let t1 = v_mlo.shuffle_u8s(v1) & v_mhi.shuffle_u8s(hn1);
         let dotm = (t0.movemask() as u64) | ((t1.movemask() as u64) << 32);
-        dot[b] = dotm;
+        dot[b].write(dotm);
         let kw0 = (t0 & KWINIT_MASK).gt_i8(0).movemask() as u64;
         let kw1 = (t1 & KWINIT_MASK).gt_i8(0).movemask() as u64;
-        kwinit[b] = kw0 | (kw1 << 32);
+        kwinit[b].write(kw0 | (kw1 << 32));
         // Operator chars have some bit above the keyword-start bits set.
         // The signed compare misses `.`, which has the top bit, so add it back from the dot mask.
         let op0 = t0.gt_i8(KWINIT_MASK as i8).movemask() as u64;
         let op1 = t1.gt_i8(KWINIT_MASK as i8).movemask() as u64;
-        opch[b] = op0 | (op1 << 32) | dotm;
+        opch[b].write(op0 | (op1 << 32) | dotm);
         let wprev = (wordm << 1) | cw;
         let sprev = (wsm << 1) | cs;
         cw = wordm >> 63;
         cs = wsm >> 63;
         // A byte starts a token unless it continues a whitespace or word run
-        st[b] = !((wsm & sprev) | (wordm & wprev));
+        st[b].write(!((wsm & sprev) | (wordm & wprev)));
         let k0 = punct_kinds(v0, hn0, v_punct_lo, v_punct_hi, v_punct_kinds0, v_punct_kinds1)
             .blend(tk!(Whitespace), ws0)
             .blend(tk!(Ident), w0)
@@ -116,30 +103,11 @@ pub(super) fn classify_avx2(
             .blend(tk!(Whitespace), ws1)
             .blend(tk!(Ident), w1)
             .blend(tk!(Number), d1);
-        let (k, _) = kind[b].as_chunks_mut::<32>();
+        let mut kinds = [0; 64];
+        let (k, _) = kinds.as_chunks_mut::<32>();
         k0.write_unaligned(&mut k[0]);
         k1.write_unaligned(&mut k[1]);
-    }
-    // Mask the overread positions [n, ceil) out of the last block's bitmaps.
-    // Zero PAD bytes classify as `st`=1 (non-word, non-ws => token start),
-    // which would otherwise mint spurious tokens past `n` in `compress`; the
-    // other seven bitmaps are already 0 for a zero byte, but masking all eight
-    // makes the last word bit-identical to the old scalar tail's output (real
-    // bits [0, rem), zeros above) regardless of LUT contents. `kind` past `n`
-    // is never read - `compress` only visits masked `st` starts - so it needs
-    // no fixup.
-    let rem = n & 63;
-    if rem != 0 {
-        let last = nb_ceil - 1;
-        let m = (1u64 << rem) - 1;
-        word[last] &= m;
-        st[last] &= m;
-        kwinit[last] &= m;
-        opch[last] &= m;
-        digit[last] &= m;
-        dot[last] &= m;
-        misc[last] &= m;
-        opener[last] &= m;
+        kind[b].write_copy_of_slice(&kinds);
     }
 }
 

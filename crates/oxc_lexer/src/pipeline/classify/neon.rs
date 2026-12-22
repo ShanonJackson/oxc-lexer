@@ -14,7 +14,6 @@ use super::{
     luts::{
         DIGIT_MASK, DOT_MASK, KWINIT_MASK, MERGED_LUTS, VT_FF_MASK, WORD_LUTS, WORD_MASK, WS_MASK,
     },
-    mask_tail,
     punct::{PUNCT_HASH_HI_NEON, PUNCT_HASH_KINDS_NEON, PUNCT_HASH_LO},
 };
 
@@ -44,13 +43,7 @@ struct Masks {
 
 #[cpu_version(Neon)]
 #[inline(never)]
-pub(super) fn classify_neon(
-    options: &LexOptions,
-    src: &[[u8; 64]],
-    n: usize,
-    out: &mut Planes,
-    cpu: Neon,
-) {
+pub(super) fn classify_neon(options: &LexOptions, src: &[[u8; 64]], out: &mut Planes, cpu: Neon) {
     let mrg_lo = if options.ts { MERGED_LUTS.lo_ts } else { MERGED_LUTS.lo };
     let openers = if options.jsx { JSX_OPENERS.lut } else { OPENERS.lut };
     let l = Luts {
@@ -66,8 +59,6 @@ pub(super) fn classify_neon(
 
     let mut cw: u64 = 0;
     let mut cs: u64 = 0;
-    let nb_ceil = n.div_ceil(64);
-    let (src, out) = (&src[..nb_ceil], out.first(nb_ceil));
     let Planes {
         token_start: st,
         word,
@@ -78,33 +69,32 @@ pub(super) fn classify_neon(
         misc,
         opener,
         kinds: kind,
-    } = out;
-    for b in 0..nb_ceil {
-        // The last block reads up to 63 bytes of PAD past n, masked out below.
-        let (h, _) = src[b].as_chunks::<32>();
-        let (k, _) = kind[b].as_chunks_mut::<32>();
+    } = out.first(src.len());
+    for (b, src) in src.iter().enumerate() {
+        let (h, _) = src.as_chunks::<32>();
+        let mut kinds = [0; 64];
+        let (k, _) = kinds.as_chunks_mut::<32>();
         let h0 = half(&h[0], &mut k[0], &l, cpu);
         let h1 = half(&h[1], &mut k[1], &l, cpu);
+        kind[b].write_copy_of_slice(&kinds);
 
         let wordm = mm64_of_halves(h0.word, h1.word);
         let wsm = mm64_of_halves(h0.ws, h1.ws);
-        word[b] = wordm;
-        digit[b] = mm64_of_halves(h0.digit, h1.digit);
-        dot[b] = mm64_of_halves(h0.dot, h1.dot);
-        kwinit[b] = mm64_of_halves(h0.kwinit, h1.kwinit);
-        opch[b] = mm64_of_halves(h0.opch, h1.opch);
-        misc[b] = mm64_of_halves(h0.misc, h1.misc);
-        opener[b] = mm64_of_halves(h0.opener, h1.opener);
+        word[b].write(wordm);
+        digit[b].write(mm64_of_halves(h0.digit, h1.digit));
+        dot[b].write(mm64_of_halves(h0.dot, h1.dot));
+        kwinit[b].write(mm64_of_halves(h0.kwinit, h1.kwinit));
+        opch[b].write(mm64_of_halves(h0.opch, h1.opch));
+        misc[b].write(mm64_of_halves(h0.misc, h1.misc));
+        opener[b].write(mm64_of_halves(h0.opener, h1.opener));
 
         let wprev = (wordm << 1) | cw;
         let sprev = (wsm << 1) | cs;
         cw = wordm >> 63;
         cs = wsm >> 63;
         // A byte starts a token unless it continues a whitespace or word run
-        st[b] = !((wsm & sprev) | (wordm & wprev));
+        st[b].write(!((wsm & sprev) | (wordm & wprev)));
     }
-    // Zero PAD bytes classify as a token start, which would mint spurious tokens past n.
-    mask_tail([st, word, kwinit, opch, digit, dot, misc, opener], n);
 }
 
 /// Classify 32 bytes, and fold their lanes before those of the other half of the block need the

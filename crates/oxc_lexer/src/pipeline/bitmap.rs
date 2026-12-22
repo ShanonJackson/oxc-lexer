@@ -4,8 +4,8 @@ use oxc_simd::{Cpu, cpu_multiversion};
 
 use crate::pipeline::coalesce::VECTOR_BLOCKS;
 
-/// How many blocks each bitmap has past the last one of the source, only the first of which is
-/// cleared. Enough for `coalesce`, which looks at a multiple of 4 blocks and the one after them.
+/// How many blocks without any bits each bitmap has past the last one of the source. Enough for
+/// `coalesce`, which looks at a multiple of 4 blocks and the one after them.
 pub(super) const SPARE_BLOCKS: usize = VECTOR_BLOCKS;
 
 /// One bit per source byte, a u64 per 64-byte block, shared by the stages that refine it.

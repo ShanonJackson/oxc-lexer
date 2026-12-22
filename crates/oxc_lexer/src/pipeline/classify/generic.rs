@@ -9,7 +9,7 @@ use crate::pipeline::{
     operators::is_op_char,
 };
 
-use super::{Planes, mask_tail, punct::PUNCT_CHARS};
+use super::{Planes, punct::PUNCT_CHARS};
 
 /// For each byte, the bitmaps it has a bit in, as one byte per bitmap that is 1 or 0.
 static BITMAPS_JS: [u64; 256] = bitmaps_of(false, false);
@@ -68,15 +68,13 @@ const fn kinds() -> [u8; 256] {
 
 #[cpu_version(Generic)]
 #[inline(never)]
-pub(super) fn classify_generic(options: &LexOptions, src: &[[u8; 64]], n: usize, out: &mut Planes) {
+pub(super) fn classify_generic(options: &LexOptions, src: &[[u8; 64]], out: &mut Planes) {
     let bitmaps_of = match (options.ts, options.jsx) {
         (false, false) => &BITMAPS_JS,
         (false, true) => &BITMAPS_JSX,
         (true, false) => &BITMAPS_TS,
         (true, true) => &BITMAPS_TSX,
     };
-    let nb_ceil = n.div_ceil(64);
-    let (src, out) = (&src[..nb_ceil], out.first(nb_ceil));
     let Planes {
         token_start: st,
         word,
@@ -87,36 +85,34 @@ pub(super) fn classify_generic(options: &LexOptions, src: &[[u8; 64]], n: usize,
         misc,
         opener,
         kinds: kind,
-    } = out;
+    } = out.first(src.len());
     let mut cw: u64 = 0;
     let mut cs: u64 = 0;
-    for b in 0..nb_ceil {
+    for (b, src) in src.iter().enumerate() {
         // Bit j of byte p of rows[g] is for byte g * 8 + j of the block in bitmap p.
         let mut rows = [0u64; 8];
         for g in 0..8 {
             for j in 0..8 {
-                let c = src[b][g * 8 + j] as usize;
+                let c = src[g * 8 + j] as usize;
                 rows[g] |= bitmaps_of[c] << j;
-                kind[b][g * 8 + j] = KINDS[c];
+                kind[b][g * 8 + j].write(KINDS[c]);
             }
         }
         let [mw, ms, mkw, mop, mdg, mdt, mmi, mon] = transpose(rows);
         let wprev = (mw << 1) | cw;
         let sprev = (ms << 1) | cs;
         // A byte starts a token unless it continues a whitespace or word run
-        st[b] = !((ms & sprev) | (mw & wprev));
+        st[b].write(!((ms & sprev) | (mw & wprev)));
         cw = mw >> 63;
         cs = ms >> 63;
-        word[b] = mw;
-        kwinit[b] = mkw;
-        opch[b] = mop;
-        digit[b] = mdg;
-        dot[b] = mdt;
-        misc[b] = mmi;
-        opener[b] = mon;
+        word[b].write(mw);
+        kwinit[b].write(mkw);
+        opch[b].write(mop);
+        digit[b].write(mdg);
+        dot[b].write(mdt);
+        misc[b].write(mmi);
+        opener[b].write(mon);
     }
-    // The last block is classified whole, padding included, like the vector kernels do.
-    mask_tail([st, word, kwinit, opch, digit, dot, misc, opener], n);
 }
 
 /// Transpose the 8x8 bytes of rows, so that byte p of row g becomes byte g of row p.

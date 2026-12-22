@@ -1,6 +1,8 @@
+use std::mem::MaybeUninit;
+
 use oxc_simd::{Cpu, DynCpu, cpu_multiversion};
 
-use crate::options::LexOptions;
+use crate::{options::LexOptions, token::tk};
 
 use crate::pipeline::{
     bitmap::{Bitmap, Bitmaps, SPARE_BLOCKS},
@@ -23,35 +25,39 @@ use generic::classify_generic;
 use neon::classify_neon;
 use simd128::classify_simd128;
 
-/// The bitmaps and kinds classify fills in, before the later stages share them.
-pub(super) struct Planes<'a> {
-    pub token_start: &'a mut [u64],
-    pub word: &'a mut [u64],
-    pub keyword_initial: &'a mut [u64],
-    pub op_char: &'a mut [u64],
-    pub digit: &'a mut [u64],
-    pub dot: &'a mut [u64],
-    pub misc: &'a mut [u64],
-    pub opener: &'a mut [u64],
-    pub kinds: &'a mut [[u8; 64]],
+/// How many blocks of Eof the kinds have past the last one of the source. `carve` has handles which
+/// reach two past it.
+const SPARE_KINDS: usize = 2;
+
+/// The bitmaps and kinds as the kernels fill them in, before the later stages share them.
+struct Planes<'a> {
+    token_start: &'a mut [MaybeUninit<u64>],
+    word: &'a mut [MaybeUninit<u64>],
+    keyword_initial: &'a mut [MaybeUninit<u64>],
+    op_char: &'a mut [MaybeUninit<u64>],
+    digit: &'a mut [MaybeUninit<u64>],
+    dot: &'a mut [MaybeUninit<u64>],
+    misc: &'a mut [MaybeUninit<u64>],
+    opener: &'a mut [MaybeUninit<u64>],
+    kinds: &'a mut [[MaybeUninit<u8>; 64]],
 }
 
 impl<'a> Planes<'a> {
     /// The planes for a source of block_count blocks, in memory which grows when it's too small.
-    pub fn new(block_count: usize, bitmaps: &'a mut Vec<u64>, kinds: &'a mut Vec<u8>) -> Self {
+    #[inline(always)]
+    fn new(block_count: usize, bitmaps: &'a mut Vec<u64>, kinds: &'a mut Vec<u8>) -> Self {
         let blocks = block_count + SPARE_BLOCKS;
         // The bitmaps are an odd multiple of 512 bytes apart. So the same block of all 8 is in
         // different sets of an L1 cache with ways of 4096 bytes. It often has only 8 ways, so they
         // could evict each other if they shared one, as they do when each starts at a page.
         let stride = (blocks.div_ceil(64) | 1) * 64;
-        if bitmaps.len() < stride * 8 {
-            bitmaps.resize(stride * 8, 0);
-        }
-        if kinds.len() < blocks * 64 {
-            kinds.resize(blocks * 64, 0);
-        }
-        let mut bitmaps = bitmaps.chunks_exact_mut(stride);
-        let mut next = || bitmaps.next().unwrap();
+        // The memory isn't cleared, as all of it is written to before share.
+        bitmaps.clear();
+        bitmaps.reserve(stride * 8);
+        kinds.clear();
+        kinds.reserve((block_count + SPARE_KINDS) * 64);
+        let mut bitmaps = bitmaps.spare_capacity_mut().chunks_exact_mut(stride);
+        let mut next = || &mut bitmaps.next().unwrap()[..blocks];
         Self {
             token_start: next(),
             word: next(),
@@ -61,24 +67,8 @@ impl<'a> Planes<'a> {
             dot: next(),
             misc: next(),
             opener: next(),
-            kinds: kinds.as_chunks_mut().0,
+            kinds: &mut kinds.spare_capacity_mut().as_chunks_mut().0[..block_count + SPARE_KINDS],
         }
-    }
-
-    /// Let the later stages share what classify filled in.
-    pub fn share(self) -> (Bitmaps<'a>, Kinds<'a>) {
-        let bitmaps = Bitmaps {
-            token_start: Bitmap::new(self.token_start),
-            word: Bitmap::new(self.word),
-            keyword_initial: Bitmap::new(self.keyword_initial),
-            op_char: Bitmap::new(self.op_char),
-            digit: Bitmap::new(self.digit),
-            dot: Bitmap::new(self.dot),
-            misc: Bitmap::new(self.misc),
-            opener: Bitmap::new(self.opener),
-        };
-        // SAFETY: zeroed is Eof, and classify and the stages write only declared kinds.
-        (bitmaps, unsafe { Kinds::new(self.kinds.as_flattened_mut()) })
     }
 
     /// The first count blocks of each plane, checked once.
@@ -97,45 +87,58 @@ impl<'a> Planes<'a> {
         }
     }
 
+    /// Fill in the spare blocks, and let the later stages share the planes of a source of n bytes.
+    ///
+    /// # Safety
+    ///
+    /// A kernel must have filled in all other blocks, with declared TokenKinds.
     #[inline(always)]
-    fn clear_block(&mut self, block_idx: usize) {
-        let all = [
-            &mut *self.token_start,
-            &mut *self.word,
-            &mut *self.keyword_initial,
-            &mut *self.op_char,
-            &mut *self.digit,
-            &mut *self.dot,
-            &mut *self.misc,
-            &mut *self.opener,
-        ];
-        for plane in all {
-            plane[block_idx] = 0;
-        }
+    unsafe fn share(self, n: usize) -> (Bitmaps<'a>, Kinds<'a>) {
+        let bitmap = |blocks: &'a mut [MaybeUninit<u64>]| {
+            *blocks.last_chunk_mut().unwrap() = [MaybeUninit::new(0); SPARE_BLOCKS];
+            // SAFETY: a kernel filled in the blocks before the spare ones.
+            let blocks = unsafe { blocks.assume_init_mut() };
+            // The kernel classified the padding in the last block too. A zero byte starts a token.
+            blocks[n / 64] &= (1 << (n % 64)) - 1;
+            Bitmap::new(blocks)
+        };
+        let bitmaps = Bitmaps {
+            token_start: bitmap(self.token_start),
+            word: bitmap(self.word),
+            keyword_initial: bitmap(self.keyword_initial),
+            op_char: bitmap(self.op_char),
+            digit: bitmap(self.digit),
+            dot: bitmap(self.dot),
+            misc: bitmap(self.misc),
+            opener: bitmap(self.opener),
+        };
+        *self.kinds.last_chunk_mut().unwrap() = [[MaybeUninit::new(tk!(Eof)); 64]; SPARE_KINDS];
+        // SAFETY: a kernel filled in the blocks before the spare ones, with declared kinds, and the
+        // later stages only write declared ones.
+        let kinds = unsafe { Kinds::new(self.kinds.as_flattened_mut().assume_init_mut()) };
+        (bitmaps, kinds)
     }
 }
 
-/// Clear the bits at and past n in the last block, which a kernel fills from the padding.
-#[inline(always)]
-fn mask_tail(planes: [&mut [u64]; 8], n: usize) {
-    let rem = n & 63;
-    if rem != 0 {
-        let keep = (1u64 << rem) - 1;
-        for plane in planes {
-            plane[n >> 6] &= keep;
-        }
-    }
-}
-
+/// Fill in the bitmaps and the kinds of the source, in memory which is reused from lex to lex.
 #[cpu_multiversion]
 #[inline(always)]
-pub(super) fn classify(src: Source, options: &LexOptions, planes: &mut Planes, cpu: impl Cpu) {
-    planes.clear_block(src.block_count());
-    let (blocks, _) = src.padded().as_chunks::<64>();
+pub(super) fn classify<'a>(
+    src: Source,
+    options: &LexOptions,
+    bitmaps: &'a mut Vec<u64>,
+    kinds: &'a mut Vec<u8>,
+    cpu: impl Cpu,
+) -> (Bitmaps<'a>, Kinds<'a>) {
+    // The last block may reach up to 63 bytes into the padding.
+    let blocks = &src.padded().as_chunks::<64>().0[..src.block_count()];
+    let mut planes = Planes::new(blocks.len(), bitmaps, kinds);
     match DynCpu::from(cpu) {
-        DynCpu::Avx2(cpu) => classify_avx2(options, blocks, src.len(), planes, cpu),
-        DynCpu::Neon(cpu) => classify_neon(options, blocks, src.len(), planes, cpu),
-        DynCpu::Simd128(cpu) => classify_simd128(options, blocks, src.len(), planes, cpu),
-        DynCpu::Generic(_) => classify_generic(options, blocks, src.len(), planes),
+        DynCpu::Avx2(cpu) => classify_avx2(options, blocks, &mut planes, cpu),
+        DynCpu::Neon(cpu) => classify_neon(options, blocks, &mut planes, cpu),
+        DynCpu::Simd128(cpu) => classify_simd128(options, blocks, &mut planes, cpu),
+        DynCpu::Generic(_) => classify_generic(options, blocks, &mut planes),
     }
+    // SAFETY: the kernels fill in every plane for each of the blocks, which the planes were made for.
+    unsafe { planes.share(src.len()) }
 }

@@ -12,7 +12,6 @@ use crate::{
 use super::{
     Planes,
     luts::{DIGIT_MASK, KWINIT_MASK, MERGED_LUTS, WORD_HI_SIMD128, WORD_LUTS, WORD_MASK, WS_MASK},
-    mask_tail,
     punct::{PUNCT_HASH_HI_NEON, PUNCT_HASH_KINDS_NEON, PUNCT_HASH_LO},
 };
 
@@ -52,7 +51,6 @@ struct Classified {
 pub(super) fn classify_simd128(
     options: &LexOptions,
     src: &[[u8; 64]],
-    n: usize,
     out: &mut Planes,
     cpu: Simd128,
 ) {
@@ -79,8 +77,6 @@ pub(super) fn classify_simd128(
 
     let mut cw: u64 = 0;
     let mut cs: u64 = 0;
-    let nb_ceil = n.div_ceil(64);
-    let (src, out) = (&src[..nb_ceil], out.first(nb_ceil));
     let Planes {
         token_start: st,
         word,
@@ -91,40 +87,39 @@ pub(super) fn classify_simd128(
         misc,
         opener,
         kinds: kind,
-    } = out;
-    for b in 0..nb_ceil {
-        // The last block reads up to 63 bytes of PAD past n, masked out below.
-        let (q, _) = src[b].as_chunks::<16>();
+    } = out.first(src.len());
+    for (b, src) in src.iter().enumerate() {
+        let (q, _) = src.as_chunks::<16>();
         let c0 = chunk(Vec128::read_unaligned(&q[0], cpu), &l);
         let c1 = chunk(Vec128::read_unaligned(&q[1], cpu), &l);
         let c2 = chunk(Vec128::read_unaligned(&q[2], cpu), &l);
         let c3 = chunk(Vec128::read_unaligned(&q[3], cpu), &l);
 
-        let (k, _) = kind[b].as_chunks_mut::<16>();
+        let mut kinds = [0; 64];
+        let (k, _) = kinds.as_chunks_mut::<16>();
         c0.kind.write_unaligned(&mut k[0]);
         c1.kind.write_unaligned(&mut k[1]);
         c2.kind.write_unaligned(&mut k[2]);
         c3.kind.write_unaligned(&mut k[3]);
+        kind[b].write_copy_of_slice(&kinds);
 
         let wordm = !movemask64(c0.not_word, c1.not_word, c2.not_word, c3.not_word);
         let wsm = !movemask64(c0.not_ws, c1.not_ws, c2.not_ws, c3.not_ws);
-        word[b] = wordm;
-        digit[b] = !movemask64(c0.not_digit, c1.not_digit, c2.not_digit, c3.not_digit);
-        dot[b] = movemask64(c0.dot, c1.dot, c2.dot, c3.dot);
-        kwinit[b] = !movemask64(c0.not_kwinit, c1.not_kwinit, c2.not_kwinit, c3.not_kwinit);
-        opch[b] = movemask64(c0.opch, c1.opch, c2.opch, c3.opch);
-        misc[b] = movemask64(c0.misc, c1.misc, c2.misc, c3.misc);
-        opener[b] = movemask64(c0.opener, c1.opener, c2.opener, c3.opener);
+        word[b].write(wordm);
+        digit[b].write(!movemask64(c0.not_digit, c1.not_digit, c2.not_digit, c3.not_digit));
+        dot[b].write(movemask64(c0.dot, c1.dot, c2.dot, c3.dot));
+        kwinit[b].write(!movemask64(c0.not_kwinit, c1.not_kwinit, c2.not_kwinit, c3.not_kwinit));
+        opch[b].write(movemask64(c0.opch, c1.opch, c2.opch, c3.opch));
+        misc[b].write(movemask64(c0.misc, c1.misc, c2.misc, c3.misc));
+        opener[b].write(movemask64(c0.opener, c1.opener, c2.opener, c3.opener));
 
         let wprev = (wordm << 1) | cw;
         let sprev = (wsm << 1) | cs;
         cw = wordm >> 63;
         cs = wsm >> 63;
         // A byte starts a token unless it continues a whitespace or word run
-        st[b] = !((wsm & sprev) | (wordm & wprev));
+        st[b].write(!((wsm & sprev) | (wordm & wprev)));
     }
-    // Zero PAD bytes classify as a token start, which would mint spurious tokens past n.
-    mask_tail([st, word, kwinit, opch, digit, dot, misc, opener], n);
 }
 
 #[cpu_version(Simd128)]
