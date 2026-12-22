@@ -10,7 +10,8 @@ mod simd128;
 mod tests;
 
 pub(super) use common::{
-    STRING_BYTES, TemplateEnd, scan_ident_esc, scan_number, scan_quoted, scan_regex, scan_tmpl_text,
+    LICENSE_MARKS, STRING_BYTES, TemplateEnd, scan_ident_esc, scan_number, scan_quoted, scan_regex,
+    scan_tmpl_text,
 };
 
 use avx2::{scan_block_comment_avx2, scan_line_comment_avx2};
@@ -21,11 +22,11 @@ use simd128::{scan_block_comment_simd128, scan_line_comment_simd128};
 use crate::pipeline::source::Source;
 
 /// Scan a block comment from i, inside it, to its `*/`. Returns the position of the closing slash,
-/// or `src.len()` without one, whether the comment has a CR or LF, and whether it may have a
-/// `@license` or `@preserve`.
+/// or `src.len()` without one, and whether the comment may have a `@license` or `@preserve`. That
+/// takes an `@` with one of [`LICENSE_MARKS`], as JSDoc comments are full of other tags.
 #[cpu_multiversion]
 #[inline(always)]
-pub(super) fn scan_block_comment(src: Source, i: usize, cpu: impl Cpu) -> (usize, bool, bool) {
+pub(super) fn scan_block_comment(src: Source, i: usize, cpu: impl Cpu) -> (usize, bool) {
     match DynCpu::from(cpu) {
         DynCpu::Avx2(cpu) => scan_block_comment_avx2(src, i, cpu),
         DynCpu::Neon(cpu) => scan_block_comment_neon(src, i, cpu),
