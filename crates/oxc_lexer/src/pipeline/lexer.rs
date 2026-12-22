@@ -15,7 +15,7 @@ use crate::pipeline::{
     carve::carve,
     classify::{Planes, classify},
     coalesce::coalesce,
-    compress::{STAGE_CAP, compress, lanes_post},
+    compress::{Stage, compress, lanes_post},
     kinds::Kinds,
     lex::{Lex, LexState},
     misc::{misc_post, misc_pre, retain_code_whitespace},
@@ -33,8 +33,7 @@ pub struct Lexer {
     opener: Vec<u64>,
     kinds: Vec<u8>,
     block_capacity: usize,
-    stage_pos: Box<[u32; STAGE_CAP]>,
-    stage_kind: Box<[u8; STAGE_CAP]>,
+    stage: Box<Stage>,
     pub(super) state: LexState,
     cpu: DynCpu,
 }
@@ -75,8 +74,7 @@ impl Lexer {
             opener: Vec::new(),
             kinds: Vec::new(),
             block_capacity: 0,
-            stage_pos: Box::new([0; STAGE_CAP]),
-            stage_kind: Box::new([0; STAGE_CAP]),
+            stage: Box::new(Stage::new()),
             state: LexState::new(cpu),
             cpu,
         }
@@ -151,14 +149,7 @@ impl Lexer {
         let kinds = unsafe { Kinds::new(&mut self.kinds) };
         let lex = Lex { src, bitmaps, kinds, options: &options };
         if src.len() == 0 {
-            return Some(compress(
-                lex,
-                &mut self.stage_pos,
-                &mut self.stage_kind,
-                out_kinds,
-                out_spans,
-                cpu,
-            ));
+            return Some(compress(lex, &mut self.stage, out_kinds, out_spans, cpu));
         }
         let escaped_ident_count = misc_pre(lex, &mut self.state, cpu);
         carve(lex, &mut self.state, cpu);
@@ -171,8 +162,7 @@ impl Lexer {
             let spans = &mut self.state.lanes.irregular_whitespaces;
             retain_code_whitespace(bitmaps.token_start, kinds, spans);
         }
-        let count =
-            compress(lex, &mut self.stage_pos, &mut self.stage_kind, out_kinds, out_spans, cpu);
+        let count = compress(lex, &mut self.stage, out_kinds, out_spans, cpu);
         let (values, spans) = (kind_bytes(&out_kinds[..count]), &out_spans[..count]);
         lanes_post(src.padded(), values, spans, src.len() as u32, &mut self.state.lanes, cpu);
         Some(count)
