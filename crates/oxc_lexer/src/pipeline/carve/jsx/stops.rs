@@ -13,8 +13,9 @@ use super::super::openers::Openers;
 /// What ends a run of JSX text.
 const TEXT_BYTES: ByteSet<4> = ByteSet::new([b'<', b'>', b'{', b'}']);
 
-/// How many blocks [`Stops`] works out the stops of at a time.
-const CHUNK: usize = 64;
+/// How many blocks [`Stops`] works out the stops of at a time. The memory for them is cleared for
+/// each source, and a short one, like most JSX components, has no use for that of more blocks.
+const CHUNK: usize = 16;
 
 /// JavaScript in a container or a substitution, which stops at openers and braces.
 pub(super) const BRACED: usize = 0;
