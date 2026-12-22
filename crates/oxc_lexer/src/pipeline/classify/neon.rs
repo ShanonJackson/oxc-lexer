@@ -48,7 +48,7 @@ pub(super) fn classify_neon(
     options: &LexOptions,
     src: &[[u8; 64]],
     n: usize,
-    out: Planes,
+    out: &mut Planes,
     cpu: Neon,
 ) {
     let mrg_lo = if options.ts { MERGED_LUTS.lo_ts } else { MERGED_LUTS.lo };

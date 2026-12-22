@@ -53,7 +53,7 @@ pub(super) fn classify_simd128(
     options: &LexOptions,
     src: &[[u8; 64]],
     n: usize,
-    out: Planes,
+    out: &mut Planes,
     cpu: Simd128,
 ) {
     let mrg_lo = if options.ts { MERGED_LUTS.lo_ts } else { MERGED_LUTS.lo };

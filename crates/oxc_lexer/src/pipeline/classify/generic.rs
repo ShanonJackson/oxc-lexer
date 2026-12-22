@@ -68,7 +68,7 @@ const fn kinds() -> [u8; 256] {
 
 #[cpu_version(Generic)]
 #[inline(never)]
-pub(super) fn classify_generic(options: &LexOptions, src: &[[u8; 64]], n: usize, out: Planes) {
+pub(super) fn classify_generic(options: &LexOptions, src: &[[u8; 64]], n: usize, out: &mut Planes) {
     let bitmaps_of = match (options.ts, options.jsx) {
         (false, false) => &BITMAPS_JS,
         (false, true) => &BITMAPS_JSX,

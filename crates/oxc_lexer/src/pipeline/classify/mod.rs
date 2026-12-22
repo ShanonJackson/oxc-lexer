@@ -1,6 +1,12 @@
 use oxc_simd::{Cpu, DynCpu, cpu_multiversion};
 
-use crate::{options::LexOptions, pipeline::source::Source};
+use crate::options::LexOptions;
+
+use crate::pipeline::{
+    bitmap::{Bitmap, Bitmaps, SPARE_BLOCKS},
+    kinds::Kinds,
+    source::Source,
+};
 
 mod avx2;
 mod generic;
@@ -30,22 +36,64 @@ pub(super) struct Planes<'a> {
     pub kinds: &'a mut [[u8; 64]],
 }
 
-impl Planes<'_> {
+impl<'a> Planes<'a> {
+    /// The planes for a source of block_count blocks, in memory which grows when it's too small.
+    pub fn new(block_count: usize, bitmaps: &'a mut Vec<u64>, kinds: &'a mut Vec<u8>) -> Self {
+        let blocks = block_count + SPARE_BLOCKS;
+        // The bitmaps are an odd multiple of 512 bytes apart. So the same block of all 8 is in
+        // different sets of an L1 cache with ways of 4096 bytes. It often has only 8 ways, so they
+        // could evict each other if they shared one, as they do when each starts at a page.
+        let stride = (blocks.div_ceil(64) | 1) * 64;
+        if bitmaps.len() < stride * 8 {
+            bitmaps.resize(stride * 8, 0);
+        }
+        if kinds.len() < blocks * 64 {
+            kinds.resize(blocks * 64, 0);
+        }
+        let mut bitmaps = bitmaps.chunks_exact_mut(stride);
+        let mut next = || bitmaps.next().unwrap();
+        Self {
+            token_start: next(),
+            word: next(),
+            keyword_initial: next(),
+            op_char: next(),
+            digit: next(),
+            dot: next(),
+            misc: next(),
+            opener: next(),
+            kinds: kinds.as_chunks_mut().0,
+        }
+    }
+
+    /// Let the later stages share what classify filled in.
+    pub fn share(self) -> (Bitmaps<'a>, Kinds<'a>) {
+        let bitmaps = Bitmaps {
+            token_start: Bitmap::new(self.token_start),
+            word: Bitmap::new(self.word),
+            keyword_initial: Bitmap::new(self.keyword_initial),
+            op_char: Bitmap::new(self.op_char),
+            digit: Bitmap::new(self.digit),
+            dot: Bitmap::new(self.dot),
+            misc: Bitmap::new(self.misc),
+            opener: Bitmap::new(self.opener),
+        };
+        // SAFETY: zeroed is Eof, and classify and the stages write only declared kinds.
+        (bitmaps, unsafe { Kinds::new(self.kinds.as_flattened_mut()) })
+    }
+
     /// The first count blocks of each plane, checked once.
     #[inline(always)]
-    fn first(self, count: usize) -> Self {
-        let Self { token_start, word, keyword_initial, op_char, digit, dot, misc, opener, kinds } =
-            self;
-        Self {
-            token_start: &mut token_start[..count],
-            word: &mut word[..count],
-            keyword_initial: &mut keyword_initial[..count],
-            op_char: &mut op_char[..count],
-            digit: &mut digit[..count],
-            dot: &mut dot[..count],
-            misc: &mut misc[..count],
-            opener: &mut opener[..count],
-            kinds: &mut kinds[..count],
+    fn first(&mut self, count: usize) -> Planes<'_> {
+        Planes {
+            token_start: &mut self.token_start[..count],
+            word: &mut self.word[..count],
+            keyword_initial: &mut self.keyword_initial[..count],
+            op_char: &mut self.op_char[..count],
+            digit: &mut self.digit[..count],
+            dot: &mut self.dot[..count],
+            misc: &mut self.misc[..count],
+            opener: &mut self.opener[..count],
+            kinds: &mut self.kinds[..count],
         }
     }
 
@@ -81,7 +129,7 @@ fn mask_tail(planes: [&mut [u64]; 8], n: usize) {
 
 #[cpu_multiversion]
 #[inline(always)]
-pub(super) fn classify(src: Source, options: &LexOptions, mut planes: Planes, cpu: impl Cpu) {
+pub(super) fn classify(src: Source, options: &LexOptions, planes: &mut Planes, cpu: impl Cpu) {
     planes.clear_block(src.block_count());
     let (blocks, _) = src.padded().as_chunks::<64>();
     match DynCpu::from(cpu) {

@@ -11,28 +11,19 @@ use crate::{
 };
 
 use crate::pipeline::{
-    bitmap::{Bitmap, Bitmaps, SPARE_BLOCKS},
     carve::carve,
     classify::{Planes, classify},
     coalesce::coalesce,
     compress::{Stage, compress, lanes_post},
-    kinds::Kinds,
     lex::{Lex, LexState},
     misc::{misc_post, misc_pre, retain_code_whitespace},
     source::Source,
 };
 
 pub struct Lexer {
-    token_start: Vec<u64>,
-    word: Vec<u64>,
-    keyword_initial: Vec<u64>,
-    op_char: Vec<u64>,
-    digit: Vec<u64>,
-    dot: Vec<u64>,
-    misc: Vec<u64>,
-    opener: Vec<u64>,
+    /// The memory of the [`Planes`].
+    bitmaps: Vec<u64>,
     kinds: Vec<u8>,
-    block_capacity: usize,
     stage: Box<Stage>,
     pub(super) state: LexState,
     cpu: DynCpu,
@@ -64,16 +55,8 @@ impl Lexer {
     #[inline]
     pub(crate) fn new_with_cpu(cpu: DynCpu) -> Lexer {
         Lexer {
-            token_start: Vec::new(),
-            word: Vec::new(),
-            keyword_initial: Vec::new(),
-            op_char: Vec::new(),
-            digit: Vec::new(),
-            dot: Vec::new(),
-            misc: Vec::new(),
-            opener: Vec::new(),
+            bitmaps: Vec::new(),
             kinds: Vec::new(),
-            block_capacity: 0,
             stage: Box::new(Stage::new()),
             state: LexState::new(cpu),
             cpu,
@@ -121,33 +104,10 @@ impl Lexer {
         options: LexOptions,
         cpu: impl Cpu,
     ) -> Option<usize> {
-        self.ensure(src, cpu);
-        let planes = Planes {
-            token_start: &mut self.token_start,
-            word: &mut self.word,
-            keyword_initial: &mut self.keyword_initial,
-            op_char: &mut self.op_char,
-            digit: &mut self.digit,
-            dot: &mut self.dot,
-            misc: &mut self.misc,
-            opener: &mut self.opener,
-            kinds: self.kinds.as_chunks_mut().0,
-        };
-        classify(src, &options, planes, cpu);
-
-        let bitmaps = &Bitmaps {
-            token_start: Bitmap::new(&mut self.token_start),
-            word: Bitmap::new(&mut self.word),
-            keyword_initial: Bitmap::new(&mut self.keyword_initial),
-            op_char: Bitmap::new(&mut self.op_char),
-            digit: Bitmap::new(&mut self.digit),
-            dot: Bitmap::new(&mut self.dot),
-            misc: Bitmap::new(&mut self.misc),
-            opener: Bitmap::new(&mut self.opener),
-        };
-        // SAFETY: zeroed is Eof, and classify and the stages write only declared kinds.
-        let kinds = unsafe { Kinds::new(&mut self.kinds) };
-        let lex = Lex { src, bitmaps, kinds, options: &options };
+        let mut planes = Planes::new(src.block_count(), &mut self.bitmaps, &mut self.kinds);
+        classify(src, &options, &mut planes, cpu);
+        let (bitmaps, kinds) = planes.share();
+        let lex = Lex { src, bitmaps: &bitmaps, kinds, options: &options };
         if src.len() == 0 {
             return Some(compress(lex, &mut self.stage, out_kinds, out_spans, cpu));
         }
@@ -166,24 +126,6 @@ impl Lexer {
         let (values, spans) = (kind_bytes(&out_kinds[..count]), &out_spans[..count]);
         lanes_post(src.padded(), values, spans, src.len() as u32, &mut self.state.lanes, cpu);
         Some(count)
-    }
-
-    #[cpu_multiversion]
-    #[inline(never)]
-    fn ensure(&mut self, src: Source, _cpu: impl Cpu) {
-        let blocks = src.block_count() + SPARE_BLOCKS;
-        if self.block_capacity < blocks {
-            self.token_start.resize(blocks, 0);
-            self.word.resize(blocks, 0);
-            self.keyword_initial.resize(blocks, 0);
-            self.op_char.resize(blocks, 0);
-            self.digit.resize(blocks, 0);
-            self.dot.resize(blocks, 0);
-            self.misc.resize(blocks, 0);
-            self.opener.resize(blocks, 0);
-            self.kinds.resize(blocks * 64, 0);
-            self.block_capacity = blocks;
-        }
     }
 }
 

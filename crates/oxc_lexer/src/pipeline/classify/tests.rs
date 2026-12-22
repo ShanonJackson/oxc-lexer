@@ -53,9 +53,9 @@ fn classify_matches_generic(cpu: DynCpu) {
         for (ts, jsx) in [(false, false), (false, true), (true, false), (true, true)] {
             let options = LexOptions { ts, jsx, ..LexOptions::default() };
             let (mut simd, mut generic) = (Output::new(blocks), Output::new(blocks));
-            classify(source, &options, simd.planes(), cpu);
+            classify(source, &options, &mut simd.planes(), cpu);
             let (padded, _) = source.padded().as_chunks::<64>();
-            classify_generic(&options, padded, n, generic.planes());
+            classify_generic(&options, padded, n, &mut generic.planes());
             assert_eq!(simd, generic, "case {case}, ts {ts}, jsx {jsx}");
         }
     }

@@ -18,7 +18,7 @@ pub(super) fn classify_avx2(
     options: &LexOptions,
     src: &[[u8; 64]],
     n: usize,
-    out: Planes,
+    out: &mut Planes,
     cpu: Avx2,
 ) {
     // The merged LUT variants differ only in the keyword-initial bits; the

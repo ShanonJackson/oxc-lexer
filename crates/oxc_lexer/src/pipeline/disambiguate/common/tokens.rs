@@ -72,9 +72,7 @@ impl Prev {
 }
 
 impl<'a> TokensView<'a> {
-    /// Create a [`TokensView`], as a view over the buffers [`Lexer::ensure`] sized.
-    ///
-    /// [`Lexer::ensure`]: crate::pipeline::lexer::Lexer::ensure
+    /// Create a [`TokensView`], as a view over the buffers of the lex.
     #[cpu_multiversion]
     #[inline(always)]
     pub fn new(lex: Lex<'a>, kw_final: usize, shared: &'a Shared, _cpu: impl Cpu) -> Self {
