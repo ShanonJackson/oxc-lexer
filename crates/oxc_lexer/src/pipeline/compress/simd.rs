@@ -216,7 +216,8 @@ fn write_staged(
     let mut written = 0;
     for (g, group) in groups.iter().enumerate() {
         let mut keep = !hits64(group, &TRIVIA, [], cpu);
-        for i in (0..64).step_by(8) {
+        // The last group may have only a few tokens, which are all there are in a short source.
+        for i in (0..(count - 64 * g).min(64)).step_by(8) {
             let mask = (keep & 0xff) as usize;
             keep >>= 8;
             let (low, high) = (mask & 0xf, mask >> 4);
