@@ -14,7 +14,7 @@ use crate::pipeline::{
     bitmap::{Bitmap, Bitmaps, SPARE_BLOCKS},
     carve::carve,
     classify::{Planes, classify},
-    coalesce::{BATCH_SLOTS, coalesce},
+    coalesce::coalesce,
     compress::{STAGE_CAP, compress, lanes_post},
     kinds::Kinds,
     lex::{Lex, LexState},
@@ -32,8 +32,6 @@ pub struct Lexer {
     misc: Vec<u64>,
     opener: Vec<u64>,
     kinds: Vec<u8>,
-    kw_candidates: Vec<u32>,
-    events: Vec<u32>,
     block_capacity: usize,
     stage_pos: Box<[u32; STAGE_CAP]>,
     stage_kind: Box<[u8; STAGE_CAP]>,
@@ -76,8 +74,6 @@ impl Lexer {
             misc: Vec::new(),
             opener: Vec::new(),
             kinds: Vec::new(),
-            kw_candidates: Vec::new(),
-            events: Vec::new(),
             block_capacity: 0,
             stage_pos: Box::new([0; STAGE_CAP]),
             stage_kind: Box::new([0; STAGE_CAP]),
@@ -166,7 +162,7 @@ impl Lexer {
         }
         let escaped_ident_count = misc_pre(lex, &mut self.state, cpu);
         carve(lex, &mut self.state, cpu);
-        coalesce(lex, &mut self.kw_candidates, &mut self.events, &mut self.state, cpu);
+        coalesce(lex, &mut self.state, cpu);
         if self.state.disambiguate.html_comment_met && !self.state.html_comments && !options.jsx {
             return None;
         }
@@ -197,10 +193,6 @@ impl Lexer {
             self.opener.resize(blocks, 0);
             self.kinds.resize(blocks * 64, 0);
             self.block_capacity = blocks;
-        }
-        if self.kw_candidates.is_empty() {
-            self.kw_candidates.resize(BATCH_SLOTS, 0);
-            self.events.resize(BATCH_SLOTS, 0);
         }
     }
 }

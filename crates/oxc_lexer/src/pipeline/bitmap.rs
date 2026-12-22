@@ -2,9 +2,9 @@ use std::cell::Cell;
 
 use oxc_simd::{Cpu, cpu_multiversion};
 
-/// How many blocks each bitmap has past the last one of the source. Some methods of [`Bitmap`] read
-/// and write the block after the one of a position, which may be the end of the source.
-pub(super) const SPARE_BLOCKS: usize = 2;
+/// How many blocks each bitmap has past the last one of the source, only the first of which is
+/// cleared. Enough for `coalesce`, which looks at 16 blocks and the one after them at a time.
+pub(super) const SPARE_BLOCKS: usize = 16;
 
 /// One bit per source byte, a u64 per 64-byte block, shared by the stages that refine it.
 #[derive(Clone, Copy)]
@@ -42,6 +42,12 @@ impl<'a> Bitmap<'a> {
     #[inline(always)]
     pub(super) fn blocks(self, first: usize, count: usize) -> &'a [Cell<u64>] {
         &self.0[first..first + count]
+    }
+
+    /// The N blocks from first on.
+    #[inline(always)]
+    pub(super) fn some_blocks<const N: usize>(self, first: usize) -> &'a [Cell<u64>; N] {
+        self.0[first..].first_chunk().unwrap()
     }
 
     #[cpu_multiversion]

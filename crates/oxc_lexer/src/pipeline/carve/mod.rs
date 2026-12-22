@@ -1,9 +1,6 @@
 use oxc_simd::{Cpu, cpu_multiversion};
 
-use crate::pipeline::{
-    bitmap::SPARE_BLOCKS,
-    lex::{Lex, LexState},
-};
+use crate::pipeline::lex::{Lex, LexState};
 
 mod comments;
 mod common;
@@ -20,8 +17,9 @@ use jsx::carve_jsx;
 #[cpu_multiversion]
 #[inline(never)]
 pub fn carve(lex: Lex, state: &mut LexState, cpu: impl Cpu) {
-    // Cut the handles to the source's blocks and the spare ones, so a marker past them panics.
-    let blocks = lex.src.block_count() + SPARE_BLOCKS;
+    // Cut the handles to the source's blocks and the two spare ones that clearing the bits of a
+    // range which ends with the source may touch, so a marker past them panics.
+    let blocks = lex.src.block_count() + 2;
     let bitmaps = lex.bitmaps.first(blocks);
     let lex = Lex { bitmaps: &bitmaps, kinds: lex.kinds.first(blocks * 64), ..lex };
     if lex.options.jsx {
