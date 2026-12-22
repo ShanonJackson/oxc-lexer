@@ -1,9 +1,7 @@
-use std::hint::select_unpredictable;
-
 use oxc_simd::{Cpu, cpu_multiversion};
 
 use crate::pipeline::{
-    bitmap::Bitmaps,
+    bitmap::{Bitmaps, bits_from},
     find::{ByteSet, find_set, hits64},
     source::Source,
 };
@@ -15,7 +13,7 @@ const TEXT_BYTES: ByteSet<4> = ByteSet::new([b'<', b'>', b'{', b'}']);
 
 /// How many blocks [`Stops`] works out the stops of at a time. The memory for them is cleared for
 /// each source, and a short one, like most JSX components, has no use for that of more blocks.
-const CHUNK: usize = 16;
+const CHUNK: usize = 32;
 
 /// JavaScript in a container or a substitution, which stops at openers and braces.
 pub(super) const BRACED: usize = 0;
@@ -52,7 +50,7 @@ fn find_tag_stop(src: Source, s: usize, cpu: impl Cpu) -> usize {
 /// Finds the next byte each mode of the JSX carve stops at.
 ///
 /// Outside of braces, JavaScript has long runs without a stop, for which there is [`Openers`].
-/// Elsewhere the next stop is nearly always in the block of the cursor or in the one after it.
+/// Elsewhere the next stop is nearly always within 64 bytes.
 pub(super) struct Stops<'a> {
     src: Source<'a>,
     bitmaps: Bitmaps<'a>,
@@ -92,15 +90,11 @@ impl<'a> Stops<'a> {
             self.fill(block / CHUNK, cpu);
         }
         let stops = &self.stops[MODE];
-        let here = stops[block % CHUNK] & (!0u64 << (i % 64));
-        let there = stops[block % CHUNK + 1];
-        if (here | there) == 0 {
-            return self.later::<MODE>(block + 2, cpu);
+        let bits = bits_from(i, stops[block % CHUNK], stops[block % CHUNK + 1]);
+        if bits == 0 {
+            return self.later::<MODE>(block + 1, cpu);
         }
-        // Which of the two blocks it is in is hard to predict.
-        let found_block = block + usize::from(here == 0);
-        let bits = select_unpredictable(here != 0, here, there);
-        found_block * 64 + bits.trailing_zeros() as usize
+        i + bits.trailing_zeros() as usize
     }
 
     /// First stop of MODE in this block or a later one.
@@ -111,11 +105,12 @@ impl<'a> Stops<'a> {
             if block / CHUNK != self.chunk {
                 self.fill(block / CHUNK, cpu);
             }
-            let bits = self.stops[MODE][block % CHUNK];
-            if bits != 0 {
-                return block * 64 + bits.trailing_zeros() as usize;
+            for bits in &self.stops[MODE][block % CHUNK..CHUNK] {
+                if *bits != 0 {
+                    return block * 64 + bits.trailing_zeros() as usize;
+                }
+                block += 1;
             }
-            block += 1;
         }
         usize::MAX
     }
@@ -125,14 +120,15 @@ impl<'a> Stops<'a> {
     #[cpu_multiversion]
     #[inline(never)]
     fn fill(&mut self, chunk: usize, cpu: impl Cpu) {
+        let is_clear = self.chunk == usize::MAX;
         self.chunk = chunk;
         let first = chunk * CHUNK;
         let count = self.src.block_count().saturating_sub(first).min(CHUNK + 1);
-        for stops in &mut self.stops {
-            stops[count..].fill(0);
-        }
-        if count == 0 {
-            return;
+        if count <= CHUNK && !is_clear {
+            // The last chunk of the source, over an earlier one.
+            for stops in &mut self.stops {
+                stops[count..].fill(0);
+            }
         }
         let (blocks, _) = self.src.padded().as_chunks::<64>();
         let blocks = &blocks[first..first + count];
@@ -141,11 +137,13 @@ impl<'a> Stops<'a> {
         let [braced, tag, text] = &mut self.stops;
         let (braced, tag, text) = (&mut braced[..count], &mut tag[..count], &mut text[..count]);
         for i in 0..count {
-            let brackets = hits64(&blocks[i], &TEXT_BYTES, [], cpu);
+            text[i] = hits64(&blocks[i], &TEXT_BYTES, [], cpu);
+        }
+        // A loop of its own, which LLVM makes vector code of.
+        for i in 0..count {
             // Of these, only the angle brackets are operator characters.
-            braced[i] = opener[i].get() | (brackets & !op_char[i].get());
-            tag[i] = opener[i].get() | brackets;
-            text[i] = brackets;
+            braced[i] = opener[i].get() | (text[i] & !op_char[i].get());
+            tag[i] = opener[i].get() | text[i];
         }
     }
 }
