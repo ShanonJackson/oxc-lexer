@@ -1,0 +1,1435 @@
+//# placement of statements
+else
+else a
+if
+if a
+if (a)
+if (a) else b
+if (a) b else c
+if (a) b; c; else d
+if (a) { } b; else c
+if (a) b; else
+if (a) b; else c; else d
+if () a
+if (a;) b
+if (a, ) b
+for (;;)
+for (;) a
+for (;;;) a
+for () a
+for (a) b
+for (a;b) c
+for (a, b of c) d
+for (a, b in c) d
+for (var a, b of c) d
+for (var a, b in c) d
+for (let a = 1 of b) c
+for (var a = 1 of b) c
+for (let a = 1 in b) c
+for (const a = 1 in b) c
+for (let a of b, c) d
+for (1 of a) b
+for (1 in a) b
+for (a() of b) c
+for (a() in b) c
+for (a?.b of c) d
+for (a + b of c) d
+for (a + b in c) d
+for (-a in b) c
+for (a++ in b) c
+for (a = b of c) d
+for ([1] of a) b
+for ({ a: 1 } of b) c
+for ({ a: 1 } in b) c
+for (let of a) b
+for (async of a) b
+for (var a b) c
+for (var a; b) c
+for (var a of) b
+for (var a in) b
+for (of a) b
+for (in a) b
+for (a of b; c; d) e
+for (a in b; c; d) e
+for (var a in b; c; d) e
+for (a; b; c; d) e
+for await (;;) a
+for await (a in b) c
+for await (var a = 1; ;) c
+for await a
+while
+while (a)
+while () a
+while a
+do
+do a
+do a while (b)
+do a; while
+do a; while ()
+do { } (a)
+do a; b; while (c)
+do { } while a
+while (a) b; while
+switch
+switch (a)
+switch (a) a
+switch (a) { a }
+switch (a) { a: b }
+switch (a) { ; }
+switch (a) { case }
+switch (a) { case : }
+switch (a) { case a }
+switch (a) { case a b }
+switch (a) { case a; b }
+switch (a) { case a: b case c: d }
+switch (a) { case a: b default: d }
+switch (a) { default a }
+switch (a) { default: default: }
+switch (a) { default: a; case b: c; default: d }
+switch (a) { { } }
+switch (a) { var b }
+switch () { }
+switch (a) { case a: } else
+case a: b
+case
+default: a
+default
+{ case a: b }
+{ default: a }
+({ case a: b })
+if (a) { case b: c }
+switch (a) { case b: { case c: } }
+switch (a) { case b: { default: } }
+catch
+catch (a) { }
+finally { }
+try { }
+try { } a
+try a catch { }
+try { } catch a { }
+try { } catch () { }
+try { } catch (a, b) { }
+try { } catch (a = 1) { }
+try { } catch (...a) { }
+try { } catch (a.b) { }
+try { } catch (1) { }
+try { } catch { } catch { }
+try { } finally { } catch { }
+try { } finally { } finally { }
+try { } catch { }; finally { }
+try { }; catch { }
+try { } catch a
+try { } finally a
+try;
+throw
+throw;
+throw\na
+throw }
+{ throw }
+return a b
+return }
+break a b
+break a.b
+break 1
+break (a)
+break;a:
+continue 1
+continue a, b
+debugger a
+debugger, a
+with a
+with (a)
+with () a
+a b
+a 1
+1 a
+a "b"
+a { }
+a function
+a var b
+a if (b) c
+a return
+var a b
+(a b)
+[a b]
+a(b c)
+{ a b }
+({ a b })
+({ a: b c })
+}
+{
+)
+(
+]
+[
+(]
+[)
+{)
+(}
+{ ( }
+({ )
+([ )]
+//# operators
+a +
++ 
+a + + 
+a +;
+a + ;b
+a *
+* a
+a * * b
+a / 
+% a
+a && 
+a && || b
+|| a
+a = 
+= a
+a == 
+a = = b
+a += 
++= a
+a + = b
+a + b = c
+a + b += c
+a || b = c
+a && b = c
+a ? b = c
+-a = b
+!a = b
+typeof a = b
+(a) => b = c d
+a = b + c = d
+a = b = c + d = e
+1 = a
+"a" = b
+`a` = b
+null = a
+this = a
+true = a
+/a/ = b
+a() = b
+a()() = b
+a`b` = c
+new a = b
+new a() = b
+a++ = b
+++a = b
+a?.b = c
+a?.b.c = d
+a?.[b] = c
+a?.b += c
+a.b?.c = d
+(a, b) = c
+(a + b) = c
+(1) = a
+a => b = c = 1 = 2
+() = a
+(a, b) += c
+[a] += b
+({ a }) += b
+({ a }) = b
+({ a = 1 })
+({ a = 1 }).b
+({ a = 1 }, b)
+[{ a = 1 }]
+[{ a = 1 }].b
+a({ b = 1 })
+({ a: { b = 1 } })
+({ a = 1 }) + b
+f({ a = 1 }, b)
+({ a = 1 } + b)
+x = { a = 1 }
+[1] = a
+[a + b] = c
+[a()] = b
+[(a, b)] = c
+[-a] = b
+[a => b] = c
+[...a, b] = c
+[...a,] = c
+[...a = b] = c
+[a?.b] = c
+[this] = a
+["a"] = b
+[new a] = b
+[{ a: 1 }] = b
+({ a: 1 } = b)
+({ a: b() } = c)
+({ a: b + c } = d)
+({ a() { } } = b)
+({ get a() { } } = b)
+({ ...a, b } = c)
+({ ...a, } = c)
+({ ...{ a } } = b)
+({ ...[a] } = b)
+({ ...a() } = b)
+({ "a" } = b)
+({ 1 } = b)
+({ if } = b)
+({ a: b?.c } = d)
+({ a: (b, c) } = d)
+a?
+a ? b
+a ? b :
+a ? : b
+a ? b c : d
+a ? b, c : d e
+a ? b ? c : d
+a : b : c d
+a ? b : c : d
+(a ? b)
+[a ? b]
+(a : b)
+[a : b]
+a[b : c]
+a(b : c)
+`${a : b}`
+`${a b}`
+`${}`
+`${a}${}`
+`${a;}`
+`${...a}`
+`${var a}`
+++
+--
+++1
+++a()
+++a?.b
+++(a, b)
+++-a
+++ ++a
+++a++
+++new a
+++new a()
+++this
+++[a]
+++{ }
+++"a"
+++`a`
+++a`b`
+a++ ++
+a++ --
+a++ b
+1++
+a()++
+a?.b++
+this++
+"a"++
+`a`++
+[a]++
+(a, b)++
+(a + b)++
+({ })++
+new a++
+new a()++
+-a ** b
+!a ** b
++a ** b
+typeof a ** b
+-a.b ** c
+- -a ** b
+(async () => { await a ** b })
+delete a ** b
+a ?? b || c
+a ?? b && c
+a || b ?? c
+a && b ?? c
+a ?? b || c ?? d
+a && b || c ?? d
+a ?? b + c || d
+a !
+a ! b
+a ~ b
+a typeof b
+a typeof
+typeof
+!
+- 
+(-)
+(!)
+a.
+a.;
+a.1
+a.(b)
+a.[b]
+a."b"
+a.b.
+a..b
+.a
+?.a
+a?.
+a?.;
+a?.1a
+a?.`b`
+a?.b`c`
+a?.b.c`d`
+a?.[b]`c`
+a?.()`c`
+a[
+a[]
+a[;]
+a[b
+a[,]
+a[b,]
+a[...b]
+a[b c]
+a(,)
+a(,b)
+a(b,,c)
+a(...)
+a(...,b)
+a(;)
+a(b;c)
+a(
+()
+()()
+(),a
+(a,)
+(,a)
+(a,,b)
+(...a)
+(a, ...b)
+(;)
+(a;b)
+(a
+[...]
+[..., a]
+[a; b]
+[a
+{ a
+new
+new;
+new a b
+new (a
+new a?.b
+new a?.b()
+new a?.()
+new +a
+new !a
+new a.
+new typeof a
+new ()
+new a(b c)
+new await a
+new async () => { }
+new a => b
+new import(a)
+new super
+new super()
+new.a
+new.
+new.target
+new.target = 1
+(function () { new.target = 1 })
+(function () { new.target++ })
+(function () { ++new.target })
+(function () { new.a })
+super
+super;
+super + a
+super = a
+super()
+super?.a
+super``
+super\n
+in a
+a in
+a in in b
+a instanceof
+instanceof a
+//# arrows
+=> a
+a =>
+a => 
+a => ;
+a => }
+a => { 
+a\n=> b
+(a)\n=> b
+()\n=> b
+async a\n=> b
+async (a)\n=> b
+() + a => b
+a + b => c
+a || b => c
+a || () => b
+a + () => b
+!a => b
+-a => b
+typeof a => b
+typeof () => { }
+a.b => c
+a[b] => c
+a() => b
+a(b) => c
+(a)(b) => c
+(a) (b) => c
+1 => a
+"a" => b
+[a] => b
+{ a } => b
+({ a }) = > b
+(a.b) => c
+(a[b]) => c
+(1) => a
+("a") => b
+(a + b) => c
+(a()) => b
+((a)) => b
+((a, b)) => c
+(-a) => b
+(a => b) => c
+(this) => a
+(null) => a
+(a, 1) => b
+(a, b.c) => d
+({ a: 1 }) => b
+({ a: b.c }) => d
+({ a: b() }) => c
+({ a() { } }) => b
+({ "a" }) => b
+({ get a() { } }) => b
+([1]) => a
+([a.b]) => c
+([a()]) => c
+([a + b]) => c
+([...a, b]) => c
+([...a,]) => c
+([(a)]) => b
+({ a: (b) }) => c
+(...a, b) => c
+(...a,) => b
+(...a = 1) => b
+(...) => a
+(... 1) => a
+(...a.b) => c
+(,) => a
+(,a) => b
+(a,,b) => c
+({ ...{ a } }) => b
+({ ...a, b }) => c
+({ ...a, }) => c
+(a, ...b)
+(a) => b c
+a => { } b
+a => { } + b
+a => { } || b
+a => { }.b
+a => { }()
+a => { }(b)
+a => { }[b]
+a => { }`b`
+a => { } ? b : c
+a => { } * b
+a => { } in b
+a => { } => b
+() => { } + a
+() => { }.a
+() => { }()
+() => { } || a
+() => { } ? a : b
+() => { } , 
+() => { } a
+a ? b => { } + c : d
+(() => { } + a)
+[() => { } a]
+if (a) => b
+function a() { } => b
+class a { } => b
+async a b
+async a, b =>
+async () b
+async () { }
+async () => 
+async =>
+async a
+async a.b => c
+async 1 => a
+async (1) => a
+async (a, 1) => b
+async (a.b) => c
+async (a, ...b)
+async(...a) b
+a + async b => c
+!async b => c
+-async () => { }
+a + async () => { }
+new async b => c
+async a => b => 
+await a => b
+(await a) => b
+(async (a = await b) => c)
+(async (await) => a)
+async (a = await b) => c
+(a = yield) => b
+//# functions
+function
+function a
+function a(
+function a()
+function a() b
+function a() => b
+function a { }
+function (a) { }
+function () { }
+function a(1) { }
+function a(b c) { }
+function a(b.c) { }
+function a(b()) { }
+function a(...b, c) { }
+function a(...b,) { }
+function a(...b = 1) { }
+function a(,) { }
+function a(,b) { }
+function a(b,,c) { }
+function a((b)) { }
+function a({ b: 1 }) { }
+function a({ b: c.d }) { }
+function a({ b() { } }) { }
+function a([b.c]) { }
+function a(b = ) { }
+function a("b") { }
+function a(this) { }
+function a.b() { }
+function if() { }
+function 1() { }
+function "a"() { }
+function [a]() { }
+function a b() { }
+function * { }
+function * () { }
+function ** a() { }
+function* a() { yield* }
+function* a() { yield\n* b }
+function* a() { a + yield }
+function* a() { a + yield b }
+function* a() { !yield }
+function* a() { yield + yield }
+function* a() { yield.b }
+function* a() { a || yield b }
+function* a() { typeof yield a }
+function* a() { yield = 1 }
+function* a() { yield => a }
+function* a() { var yield }
+function* a() { a => yield a }
+function* a() { a => { yield a } }
+function* a() { function b() { yield a } }
+function* a(b = yield) { }
+function* a() { b = 1 + yield }
+function a() { yield b }
+function a() { yield* b }
+function a() { await b }
+() => { await a }
+a => await b
+async function a() { await }
+async function a() { a + await }
+async function a() { await; }
+async function a() { () => await b }
+async function a() { () => { await b } }
+async function a() { b => await b }
+async function a() { function b() { await c } }
+async function a() { (b = await c) => d }
+async function a() { async (b = await c) => d }
+async function a(b = await c) { }
+async function a() { var await }
+async function a() { await = 1 }
+async function a() { await => a }
+async function a() { (await) => a }
+async function a() { class b { c = await d } }
+async function a() { class b { static { await c } } }
+async function a() { class b { c() { await d } } }
+async function a() { ({ b() { await c } }) }
+async function a() { -await a ** b }
+async function a() { await a = b }
+async function a() { await a++ = b }
+async function a() { ++await a }
+async function a() { await a => b }
+async function a() { new await a }
+async function a() { for await (a in b) c }
+async function a() { for await (;;) c }
+async function a() { [await b] = c }
+async function a() { ({ b: await c } = d) }
+async\nfunction a() { await b }
+async function
+async function a
+async function a()
+async function () { }
+async function* () { }
+async class a { }
+async var a
+async { }
+function a() { "use strict" b }
+if (a) function b() { } else c d
+(function a)
+(function a())
+(function)
+(function 1() { })
+(function () { }
+a = function
+a = function b
+a = function () b
+//# declarations
+var
+var;
+var 1
+var a.b
+var a()
+var a[b]
+var (a)
+var a =
+var a = ;
+var a, 
+var a, ;
+var , a
+var a,, b
+var a = b c
+var a b = c
+var a = 1 var b
+var a + b
+var a += 1
+var a == b
+var a : b
+var { a }
+var [a]
+var { a };
+var a, { b }
+var a, [b];
+var { a: 1 } = b
+var { a: b.c } = d
+var { a: b() } = d
+var { a() { } } = b
+var { "a" } = b
+var { 1 } = b
+var { if } = b
+var { ...{ a } } = b
+var { ...a, b } = c
+var { ...a, } = c
+var { ...a = 1 } = c
+var { a, , b } = c
+var { , } = c
+var { a b } = c
+var { a: } = c
+var { a = } = c
+var [1] = a
+var [a.b] = c
+var [a()] = c
+var [...a, b] = c
+var [...a,] = c
+var [...a = 1] = c
+var [(a)] = b
+var ["a"] = b
+var a = { b = 1 }
+var a = [{ b = 1 }]
+var if
+var this
+var "a"
+var a, 1
+var a, b.c
+var var a
+var a = var b
+var new
+let a b
+let 1
+let a.b
+let a, 
+let { a }
+let [a]
+let { a }, b
+let [a], b
+const
+const a
+const a, b = 1
+const a = 1, b
+const a;
+const { a }
+const [a]
+const a b
+const let
+let let
+let let = 1
+const let = 1
+let [let] = a
+if (a) let b
+if (a) const b = 1
+if (a) let b; else c
+if (a) class b { }
+if (a) b; else let c
+while (a) let b
+while (a) const b = 1
+for (;;) let a
+for (;;) const a = 1
+do let a; while (b)
+a: let b
+a: const b = 1
+a: class b { }
+with (a) let b
+if (a) import "b"
+if (a) export { b }
+//# objects
+({ a: })
+({ a: , b })
+({ : a })
+({ a: b: c })
+({ a, , b })
+({ , })
+({ , a })
+({ a; b })
+({ a b })
+({ a.b })
+({ a: b, c: })
+({ a = })
+({ "a" })
+({ 1 })
+({ "a", b })
+({ if })
+({ this })
+({ class })
+({ a, if })
+({ [a] })
+({ [a], b })
+({ [a] = 1 })
+({ [] : a })
+({ []: a })
+({ [a b]: c })
+({ [a,]: c })
+({ [...a]: c })
+({ a[b] })
+({ a[b]: c })
+({ a() })
+({ a() b })
+({ a() => b })
+({ a() { } b })
+({ a() { } b() { } })
+({ a: () { } })
+({ a(1) { } })
+({ a(b c) { } })
+({ get a })
+({ get a: 1 })
+({ get a, b })
+({ get a(b) { } })
+({ get a() })
+({ set a })
+({ set a: 1 })
+({ set a() { } })
+({ set a(b, c) { } })
+({ set a(...b) { } })
+({ get a = 1 })
+({ get get a() { } })
+({ get set a() { } })
+({ get async a() { } })
+({ get *a() { } })
+({ get [a] })
+({ get [a]: 1 })
+({ get [a](b) { } })
+({ get #a() { } })
+({ get })()a
+({ async a })
+({ async a: 1 })
+({ async a, b })
+({ async get a() { } })
+({ async async a() { } })
+({ async [a] })
+({ async [a]: 1 })
+({ async * })
+({ async *a })
+({ async *a: 1 })
+({ async\na() { } })
+({ * })
+({ *a })
+({ *a: 1 })
+({ *a, b })
+({ * *a() { } })
+({ *[a] })
+({ *[a]: 1 })
+({ *get a() { } })
+({ *async a() { } })
+({ a * b })
+({ static a() { } })
+({ static a })
+({ #a })
+({ #a: 1 })
+({ #a() { } })
+({ ... })
+({ ...a b })
+({ ...a: b })
+({ ...a = 1 b })
+({ a: ...b })
+({ a: b } c)
+({ a }b)
+({ new a })
+({ -a })
+({ !a: 1 })
+({ (a): 1 })
+({ `a`: 1 })
+({ /a/: 1 })
+({ a: 1 }: b)
+({ function a() { } })
+({ class a { } })
+({ var a })
+({ return a })
+({ a\nb })
+({ a: 1\nb })
+({ a: 1; })
+//# classes
+class
+class a
+class a {
+class { }
+class 1 { }
+class if { }
+class a b { }
+class a, b { }
+class a() { }
+class a = { }
+class a extends { }
+class a extends
+class a extends b
+class a extends b, c { }
+class a extends b c { }
+class a extends b + c { }
+class a extends b ? c : d { }
+class a extends b = c { }
+class a extends b => c { }
+class a extends () => { } { }
+class a extends !b { }
+class a extends ++b { }
+class a extends b++ { }
+class a extends async () => { } { }
+class a extends await b { }
+class a extends b extends c { }
+extends a
+class a { , }
+class a { b, c }
+class a { b, }
+class a { b c }
+class a { b 1 }
+class a { b "c" }
+class a { b: c }
+class a { b: 1 }
+class a { b += 1 }
+class a { b = }
+class a { b = ; }
+class a { b = 1 c }
+class a { b = 1 c = 2 }
+class a { b = 1, c }
+class a { b = 1, c = 2 }
+class a { b.c }
+class a { b() }
+class a { b(); }
+class a { b() c }
+class a { b() => c }
+class a { b() { } , c() { } }
+class a { b() { } = 1 }
+class a { b() { }() }
+class a { (b) }
+class a { (b) { } }
+class a { () { } }
+class a { { } }
+class a { b { } }
+class a { + }
+class a { +b }
+class a { !b }
+class a { [b] c }
+class a { [b] [c] }
+class a { [] }
+class a { [b, ] }
+class a { [...b] }
+class a { ...b }
+class a { "b" c }
+class a { `b` }
+class a { `b`() { } }
+class a { /b/ }
+class a { get b }
+class a { get b; }
+class a { get b = 1 }
+class a { get b: 1 }
+class a { get b(c) { } }
+class a { get b() }
+class a { get b c() { } }
+class a { get get b() { } }
+class a { get static b() { } }
+class a { get async b() { } }
+class a { get * b() { } }
+class a { get *b() { } }
+class a { get\n*b }
+class a { get [b] }
+class a { get [b](c) { } }
+class a { get constructor() { } }
+class a { set constructor(b) { } }
+class a { set b() { } }
+class a { set b(c, d) { } }
+class a { set b(...c) { } }
+class a { set b }
+class a { async b }
+class a { async b; }
+class a { async b = 1 }
+class a { async get b() { } }
+class a { async set b(c) { } }
+class a { async static b() { } }
+class a { async async b() { } }
+class a { async constructor() { } }
+class a { async * }
+class a { async *b }
+class a { async [b] }
+class a { async [b] = 1 }
+class a { * }
+class a { *b }
+class a { *b = 1 }
+class a { * *b() { } }
+class a { *async b() { } }
+class a { *get b() { } }
+class a { *static b() { } }
+class a { *constructor() { } }
+class a { *[b] }
+class a { *[b] = 1 }
+class a { b * c() { } }
+class a { b * c }
+class a { b = 1 * c() { } }
+class a { static b c }
+class a { static , }
+class a { static static static b }
+class a { static { return } }
+class a { static { return a } }
+class a { static { await a } }
+class a { static { yield a } }
+class a { static { a b } }
+class a { static { ( } }
+class a { static { } = 1 }
+class a { static { }() }
+class a { static async { } }
+class a { static get { } }
+class a { static { }, b }
+class a { { } }
+class a { constructor }
+class a { constructor = 1 }
+class a { "constructor" = 1 }
+class a { constructor; }
+class a { static constructor }
+class a { #constructor }
+class a { b = await c }
+class a { b = yield }
+class a { b = yield c }
+class a { var b }
+class a { var b = 1 }
+class a { let b }
+class a { let b = 1 }
+class a { const b = 1 }
+class a { function b() { } }
+class a { new b() { } }
+class a { return b }
+class a { if (b) c }
+class a { if (b) { } else { } }
+class a { b; else }
+class a { import b }
+class a { export b }
+class a { default: b }
+class a { case b: c }
+class a { b ? c : d }
+class a { ... }
+class a { ? }
+class a { b?.c }
+class a { b++ }
+class a { ++b }
+class a { b => c }
+class a { b = c => d e }
+class a { b = c\n(d) { } }
+class a { b\n(c) d }
+class a { #b in c }
+class a { # b }
+class a { # }
+class a { #1 }
+class a { #b.c }
+class a { b() { # c } }
+class a { b() { #c } }
+class a { b() { #c + 1 } }
+class a { b() { a = #c } }
+class a { b() { a(#c) } }
+class a { b() { (#c) in d } }
+class a { b() { 1 + #c in d } }
+class a { b() { !#c in d } }
+class a { b() { a in #c in d } }
+class a { b() { #c in #d in e } }
+class a { b() { #c in } }
+class a { b() { #c = 1 } }
+class a { b() { #c() } }
+class a { b() { #c.d } }
+class a { b() { ({ #c: 1 }) } }
+class a { b() { ({ #c }) } }
+class a { b() { super.#c } }
+class a { b() { delete this.#c; #c } }
+class a { b() { super } }
+class a { b() { super\nc } }
+class a { b() { new super } }
+class a { b() { new super() } }
+class a { b() { super() = 1 } }
+class a { b() { super()++ } }
+class a { b() { super`c` } }
+a = class
+a = class b
+a = class { 
+a = class { } { }
+a = class b c { }
+//# modules
+import
+import;
+import a
+import a;
+import a "b"
+import a from
+import a from b
+import a from 1
+import a from "b" c
+import a from "b" "c"
+import a from "b" + c
+import a from "b".c
+import a from "b"\n+ c
+import a, from "b"
+import a, b from "c"
+import a, { b }
+import a, { b } "c"
+import a, * from "b"
+import a, * as from "b"
+import a { b } from "c"
+import a * as b from "c"
+import , a from "b"
+import from "a"
+import from from
+import * from "a"
+import * a from "b"
+import * as from "a"
+import * as if from "a"
+import * as 1 from "a"
+import * as "a" from "b"
+import * as a, b from "c"
+import * as a, { b } from "c"
+import { a } "b"
+import { a }
+import { a } from
+import { a } from b
+import { a b } from "c"
+import { a; b } from "c"
+import { a, , b } from "c"
+import { , } from "c"
+import { a as } from "b"
+import { a as 1 } from "b"
+import { a as if } from "b"
+import { a as "b" } from "c"
+import { a as b c } from "d"
+import { a as b as c } from "d"
+import { "a" } from "b"
+import { if } from "b"
+import { default } from "b"
+import { 1 } from "b"
+import { 1 as a } from "b"
+import { a.b } from "c"
+import { a: b } from "c"
+import { a = 1 } from "c"
+import { ...a } from "b"
+import { * as a } from "b"
+import { { a } } from "b"
+import { [a] } from "b"
+import { a }, b from "c"
+import { a }, { b } from "c"
+import { a } from "b" { }
+import { a } from "b", c
+import (a) from "b"
+import [a] from "b"
+import "a" from "b"
+import "a" b
+import "a", "b"
+import "a" + b
+import "a".b
+import 1
+import if from "a"
+import a.b from "c"
+import a = b
+import var a
+import function a() { }
+import { let } from "a"
+import let from "a"
+import static from "a"
+import await from "a"
+import yield from "a"
+import * as let from "a"
+import * as await from "a"
+import { a as yield } from "b"
+import { static as let } from "b"
+import()
+import(,)
+import(...a)
+import(a, b, c)
+import(a, ...b)
+import(a b)
+import(a) = b
+import(a)++
+++import(a)
+import.
+import.a
+import.meta = 1
+import.meta++
+++import.meta
+[import.meta] = a
+import.meta b
+import.(a)
+import?.(a)
+import`a`
+import[a]
+import = a
+new import("a")
+new import.meta.a.b
+a.b.import("c") d
+{ import "a" }
+{ import a from "b" }
+(import "a")
+if (a) { import "b" }
+function a() { import "b" }
+() => { import a from "b" }
+export
+export;
+export a
+export a;
+export a = 1
+export (a)
+export [a]
+export 1
+export "a"
+export { a b }
+export { a; b }
+export { a, , b }
+export { , }
+export { a as }
+export { a as 1 }
+export { a as b c }
+export { a as b as c }
+export { if }
+export { default }
+export { if as a }
+export { "a" }
+export { "a" as b }
+export { 1 }
+export { let }
+export { static }
+export { await }
+export { yield }
+export { a.b }
+export { a: b }
+export { a = 1 }
+export { ...a }
+export { * }
+export { a } b
+export { a } + b
+export { a }.b
+export { a } = b
+export { a } "b"
+export { a } from
+export { a } from b
+export { a } from 1
+export { a } from "b" c
+export { a } from "b" + c
+export { a } from "b".c
+export { a }, b
+export { a }, { b }
+export *
+export * a
+export * "a"
+export * from
+export * from a
+export * as from "a"
+export * as a
+export * as a "b"
+export * as 1 from "b"
+export * as a, b from "c"
+export * a from "b"
+export *, a from "b"
+export * from "a" b
+export * as a from "b" c
+export default
+export default;
+export default a b
+export default a, b
+export default (a, b), c
+export default () => { }, a
+export default { a }, b
+export default a; export default b
+export default a\nexport default b
+export default var a
+export default let a
+export default const a = 1
+export default if (a) b
+export default return
+export default export a
+export default import a from "b"
+export default { a b }
+export default function () { }.a
+export default function () { }()
+export default function () { } => a
+export default function
+export default function a
+export default class
+export default class a
+export default class { }.a
+export default async function
+export default async a
+export default async b\n=> c
+export default = a
+export default : a
+export default ...a
+export default default
+export default function () { }, a
+export default a =>
+export async a
+export async () => { }
+export async a => b
+export async\nfunction a() { }
+export async class a { }
+export var
+export var a b
+export let
+export let 1
+export const
+export const a
+export const { a }
+export let { a }
+export function
+export function () { }
+export function* () { }
+export async function () { }
+export class
+export class { }
+export class extends a { }
+export new a
+export if (a) b
+export { a } from "b"\n+ c
+export { a }\n+ b
+export { a }\n.b
+export { a }\n= b
+export import a from "b"
+export this
+export for (;;) a
+export { }\nfrom
+{ export { a } }
+{ export var a }
+{ export default a }
+(export default a)
+if (a) export var b
+function a() { export { b } }
+() => { export var a }
+a: export var b
+//# labels, names, lexical
+a: 
+a: }
+{ a: }
+a: b: 
+a:: b
+: a
+1: a
+"a": b
+a.b: c
+a(): b
+(a): b
+[a]: b
+if: a
+this: a
+null: a
+a, b: c
+a + b: c
+a = b: c
+a: b: c d
+a: , b
+a: ) 
+a: else
+if (a) b: else c
+if (a) b: c else d
+enum a { }
+enum
+var enum
+@a
+@a b
+@a class b { }
+a @ b
+a # b
+#a
+#a in b
+a.# b
+a#b
+,
+,a
+a,
+a,,b
+a,;
+;,
+.
+..
+...
+...a
+... a, b
+:
+?
+? a
+;)
+a ; )
+a\n)
+a\n]
+a\n}
+a\n: b
+a => {\n
+a\n=> { }
+if (a) { b
+if (a) ( b
+f(a
+f(a, { b )
+f(a, [b )
+f(a, b }
+`a${
+`a${b
+`a${b}
+`a${b}${
+`${a}b`c
+`a`b
+a`b`c
+a `b` c d
+/a/ b
+/a/ /b/
+(/a/ b)
+1 1
+"a" "b"
+null null
+this this
+this a
+super a
+a this
+a null
+true false
+typeof typeof
+void
+void;
+delete
+delete;
+delete a b
+return return
+return var a
+return if (a) b
+return else
+return )
+return ,
+return , a
+return = a
+return * a
+return . a
+return => a
+return ? a : b
+return : a
+return a : b
+return ...a
+throw var a
+throw if
+throw , a
+throw ) 
+yield
+yield a b
+await
+await;
+await )
+await a b
+await a ** b

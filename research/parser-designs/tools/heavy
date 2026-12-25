@@ -1,0 +1,10 @@
+#!/bin/bash
+# heavy <command...>: anything that burns CPU but is not a measurement (builds, tests, fuzzing,
+# callgrind). Many may run at once; none runs while `perf` measures. Limit: HEAVY_MAX seconds (240).
+S=/tmp/claude-0/s/869047970030/scratchpad
+exec 8>>$S/locks/gate 9>>$S/locks/cpu
+flock -x 8        # turnstile: a waiting measurement keeps new jobs out
+flock -s 9
+flock -u 8
+exec 8>&-
+exec timeout -k 5 ${HEAVY_MAX:-240} nice -n 10 "$@"

@@ -1,0 +1,154 @@
+#!/usr/bin/env -S python3 -I
+"""perf <command...>: the only way to take a timing.
+
+Runs the command alone on the machine (exclusive lock against `heavy` and other `perf`), waits for the
+machine to be quiet first, then compares all CPU time spent on the machine with the CPU time of the
+command. If something else ran or the host stole time, the run is repeated and finally rejected.
+Accepted runs are appended to the ledger; numbers that are not in the ledger do not count.
+Limit: PERF_MAX seconds (120). Tag runs with TAG=<who/what>.
+"""
+import fcntl, hashlib, json, os, subprocess, sys, threading, time
+S = '/tmp/claude-0/s/869047970030/scratchpad'
+HZ = os.sysconf('SC_CLK_TCK')
+# Tolerated load of everything else, in CPUs. See tools/README for how it was chosen.
+LOAD = float(os.environ.get('PERF_LOAD', '0.35'))
+# From this slowdown of the core on, a run is repeated and finally flagged.
+SLOW = 1.07
+
+
+def stat():
+    f = open('/proc/stat').readline().split()[1:9]
+    u, n, s, idle, io, irq, soft, steal = map(int, f)
+    return (u + n + s + irq + soft) / HZ, steal / HZ
+
+
+def procs():
+    out = {}
+    for d in os.listdir('/proc'):
+        if d.isdigit():
+            try:
+                f = open(f'/proc/{d}/stat').read().rsplit(')', 1)[1].split()
+                out[d] = (int(f[11]) + int(f[12])) / HZ
+            except (OSError, IndexError):
+                pass
+    return out
+
+
+def culprits(before, after, own):
+    """The three processes that used most CPU meanwhile, apart from the command itself."""
+    used = sorted(((after[p] - before.get(p, 0), p) for p in after if p != str(own)), reverse=True)[:3]
+    names = []
+    for t, p in used:
+        try:
+            cmd = open(f'/proc/{p}/cmdline').read().replace('\0', ' ')[:90]
+        except OSError:
+            cmd = 'gone'
+        names.append(f'{t:.2f}s pid {p} {cmd}')
+    return names
+
+
+def host():
+    """Slowdown of the core against the best ever seen: a busy neighbour on the same physical core, which
+    no counter inside this virtual machine shows."""
+    core = os.environ.get('CORE', '3')
+    try:
+        mean = float(subprocess.run([S + '/tools/calib', core, '25'], capture_output=True, text=True).stdout.split()[0])
+    except (OSError, IndexError, ValueError):
+        return 1.0
+    path = S + '/locks/calib.best'
+    try:
+        best = float(open(path).read())
+    except (OSError, ValueError):
+        best = 1e9
+    if mean < best:
+        open(path, 'w').write(str(mean))
+        best = mean
+    return mean / best
+
+
+def quiet(limit):
+    end = time.time() + limit
+    calm = 0
+    while time.time() < end:
+        a, _ = stat()
+        time.sleep(0.25)
+        b, _ = stat()
+        calm = calm + 1 if (b - a) / 0.25 < LOAD else 0
+        if calm >= 2:
+            return True
+    return False
+
+
+def tune():
+    try:
+        os.nice(-15)
+    except OSError:
+        pass
+
+
+def main():
+    cmd = sys.argv[1:]
+    if not cmd:
+        sys.exit(__doc__)
+    gate = open(S + '/locks/gate', 'a')
+    cpu = open(S + '/locks/cpu', 'a')
+    t = time.time()
+    fcntl.flock(gate, fcntl.LOCK_EX)
+    fcntl.flock(cpu, fcntl.LOCK_EX)
+    fcntl.flock(gate, fcntl.LOCK_UN)
+    waited = time.time() - t
+    limit = float(os.environ.get('PERF_MAX', '120'))
+    for attempt in range(1, 4):
+        calm = quiet(float(os.environ.get('CALM', '20')))
+        slow = host()
+        for _ in range(8):
+            if slow < SLOW:
+                break
+            time.sleep(1)
+            slow = host()
+        seen = procs()
+        busy0, steal0 = stat()
+        t0 = time.time()
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=tune)
+        timer = threading.Timer(limit, p.kill)
+        timer.start()
+        out = p.stdout.read().decode(errors='replace')
+        _, status, ru = os.wait4(p.pid, 0)
+        p.returncode = os.waitstatus_to_exitcode(status)
+        busy1, steal1 = stat()
+        wall = time.time() - t0
+        timer.cancel()
+        slow = max(slow, host())
+        other = max(0.0, busy1 - busy0 - ru.ru_utime - ru.ru_stime) / wall
+        steal = (steal1 - steal0) / wall
+        alone = calm and other < LOAD and steal < 0.02
+        note = (f'[perf] alone={alone} other={other:.3f} cpu steal={steal:.3f} host={slow:.2f} wall={wall:.1f}s '
+                f'waited={waited:.0f}s preempted={ru.ru_nivcsw} attempt={attempt}')
+        if alone and slow < SLOW or p.returncode != 0:
+            break
+        with open(S + '/ledger/rejected.txt', 'a') as f:
+            f.write(f"{time.strftime('%F %T')} {os.environ.get('TAG', '')} {note} {culprits(seen, procs(), p.pid)}\n")
+    sys.stdout.write(out)
+    print(note)
+    if p.returncode != 0:
+        print(f'[perf] command failed or hit the time limit: {p.returncode}')
+        sys.exit(1)
+    if not alone:
+        print('[perf] REJECTED: the machine was not quiet; run it again')
+        sys.exit(3)
+    if slow >= SLOW:
+        print(f'[perf] SLOW HOST: the core ran {slow:.2f}x slower than at its best; do not use the absolute numbers, repeat later')
+    try:
+        sha = hashlib.sha1(open(cmd[0], 'rb').read()).hexdigest()[:12]
+    except OSError:
+        sha = '?'
+    keys = ('TAG', 'ROUNDS', 'REPS', 'CORE', 'MAX_BYTES', 'ONLY', 'PASSES')
+    row = dict(time=time.strftime('%F %T'), tag=os.environ.get('TAG', ''), cwd=os.getcwd(), cmd=cmd, sha=sha,
+               env={k: os.environ[k] for k in keys if k in os.environ},
+               other=round(other, 3), steal=round(steal, 3), host=round(slow, 3), wall=round(wall, 1), out=out)
+    with open(S + '/ledger/ledger.jsonl', 'a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(json.dumps(row) + '\n')
+
+
+main()

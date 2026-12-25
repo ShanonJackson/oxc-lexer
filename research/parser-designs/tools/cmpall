@@ -1,0 +1,10 @@
+#!/bin/bash
+# cmpall <lab dir> [parsers]: compares parsers with recursive descent on the whole corpus, in four parallel parts.
+S=/tmp/claude-0/s/869047970030/scratchpad; X=$S/corpus/x; D=${1:-$S/lab}; T=$(mktemp -d $S/t/cmp.XXXX)
+export HEAVY_MAX=100 SHOW=${SHOW:-2} ONLY=${2:-rd,rdl,v3}
+i=0
+for g in "$X/angular-1.8.3 $X/d3-7.8.5 $X/jquery-3.7.1 $X/lodash-4.17.21 $X/react-dom-18.3.1 $X/vue-3.4.21 $X/pdfjs-dist-4.0.269 $S/corpus/small" "$X/antd-5.12.8" "$X/three-0.160.0 $S/corpus/min" "$X/typescript-5.4.5 $S/corpus/js"; do
+  i=$((i+1)); $S/tools/heavy $D/target/release/cmp $g > $T/$i 2>&1 &
+done
+wait
+for i in 1 2 3 4; do cut -c1-260 $T/$i | sed "s#$S/corpus/##" | tail -${LINES_EACH:-9}; done
