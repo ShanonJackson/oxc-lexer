@@ -1,0 +1,24 @@
+[package]
+name = "attack"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+tiny = ["lab/tiny"]
+
+[dependencies]
+lab = { path = "../engine" }
+oxc_lexer = { path = "../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../crates/oxc_span" }
+oxc_parser = { path = "../../../crates/oxc_parser" }
+oxc_ast = { path = "../../../crates/oxc_ast" }
+oxc_allocator = { path = "../../../crates/oxc_allocator" }
+
+[profile.release]
+opt-level = 2
+debug = 1
+codegen-units = 16
+incremental = true

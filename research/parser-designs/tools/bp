@@ -1,0 +1,7 @@
+#!/bin/bash
+# bp <lab dir> <parser> <name of the output> <paths>: mispredicted branches of a parser by source line, from the model of the
+# predictor that the agent rdmax built (Valgrind tool bpsim). EVERY, TOP, BY=line|pc|fn; EXT as for the other tools.
+S=/tmp/claude-0/s/869047970030/scratchpad; d=$1; p=$2; o=$S/t/bp.$3; shift 3
+export VALGRIND_LIB=$S/swarm/coldlex/tools/bpsim/lib HEAVY_MAX=${HEAVY_MAX:-300}
+$S/tools/heavy valgrind --tool=bpsim --vex-guest-chase=no --read-inline-info=yes --bp-out=$o $d/target/release/bp $p "$@" 2>&1 | tail -1
+python3 -I $S/swarm/coldlex/tools/bpsum.py $o ${TOP:-40} ${BY:-line}

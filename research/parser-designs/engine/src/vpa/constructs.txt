@@ -1,0 +1,107 @@
+# Ordinary code that the packages used for the order of the rows may not contain. `bin/order` gives rows to all states these programs
+# need. One program a line: a language as in file names (`m` behind it: a module), then the text, `\n` for a line break.
+tsm @Injectable() export class A { constructor(private readonly b: B, private c: C<D>) {} }
+tsm @Injectable()\nexport class A extends B<C> implements D, E { }
+tsm @Component({ selector: 'a', templateUrl: './a.html', styleUrls: ['./a.css'] })\nexport class A implements OnInit { @Input() a: string; @Input() b!: number; @Output() c = new EventEmitter<string>(); ngOnInit(): void { } }
+tsm @Component({ selector: 'a', template: `<b>c</b>`, standalone: true, imports: [A, B] })\nexport class A { @ViewChild('a') a: ElementRef; @ViewChild(B, { static: true }) b?: B; @HostListener('window:resize', ['$event']) onResize(e: Event) { } }
+tsm @NgModule({ declarations: [A, B], imports: [C, D.forRoot(e)], providers: [{ provide: E, useClass: F, multi: true }], bootstrap: [A] })\nexport class M { }
+tsm @Pipe({ name: 'a' })\nexport class P implements PipeTransform { transform(a: any, ...b: any[]): any { return a; } }
+tsm @Directive({ selector: '[a]' })\nexport class A { constructor(private el: ElementRef, @Inject(B) private b: B, @Optional() @Self() public c: C) { } }
+tsm @Controller('a')\nexport class A { constructor(@InjectRepository(U) private readonly u: Repository<U>) { } @Get(':id') async one(@Param('id') id: string, @Query() q: Q): Promise<U> { return this.u.findOne(id); } @Post() @HttpCode(204) create(@Body() dto: Dto) { return this.u.save(dto); } }
+tsm @Entity()\nexport class U { @PrimaryGeneratedColumn('uuid') id: string; @Column({ nullable: true }) name?: string; @OneToMany(() => P, (p) => p.u) ps: P[]; @ManyToOne((type) => G, g => g.us, { eager: true }) g: G; }
+tsm @a.b\nexport class A { }
+tsm @a.b()\nexport class A { }
+tsm @a.b.c({ d: e })\nexport default class A { }
+tsm @a\n@b()\n@c({ d: 1 })\nexport class A extends B { }
+tsm @a() export abstract class A { @b() abstract c: D; }
+tsm @a({ b: c })\nclass A { @d() e: f = g; @h private i; @j() static k = 1; @l() readonly m: n; @o({ p: q }) public async r() { } @s() get t() { return 1; } @u() protected v?: w; }
+tsm export class A { constructor(@Inject(forwardRef(() => B)) private readonly b: B, @inject(C.D) private c: E, @a.b() protected readonly d: F, @g() h?: i, @j() public k: l = m) { super(); } }
+tsm export class A { constructor(@inject.context() private readonly a: B, @inject(C, { optional: true }) d?: E) { } }
+tsm export = a;
+tsm declare namespace a { }\nexport = a;\nexport as namespace a;
+tsm export as namespace A;\nexport class B { }
+tsm export default a;
+tsm export default function <T>(a: T): T { return a; }
+tsm export default async function a<T>(b: T): Promise<T> { return b; }
+tsm export default class<T> extends A<T> { }
+tsm export default abstract class A { abstract b(): void; }
+tsm export default interface A { b: c }
+tsm export default { a, b: c, d() { } } as E;
+tsm export default a as b;
+tsm export default a satisfies B;
+tsm export default <A>{ b: c };
+tsm export default (a: b) => c;
+tsm export default async (a: b): Promise<c> => { };
+tsm export * from './a';
+tsm export * as a from './a';
+tsm export { a, b as c, default as d, type E, type F as G } from './a';
+tsm export type { A, B as C } from './a';
+tsm export type * from './a';
+tsm export type * as a from './a';
+tsm export { a, b as default };
+tsm import a from 'a';\nimport * as b from 'b';\nimport c, { d, e as f, type G, type H as I } from 'c';\nimport type J from 'j';\nimport type { K } from 'k';\nimport type * as L from 'l';\nimport 'm';\nimport n, * as o from 'n';
+tsm import a from './a.json' with { type: 'json' };
+tsm import a = require('a');\nimport b = a.b.c;\nexport import c = b.d;\nimport type e = require('e');
+tsm declare module 'a' { export function b(c: d): e; export default b; }
+tsm declare module 'a';\ndeclare module '*.svg' { const a: string; export default a; }
+tsm declare global { interface Window { a: b } var c: d; namespace E { interface F { } } }
+tsm declare const a: b;\ndeclare let c: d, e: f;\ndeclare var g: h;\ndeclare function i(j: k): l;\ndeclare class M { n: o; p(): q }\ndeclare enum R { S }\ndeclare type T = U;\ndeclare interface V { }\ndeclare namespace W { }\ndeclare async function x(): Promise<y>;
+tsm export declare const a: unique symbol;\nexport declare function b<T extends c = d>(e?: T, ...f: any[]): e is g;\nexport declare class H<I> extends J<I> implements K { private l; protected readonly m?: n; static o: p; constructor(q: r); get s(): t; set s(u: t); [v: string]: w; }
+tsm export namespace A { export const b = 1; export namespace C.D { } }\nexport module E { }
+tsm export const enum A { B = 1, C = 1 << 2, D = B | C, E = 'e' }\nexport enum F { G, H = `i`, 'J-K' = 2 }
+tsm export abstract class A<T, U extends keyof T = keyof T> extends B<T>.C implements D<U>, E.F { }
+tsm export abstract class A<T, U extends keyof T = keyof T> extends B<T> implements D<U>, E.F { static #a = 1; #b?: c; declare d: e; override f(): g { return super.f(); } protected abstract h(i: j): k; private static readonly l: m = n; static async *o() { } static { this.p = 1; } get q(): r { return this.#b!; } set q(s) { } [t.u]() { } 'v'?: w; 1 = x; accessor y = 2; }
+tsm function a(this: B, c?: d, { e, f: g = 1, ...h }: i = {}, [j, , k = 2, ...l]: m[] = [], ...n: o[]): asserts c is d { }
+tsm function a(b: string): string;\nfunction a(b: number): number;\nfunction a(b: any): any { return b; }
+tsm function a(b: c): b is d { return true; }\nfunction e(f: g): asserts f { }\nfunction h(): this is i { return true; }
+tsm type A = B | C & D;\ntype E = | F | G;\ntype H = (I | J)[];\ntype K = L[M][number];\ntype N = keyof typeof o;\ntype P = readonly Q[];\ntype R = [S, T?, ...U[]];\ntype V = [w: X, y?: Z, ...a: B[]];\ntype C = `d${E}f`;\ntype G = typeof h.i<J>;\ntype K1 = import('l').M<N>;\ntype O = -1 | 'p' | true | null | undefined | void | 2n;
+tsm type A<T> = T extends (infer U)[] ? U : T extends { a: infer V extends string } ? V : never;\ntype B<T> = T extends (...a: infer P) => infer R ? [P, R] : never;\ntype C<T> = T extends new (...a: any[]) => infer I ? I : any;\ntype D = A extends B ? C extends D ? 1 : 2 : 3;
+tsm type A<T> = { [K in keyof T]: T[K] };\ntype B<T> = { readonly [K in keyof T]?: T[K] };\ntype C<T> = { -readonly [K in keyof T]-?: T[K] };\ntype D<T> = { +readonly [K in keyof T as `a${K & string}`]+?: () => T[K]; };\ntype E = { [a: string]: b; readonly [c: number]: d };
+tsm type A = (a: b, c?: d, ...e: f[]) => g;\ntype B = <T>(a: T) => T;\ntype C = new (a: b) => c;\ntype D = abstract new () => object;\ntype E = (() => void) | null;\ntype F = () => () => void;\ntype G = { (a: b): c; new (d: e): f; g(h: i): j; readonly k?: l; get m(): n; set m(o: n); };
+tsm interface A<T = any> extends B<T>, C.D { a: b; c?: d; readonly e: f; g(): h; i?<J>(k: J): l; (m: n): o; new (p: q): r; [s: string]: t; ['u']: v; [w.x]: y; get z(): a; }
+tsm let a = b as c;\nlet d = e as unknown as F;\nlet g = <H>i;\nlet j = k!;\nlet l = m!.n![0]!();\nlet o = p satisfies Q;\nlet r = [s] as const;\nlet t = <const>['u'];\nlet v = (w as any).x;\nlet y = (z as A<B>)[c] as D;\n(e as F) = g;
+tsm const a = <T,>(b: T) => b;\nconst c = async <T>(d: T): Promise<T> => { };\nconst e = <T extends U>(f: T): f is V => true;\nconst g = (h: i, { j, k }: l = m): n => o;\nconst p = (q?: r) => { };\nconst s = async (t: u) => { };\nconst v = function <W>(this: X, y: W): void { };
+tsm const a = b<c>(d);\nconst e = new F<G>();\nconst h = new I<J, K<L>>(m);\nconst n = o<p>`q`;\nconst r = s?.<t>(u);\nconst v = w<x>;\nconst y = new Z<A>;\nconst b1 = c1.d1<e1, f1>(g1)(h1);
+tsm const a: Array<Map<string, Set<number>>> = [];\nconst b: { c: d; e(f: g): h }[] = [];\nconst i: () => void = () => { };\nlet j!: k;\nvar l: m | undefined, n: o = p;\nconst { q, r }: S = t;\nconst [u, v]: [w, x] = y;
+tsm for (const a of b as C[]) { }\nfor (let d: e = 0; d < f; d++) { }\nfor (const g in h as any) { }\ntry { } catch (i: unknown) { }\ntry { } catch { } finally { }\nif (a < b || c > d) { }\nlabel: for (;;) { continue label; }
+tsm let a = { b, c: d, e() { }, get f() { return 1; }, set f(g: h) { }, async i(): Promise<j> { }, *k() { }, async *l() { }, [m]: n, 'o': p, 1: q, ...r, s: <T>(t: T) => t, u: function <V>(w: V) { } };
+tsm using a = b;\nawait using c = d;\nawait e;\nfor await (const f of g) { }
+tsm class A { a = 1; b: c; 'd' = 2; [e] = 3; static f; static g() { } async h() { } *i() { } get j() { return 1; } set j(k) { } static async *l() { } constructor() { super(); } }
+tsm const A = class B<C> extends D<C> { };\nconst E = class { };\nreturnType<typeof a>(b);\nconst F = class extends G.H { };
+tsm a = class B extends C.D { };\nb = { c: class D extends E.F { } };\nc(class extends D.E { });
+tsm throw new A<B>(`c ${d}`);\ndelete a.b;\nvoid 0;\ntypeof a === 'b';\n!a;\n-b;\n+c;\n~d;\n++e;\nf--;\na ??= b;\nc ||= d;\ne &&= f;\ng **= 2;\nh = i ? j : k;\nl = m ?? n;
+tsxm const A: React.FC<Props> = ({ a, b = 1, ...c }) => { const [d, setD] = useState<string | null>(null); useEffect(() => { return () => { }; }, [a, d]); return <div className="e" {...c}>{a && <B key={b} onClick={() => setD(null)}>{d}</B>}</div>; };
+tsxm export default function App({ children }: { children: React.ReactNode }) { return (<><Header title="a" /><Ctx.Provider value={{ a, b }}>{children}</Ctx.Provider></>); }
+tsxm const a = <T,>(b: T) => <c>{b}</c>;\nconst d = <e.f g={h} {...i}>j {k} l</e.f>;\nconst m = <n:o p-q="r" s />;\nconst t = <U<V> w={x} />;
+tsxm export const A = forwardRef<HTMLDivElement, Props>(({ a, ...b }, ref) => (<div ref={ref} {...b}>{a ? <b>c</b> : null}{d.map((e) => <F key={e.id} {...e} />)}{/* g */}</div>));
+tsxm export class A extends React.Component<Props, State> { state: State = { a: 1 }; static defaultProps: Partial<Props> = { b: 2 }; render() { const { a } = this.state; return <div style={{ color: 'c' }}>{a}</div>; } }
+tsxm const Lazy = React.lazy(() => import('./a'));\nfunction A(): JSX.Element { return <Suspense fallback={<B />}><Lazy /></Suspense>; }
+tsxm @observer\nexport class A extends React.Component<Props> { @observable private a = 1; @action.bound b() { } @computed get c() { return this.a; } render() { return <div>{this.a}</div>; } }
+dtsm export declare const a: import('b').C<d>;\nexport { e as default, f } from './g';\nexport declare type H = { i: j; } | { k: l; };\nexport declare let m: (n: o) => p;\nexport {};
+dtsm export as namespace React;\ndeclare namespace React { type A<P = {}> = B<P> | C<P>; interface D<P = {}> extends E<P> { (props: P, context?: any): ReactElement<any, any> | null; displayName?: string | undefined; } function f<T extends string, U>(g: T, ...h: U[]): I<T>; const j: K; class L<M, N> { } }
+dtsm declare const _default: { a: b; c(d: e): f; };\nexport default _default;
+dtsm declare function a(b: string, c?: { d: e; }): void;\ndeclare namespace a { var f: string; interface G { } }\nexport = a;
+js var a = 1, b, c = function () { }, d = { e: f, 'g': h, 2: i, get j() { return 1 }, set j(k) { } };
+js (function (a, b) { 'use strict'; typeof exports === 'object' && typeof module !== 'undefined' ? b(exports) : typeof define === 'function' && define.amd ? define(['exports'], b) : (a = a || self, b(a.c = {})); }(this, function (d) { }));
+js !function (a) { }(b);\n(() => { })();\n(async () => { await a; })();\n(function* () { yield a; yield* b; yield; })();\nvoid function () { }();
+js for (var a = 0, b = c.length; a < b; a++) d(a);\nfor (var e in f) if (g.call(f, e)) h[e] = f[e];\nfor (;;) { if (i) break; else continue; }\nfor (const j of k) ;\nwhile (l--) m();\ndo { n++; } while (n < o);\ndo p(); while (q)
+js switch (a) { case 1: case 'b': c(); break; case d.e: { f(); break; } default: return g; }
+js try { a(); } catch (b) { throw c; } finally { d(); }\ntry { } catch ({ message }) { }\ntry { } catch { }
+js if (a) b(); else if (c) { d(); } else e();\nif (f) return;\nif (g) { } else { }\na ? b() : c ? d() : e();\na && b || c;\na, b, c;
+js class A { }\nclass B extends C { constructor(...a) { super(...a); this.b = c; } static d() { } get e() { return super.e; } #f = 1; g() { return #f in h; } static { } }\nclass D extends E(F) { }\nclass G extends (H, I) { }\nclass J extends K.L(M) { }
+js const { a, b: { c }, d = 1, ...e } = f, [g, , h = 2, ...[i]] = j;\n({ a, b: c.d, ...e } = f);\n[a, b[0], ...c] = d;\n({ [a]: b, 'c': d = 1 } = e);
+js const a = async b => c, d = async (e, f) => { }, g = h => i => j, k = ({ l, m }) => ({ n: l }), o = ([p] = [], ...q) => { }, r = () => { }, s = (t, u = 1) => t;
+js async function a() { for await (const b of c) await b; }\nfunction* d() { const e = yield f; }\nasync function* g() { yield await h; }
+js a?.b?.[c]?.(d);\na.b.c(d)[e]`f${g}h`;\nnew A;\nnew B();\nnew C.D(e);\nnew (f())();\nnew.target;\nimport('g').then(h);\na = b = c;\na += b;\na = b ** c;\na = b << c >>> d;
+js label: { break label; }\nvar let_, of, get, set, from, as, async;\na\n++b\nvar c = d\n(e)\nvar f = `g${h}i${`j${k}`}`;\nvar l = /m/g.test(n);\ndebugger;;
+js with (a) { b; }\nif (a) function b() { }\nvar c = { async, get, set, static: 1, async d() { }, *e() { }, async *f() { }, get [g]() { return 1 }, 'h'() { }, 1() { } };
+jsm import a, { b as c } from 'd';\nimport * as e from 'f';\nimport 'g';\nexport { a, c as h };\nexport * from 'i';\nexport * as j from 'k';\nexport default class { }\nexport const l = 1;\nexport function m() { }\nexport async function n() { }\nexport class O { }
+jsm export default function () { }\nexport let a;\nexport var b = 1, c;\nconst d = await import('e');\nimport.meta.url;
+jsm export default async function* a() { }\nexport { default_ };
+jsm export default (a, b) => c;
+jsm export default { a, b() { }, c: d };
+jsm export default a ? b : c;
+jsm export { default } from 'a';\nexport { default as b, c as default } from 'd';\nimport e from 'f' with { type: 'json' };
+jsxm import React from 'react';\nexport default function A() { return <div className="a" onClick={() => b(c)}>{d}<E.F {...g} h />{i ? <j /> : null} k</div>; }
+jsxm const a = <><b /></>;\nconst c = <d e='f' g={h}>{...i}</d>;\nvar j = <k l=<m /> />;\nreturnValue(<n>o{' '}{p}</n>);
+jsxm @a export class B { }\nexport @c class D { }\n@e() class F { @g h = 1; @i.j() k() { } }

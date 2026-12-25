@@ -1,0 +1,336 @@
+# language | expected (ok / no / ?) | text with \n escapes
+ts ok x?(y):{b:c\n?d:e}
+ts ok a<{b:c\n?d:e}
+ts ok a<{[b in{[([c])=>d]:e}]:f}
+tsx no e <{[a in{[([])=>
+ts ok let a:-1[]
+ts ok let a:-1[][]
+ts ok let a:-1|b
+ts ok a=class implements b,c{}
+ts ok a=class implements b,c{},d
+ts ok type a=b extends c|infer d extends e|f?g:h
+ts ok type a=b extends infer c extends d?e:f
+ts no type a=b extends infer c extends d extends e?f:g
+ts ok type a=b extends (infer c extends d)?e:f
+ts ok type a=b extends (infer c extends d?e:f)?g:h
+ts ok type a=b extends [infer c extends d,infer e extends f]?g:h
+ts ok type a=b extends [infer c extends d?e:f]?g:h
+ts ok type a=b extends infer c extends infer d extends e?f:g
+ts no type a=b extends infer c extends infer d extends e
+ts ok type a=b extends {c:infer d extends e}?f:g
+ts ok type a=b extends {c:infer d extends e?f:g}?h:i
+ts ok type a=b extends (c:infer d extends e)=>f?g:h
+ts no type a=b extends (c:infer d extends e)=>infer f extends g?h:i
+ts no type a=b extends (c)=>infer d extends e?f:g
+ts no type a=b extends()=>infer c extends d?e:f
+ts no type a=b extends()=>infer c extends d?e:f:g
+ts ok type a<b extends infer c extends d>=e
+ts ok type a=infer b extends c
+ts ok type a=infer b extends c?d:e
+ts ok type a=infer b extends c[]
+ts ok type a=infer b extends c&d
+ts ok type a=[infer b extends c&d,e]
+ts ok type a=b extends `${infer c extends d}`?e:f
+ts ok type a=b extends `${infer c extends d}${infer e extends f}`?g:h
+ts ok type a=b extends c<infer d extends e>?f:g
+ts ok type a=b extends c<infer d extends e,infer f extends g>?h:i
+ts ok type a=b extends keyof infer c extends d?e:f
+ts ok type a=b extends infer c extends keyof d?e:f
+ts ok type a=b extends infer c extends typeof d?e:f
+ts ok type a=b extends infer c extends new()=>d?e:f
+ts ok type a=b extends infer c extends ()=>d?e:f
+ts ok type a=b extends infer c extends (d?:e)=>f?g:h
+ts ok type a=b extends infer c extends {d?:e}?g:h
+ts ok type a=b extends infer c extends |d|e?g:h
+ts ok type a=b extends infer c extends unique symbol?g:h
+ts ok type a=b extends infer c extends (d extends e?f:g)?h:i
+ts ok type a=b extends infer c extends d?e extends infer f extends g?h:i:j
+ts ok [<a extends()=>[b,b,b,b,b,b]?c:d>e]=f
+ts ok a?. delete<b>-c
+ts ok a. delete<b>-c
+ts ok a<((b=c)=>d)>`e`
+ts ok a<(({b=1})=>c)>(d)
+ts no let a:()=>keyof is
+ts no let a:()=>readonly is
+ts ok let a:()=>is
+ts ok let a:()=>is[]
+ts ok let a:()=>keyof b
+ts ok let a:()=>b is c
+ts fb let a:()=>keyof is c
+ts no function a():keyof is
+ts fb function a():keyof is c
+ts ok declare function a():asserts b is c
+ts no using<{[a in|b]}extends c?d:e>-f
+ts no class a{b=c\n[bigint:d]}
+js ok [function(a=function(){}){}.b]=c
+ts ok [class<a>{}.b]=c
+ts ok [...async function<a,>(){}.b]=c
+ts ok [class implements a,b{}.c]=d
+ts ok class a{set b(@c d){}}
+ts ok class a{@b.#c d}
+js ok class a{@b.#c d}
+js fb import.defer(a)
+jsm fb import source a from 'm'
+jsm fb import defer * as a from 'm'
+jsm fb {using a=b}
+jsm fb class a{accessor b=c}
+js fb new @a class{}
+js no async (a = 1 = a) => a
+js no async (a = ++{}) => a
+js no async ({ [ = ]: a }) => 1
+ts no async (a = 1 = a) => a
+ts no async (a = ++{}) => a
+ts no async ({ [ = ]: a }) => 1
+js ok async ({ [a = b]: c }) => 1
+js ok async ({ [a = b]: c = d }) => 1
+ts ok interface a extends b,c<d,e>,f{}
+ts ok interface a extends b.c,d{}
+ts ok class a extends b implements c,d<e>{}
+ts ok class a<b> extends c<d> implements e,f{}
+ts ok (class implements b,c{}).d
+ts ok let a:b.c<d>[]=e
+ts ok let a:-1n
+ts ok let a:-1=b
+ts ok let a=b as -1|c
+ts ok let a=b as -1,c
+ts ok using<b
+ts ok using<b>c
+ts ok using<b>(c)
+ts ok using<b>-c
+ts ok [class a<b,c>{}.d,e]=f
+ts ok [class a extends b<c,d>{}.d,e]=f
+ts ok [class a extends b<c,d> implements e<f,g>,h{}.d,e]=f
+ts ok [function a<b,c>(){}.d]=e
+ts ok [async function*a<b,c>(d:e,f=g):h{}.d]=e
+ts no function a():a extends()=>infer a extends a?a:a
+ts ok function a():a extends()=>infer b extends c?d:e?f:g
+ts ok let a:b extends()=>infer c extends d?e:f?g:h
+ts no let a:b extends()=>infer c extends d?e:f
+ts no let a:{b:c extends infer d extends()=>infer e extends f?g:h}
+ts ok let a:{b:c extends infer d extends()=>infer e extends f?g:h?i:j}
+ts ok let a:infer b extends c extends d?e:f
+ts ok let a:()=>infer b extends c extends d?e:f
+ts ok let a:()=>infer b extends c|d
+ts ok let a:()=>infer b extends c?d:e
+ts ok let a:b extends(infer c extends d)?e:f,g
+ts ok function a(b:c extends(...d)=>infer e?f:g){}
+ts ok function a(b:c extends infer d extends e|f?g:h,i){}
+ts no function a(b:c extends d extends e?f:g?h:i){}
+tsx no <.a
+ts no <.a
+jsm ok export@a class b{}
+jsm ok export@a@b class c{}
+jsm fb export default@a class{}
+jsm no @a export@b class c{}
+jsm no @a export default@b class{}
+ts no @a export@b class c{}
+ts no export@a export class b{}
+js fb class a{static\n@a b}
+js no class a{static @a b}
+js fb class a{get\n@a b(){}}
+ts no class a{public @a b}
+ts ok class a{public\n@a b}
+ts no class a{@a public @b c}
+jsx fb [<a b={c}></a>.d]=e
+jsx fb ({a:<b c=<d/>/>[e]}=f)
+jsx fb {[<a b="c"/>.d,e]=f}
+jsx fb new<a/>
+jsx fb new<a/>().b=c
+js fb [new@a class{}().b]=c
+js fb ++@a class{}.b
+js fb [@a()@b class{}.c]=d
+ts fb a as number<b
+ts fb a as number<b>c
+ts fb a as number<b>(c)
+ts fb a as undefined<b
+ts no a as undefined<b>
+ts fb a as any<b>(c)
+ts fb a as string<'}'
+ts fb a as object<b
+ts fb a as symbol<b
+ts fb a as never<b
+ts fb a as unknown<b
+ts fb a as bigint<b
+ts fb a as boolean<b
+ts fb a as void<b
+ts fb a as null<b
+ts fb a as true<b
+ts fb a as this<b
+ts no a as intrinsic<b
+ts no a as asserts<b
+ts no let a:number<b>
+ts no let a:number<b>=c
+ts ok let a:number.b<c>
+ts no type a=number<b>
+ts no type a=null<b>
+ts no type a=this<b>
+ts no type a=void<b>
+ts fb a satisfies number<b
+ts fb class a implements number<b>{}
+ts ok class a extends number<b>{}
+ts ok import(<a=b>()=>c)
+ts ok a?import(<a=b>()=>c):d
+ts ok a?b(<a=b>()=>c):d
+ts ok a?(<a=b>()=>c):d
+ts ok a?<a=b>()=>c:d
+ts ok a?import(<a>()=>c):d
+ts ok <unique,a>()=>b
+ts ok <unique,a extends b>()=>c
+ts ok let a:<unique,b>()=>c
+ts no let a:{b():number
+ts fb let a:number\n<b>c
+ts ok let a:{b:number\n<c>():d}
+ts ok let a:{b:e\n<c>():d}
+ts ok a=b as number\n<c>d
+tsm ok await class implements a,b{}
+tsm ok await class extends a implements b,c{}(d)
+tsm no await class{}**a
+ts fb ++class implements a,b{}.c
+ts fb --class extends a.b implements c,d{}.e**f
+ts ok a?b<number>(c):d
+ts ok number<a>(b)
+ts ok a.number<b>
+ts ok a.string<b>(c)
+ts ok let a:number|b<c>
+ts ok let a:b.number<c>
+ts ok new object<a>(b)
+ts no class a{a=b\nin:c}
+ts no class a{a=b\ninstanceof:c}
+ts ok class a{a\nin:b}
+ts fb class a{a:b\nin:c}
+js ok class a{a=b\nof=c}
+ts fb (a):([1])=>b
+ts fb (a):({b:c;d:e})=>f
+ts ok (a):({b:c,d:e}[])=>f
+ts no (a):({b:c,d:e})=>f
+ts ok let a:({b,c})=>d
+ts ok let a:({b,c}:d)=>e
+ts ok let a:([b,c])=>d
+ts ok let a:({b:c;d:e})
+tsm fb enum a{b=await}
+tsm fb enum a{b=await+c}
+tsm fb enum a{b=await(c)}
+ts fb function*a(){enum b{c=yield}}
+ts fb a<b,>(c)
+ts fb let a:b<c,>
+ts fb a<|b,>
+ts no function a(readonly this){}
+ts no (protected this)=>a
+ts no function a(@b this){}
+ts no class a{b(@c this){}}
+ts ok function a(this:b){}
+ts no +function():a{}()**b
+ts no +function():a|b{}()**c
+js no +function(){}()**a
+js no +class{}()**a
+js no +class a extends b{}.c**d
+ts no +class implements a,b{}.c**d
+ts no +class a<b,c>extends d<e>implements f<g>{}.h**i
+ts ok a+class implements b,c{}.d**e
+ts ok a=function():b|c{}()**d
+ts no a=>+function():{b:c}{}()**d
+ts no async(a=1=b)=>c
+ts no async(a=++{})=>b
+ts no async(a=(b=c)=d)=>e
+ts no async(a=await b=c)=>d
+ts no async({[=]:a})=>1
+ts ok async({[b]:a})=>1
+ts ok async(a=b)=>c
+ts ok async(a=b=c)=>d
+ts ok global\n{}
+ts ok a;global\n{}
+ts no if(a)global\n{}
+ts no if(a)global{}
+ts no for(;;)global\n{}
+ts no a:global\n{}
+ts no if(a);else global\n{}
+ts no do global\n{}while(a)
+ts no while(a)type b=c
+ts no a:enum b{}
+ts no if(a)enum b{}
+ts fb if(a)const enum b{}
+ts no if(a)abstract class b{}
+ts no for(;;)namespace a{}
+ts ok if(a)type\nb=c
+ts fb switch(a){case b:global\n{}}
+ts fb switch(a){default:global\n{}}
+ts fb switch(a){case(b):global\n{}}
+ts ok a=global\n{}
+ts fb let a:global\n{}
+ts fb function a():global\n{}
+ts ok function a():global{}
+ts ok function a():{b:c}{}
+ts fb interface a{[b in c]}
+ts fb interface a{[b in c]:d}
+ts ok type a={[b in c]:d}
+ts ok type a={[b in c]}
+ts no a as b\n<c>()=>d
+ts no a satisfies b\n<c>()=>d
+ts no a as b<c>\n<d>()=>e
+ts no a=b as c[]\n<d>()=>e
+ts ok a as b\n<c>d
+ts ok let a:b\n<c>()=>d
+ts no function a<out b>(){}
+ts no <out b>()=>c
+ts no <in b>()=>c
+ts no a=<in b>()=>c
+ts no async<out a>()=>b
+ts no a={b<out c>(){}}
+ts no class a{b<in c>(){}}
+ts no let a:<out b>()=>c
+ts no let a:{<in c>():d}
+ts no type a<const b>=c
+ts no interface a<const b>{}
+ts no class a<in in b>{}
+ts no class a<const in const b>{}
+ts ok class a<const in out b>{}
+ts ok a=class<in b,const out c>{}
+ts ok export default class<in a>{}
+ts ok type a<in out b,out c>=d
+ts ok interface a<in b>{}
+ts ok function a<const b>(){}
+ts ok <const a>()=>b
+ts ok let a:<const b>()=>c
+ts ok let a:new<const b>()=>c
+ts fb class a<out in b>{}
+ts ok type a<out,b>=c
+ts no while(a)module satisfies b
+ts no if(a)type as b
+ts no if(a);else type as b
+ts no do type as b;while(c)
+ts no a:type as b
+ts ok (type as b)
+ts fb a={b:type as c}
+ts fb if(a)(type as b)
+ts ok a. default\nglobal\n{}
+ts ok class x{in\nout\nfrom}
+ts ok class x{const\nout\nfrom}
+ts ok class x{@y in\nout\na}
+ts no class x{in\nout from}
+ts fb class x{const\nenum:a}
+ts fb const\nenum a{b}
+ts fb declare module's'with{}
+ts fb declare module's'with{a:'b'}{}
+ts fb namespace x{await\na}
+ts fb namespace x{await(a)}
+ts no namespace x{await a}
+ts fb declare\nusing as\n{}
+ts no declare using as {}
+ts no for(;;)using as 1
+ts no do using as\nobject\nwhile(x)
+ts no let x:abstract\nnew y
+ts fb abstract\nnew y
+ts no export as module a
+ts ok export as namespace a
+ts ok function f(x):asserts x\nis T
+ts no class x{@y <a> of}
+ts no class x{@y<a> [b]:c}
+ts fb class x{@y<a>\n[b]:c}
+tsx fb x<y>\n<a></a>
+tsx fb new a<b>\n<c></c>
+tsx fb a.b<c>\n<d></d>
+ts no x<y>\n<a>()=>b
+ts fb let a:b<c>\n<d>()=>e
+ts fb interface a{b:c<d>\n<e>(f:e):e}
+ts ok let a:b<c>
+ts ok for(const a of b<c>());
