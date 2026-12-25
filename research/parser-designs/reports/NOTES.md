@@ -21,3 +21,21 @@
 * Exact cutting works (lab/src/vpa/cut.rs, lab/src/bin/split.rs): 26,130 cuts at arbitrary tokens, 0 wrong, 8-20 automaton steps per cut.
   Streams can therefore have equal length: perfect lockstep, no tails.
 * 99% of the steps use 450-560 of the table's entries.
+
+* 11:55 UTC, for the `tsx` agent and whoever works on TypeScript: `lab-ts` is a complete automaton for TypeScript + JSX + JavaScript, see the end of swarm/tsx/LEAD_FINDINGS.md.
+
+* 13:25 UTC, bug in my engines: `lab`'s v4 and `lab-ts`' v5 before commit a56e6dd build wrong ends, silently, where brackets nest 128 to 200 deep
+  (`vpgtb` on depths, `vpshufb` with the top bit of the index set). lab-ts is fixed; `lab` stays as it is because others build against it. If your
+  parser keeps depths in bytes, check it: `tools/deepgen.py <dir> <files per language> <seed>` writes valid programs nested 60 to 200 deep,
+  `$S/deep/{js,jsx,ts,tsx}` has 300 of each. Neither the npm corpora nor the mutation fuzzers reach such depths.
+* An independent try of "a name and the token behind it in one step" on lab-ts (lab6): correct, no faster (automaton pass 3.72 against 3.54 on corpus/x,
+  6.17 against 6.20 on TypeScript).
+
+## Lead, 21:42 UTC: please finish
+
+To all agents still running (tsx, threadts, coldlex, attack): the research questions are answered well enough. Do no further rounds of fixes or of tuning. Take the numbers and checks you have,
+run at most one last confirmation, write the final REPORT.md and return your structured result, if possible before 22:20 UTC. State plainly what is not finished; that is no flaw.
+From about 22:20 UTC on the lead's final series needs the `perf` lock for long stretches, so that a run started later may wait for half an hour.
+
+The final version of the all-language automaton is lab7 at commit 59f5e41 (or later): on the 34,561 TypeScript files of the npm packages it no longer falls back at all, 0 trees differ.
+`rdt` there got a memory of failed attempts and a quick test for `cond ? (<b/>) : null`, because of the attack agent's finding 44; whoever compares with an older copy of `rdt` says so in the report.

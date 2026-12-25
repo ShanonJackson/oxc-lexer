@@ -1,0 +1,36 @@
+use oxc_span::Span;
+
+/// The lexer's output as the parsers read it.
+#[derive(Clone, Copy)]
+pub struct Tape<'a> {
+    /// `n` kinds, then 8 Eof entries.
+    pub kinds: &'a [u8],
+    pub spans: &'a [Span],
+    pub src: &'a [u8],
+    pub n: usize,
+    pub module: bool,
+    /// `kinds` again with 64 readable bytes in front and behind, as the lexer could hand it out.
+    pub pad: &'a [u8],
+}
+
+pub struct Out {
+    pub role: Vec<u8>,
+    pub link: Vec<u32>,
+}
+
+impl Out {
+    pub fn with_len(n: usize) -> Self {
+        Self { role: vec![0; n + 64], link: vec![0; n + 64] }
+    }
+}
+
+impl Tape<'_> {
+    pub fn padded_kinds(&self) -> *const u8 {
+        assert!(self.pad.len() >= self.n + 192);
+        self.pad[64..].as_ptr()
+    }
+    pub fn text(&self, i: usize) -> &str {
+        let s = self.spans[i];
+        std::str::from_utf8(&self.src[s.start as usize..s.end as usize]).unwrap_or("?")
+    }
+}

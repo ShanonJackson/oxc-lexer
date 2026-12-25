@@ -1,6 +1,6 @@
 //! `cases <file>`: lines `<language> <ok|no|?> <text with \n>`; prints those where a parser says something else, or where
 //! two of them do not agree on the tree. ALL=1 prints every line.
-use attack::check::{Check, Lang};
+use generator::check::{Check, Lang};
 use std::collections::BTreeMap;
 fn main() {
     let text = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap();

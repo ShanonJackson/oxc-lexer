@@ -15,6 +15,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "automaton"
+version = "0.0.0"
+dependencies = [
+ "oxc_lexer",
+ "oxc_span",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -187,14 +195,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
-name = "lab"
-version = "0.0.0"
-dependencies = [
- "oxc_lexer",
- "oxc_span",
-]
-
-[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -205,6 +205,17 @@ name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+
+[[package]]
+name = "mutator"
+version = "0.0.0"
+dependencies = [
+ "automaton",
+ "oxc_allocator",
+ "oxc_lexer",
+ "oxc_parser",
+ "oxc_span",
+]
 
 [[package]]
 name = "nonmax"
@@ -653,17 +664,6 @@ dependencies = [
  "icu_segmenter",
  "smawk",
  "unicode-width",
-]
-
-[[package]]
-name = "tfuzz"
-version = "0.0.0"
-dependencies = [
- "lab",
- "oxc_allocator",
- "oxc_lexer",
- "oxc_parser",
- "oxc_span",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 [package]
-name = "tfuzz"
+name = "mutator"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -7,10 +7,10 @@ publish = false
 [workspace]
 
 [features]
-tiny = ["lab/tiny"]
+tiny = ["automaton/tiny"]
 
 [dependencies]
-lab = { path = "../engine" }
+automaton = { path = "../automaton" }
 oxc_lexer = { path = "../../../crates/oxc_lexer" }
 oxc_span = { path = "../../../crates/oxc_span" }
 oxc_parser = { path = "../../../crates/oxc_parser" }

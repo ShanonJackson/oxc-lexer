@@ -1,12 +1,12 @@
-//! `mutate <parser> <seconds> [rng seed]`: mutants of statements cut from the corpus and of the cases in
-//! cases/*.txt; compares the parser's verdict and tree with recursive descent and with oxc_parser.
+//! `mutate <parser> <seconds> <seed> <file or directory>...`: mutants of statements cut from these files and of the cases in
+//! cases/*.txt; compares the parser's verdict and tree with recursive descent and with oxc_parser. MODE=js|jsx|ts|tsx|dts.
 //! WALK=1 continues from accepted mutants (a random walk through the accepted set).
 //! Environment: MAX (tokens per seed, 60), PER_FILE (6), FILES (400), SHOW (40), REF=rd|oxc|both, NOOXC=1.
 use std::collections::HashMap;
 use std::time::Instant;
 
-use lab::parsers::all;
-use tfuzz::*;
+use automaton::parsers::all;
+use mutator::*;
 
 fn env(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|c| c.parse().ok()).unwrap_or(default)
@@ -20,17 +20,15 @@ fn main() {
     p.reserve(SIZE);
     let mut h = Harness::default();
     let mut texts = Texts::default();
-    let s = "/tmp/claude-0/s/869047970030/scratchpad";
     let m = mode();
-    let dirs = match (m.ts, m.dts, m.jsx) {
-        (_, true, _) => vec!["swarm/tsx/corpus/dts"],
-        (true, _, true) => vec!["swarm/tsx/corpus/tsx"],
-        (true, ..) => vec!["swarm/tsx/corpus/src"],
-        _ => vec!["corpus/x", "corpus/js", "corpus/min", "corpus/small"],
-    };
     // SAFETY: nothing else runs yet.
     unsafe { std::env::set_var("EXT", if m.ts { "ts" } else { "js" }) };
-    let mut files = lab::input::collect(dirs.iter().map(|d| format!("{s}/{d}")));
+    let mut files = automaton::input::collect(a.iter().skip(4).cloned());
+    files.retain(|f| match (f.contains(".d."), f.ends_with(".tsx")) {
+        (true, _) => m.dts,
+        (_, true) => m.ts && m.jsx,
+        _ => !m.dts && (!m.ts || !m.jsx),
+    });
     for i in (1..files.len()).rev() {
         let j = rng.below(i + 1);
         files.swap(i, j);

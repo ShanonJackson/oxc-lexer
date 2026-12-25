@@ -2,11 +2,11 @@
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
 
 use crate::expect::X;
-use lab::auto::Auto;
-use lab::engine::Engine;
-use lab::lean::Nodes;
-use lab::roles::{ATTRS, HAS_LINK, NAMES, WITH, norm};
-use lab::tape::{Out, Tape};
+use automaton::auto::Auto;
+use automaton::engine::Engine;
+use automaton::lean::Nodes;
+use automaton::roles::{ATTRS, HAS_LINK, NAMES, WITH, norm};
+use automaton::tape::{Out, Tape};
 use oxc_allocator::Allocator;
 use oxc_lexer::{LexOptions, Lexer, PAD, TokenKind, Tokens};
 use oxc_parser::{ParseOptions, Parser};
@@ -20,7 +20,7 @@ pub struct Lang {
     pub module: bool,
 }
 impl Lang {
-    /// js, jsx, ts, tsx, dts; a trailing `m` or `s` for module or script, else as the lab does it for files.
+    /// js, jsx, ts, tsx, dts; a trailing `m` or `s` for module or script, else as `automaton::input` does it for files.
     pub fn from(s: &str) -> Option<Self> {
         let (s, module) = match s.as_bytes().last()? {
             b'm' => (&s[..s.len() - 1], Some(true)),
@@ -177,7 +177,7 @@ impl Text {
         most as usize
     }
     pub fn around(&self, i: usize) -> String {
-        lab::parsers::around(&self.tape(), i)
+        automaton::parsers::around(&self.tape(), i)
     }
     pub fn kind(&self, i: usize) -> String {
         if i >= self.n { "Eof".into() } else { format!("{:?}", self.tokens.kinds()[i]) }
@@ -243,10 +243,10 @@ impl Check {
     pub fn rdt(&mut self) -> Result<(), usize> {
         Self::clear(&mut self.a, self.text.n, self.fill);
         note(&[], 0);
-        lab::rdt::parse(&self.text.tape(), &mut self.a)
+        automaton::rdt::parse(&self.text.tape(), &mut self.a)
     }
     /// The automaton alone into `b`; `lazy` for the one without the far list.
-    pub fn v5(&mut self, lazy: bool, streams: usize) -> Result<(), lab::auto::Stop> {
+    pub fn v5(&mut self, lazy: bool, streams: usize) -> Result<(), automaton::auto::Stop> {
         Self::clear(&mut self.b, self.text.n, self.fill);
         note(&[], 1);
         let p = if lazy { &mut self.lazy } else { &mut self.auto };
@@ -254,7 +254,7 @@ impl Check {
         p.parse(&self.text.tape(), &mut self.b)
     }
     /// The engine that works in chunks, into `b`.
-    pub fn v6(&mut self, streams: usize) -> Result<(), lab::auto::Stop> {
+    pub fn v6(&mut self, streams: usize) -> Result<(), automaton::auto::Stop> {
         Self::clear(&mut self.b, self.text.n, self.fill);
         note(&[], 5);
         self.engine.streams = streams;
@@ -278,7 +278,7 @@ impl Check {
         let p = if lazy { &self.lazy } else { &self.auto };
         self.differ(&t, &p.ast(&t, self.b.role.as_ptr()))
     }
-    fn differ(&self, t: &Tape, ast: &lab::read::Ast) -> Option<(usize, (u8, usize), (u8, usize))> {
+    fn differ(&self, t: &Tape, ast: &automaton::read::Ast) -> Option<(usize, (u8, usize), (u8, usize))> {
         let _ = t;
         (0..self.text.n).find_map(|i| {
             let (x, y) = (norm(self.a.role[i]), norm(self.b.role[i]));

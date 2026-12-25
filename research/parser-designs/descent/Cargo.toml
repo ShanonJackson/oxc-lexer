@@ -1,0 +1,20 @@
+[package]
+name = "descent"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+# `ra`, which needs a nightly compiler or RUSTC_BOOTSTRAP=1
+unstable = []
+
+[dependencies]
+oxc_lexer = { path = "../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../crates/oxc_span" }
+
+[profile.release]
+codegen-units = 1
+panic = "abort"
+debug = 1

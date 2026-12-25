@@ -4,13 +4,18 @@
 Runs the command alone on the machine (exclusive lock against `heavy` and other `perf`), waits for the
 machine to be quiet first, then compares all CPU time spent on the machine with the CPU time of the
 command. If something else ran or the host stole time, the run is repeated and finally rejected.
-Accepted runs are appended to the ledger; numbers that are not in the ledger do not count.
-Limit: PERF_MAX seconds (120). Tag runs with TAG=<who/what>.
+Accepted runs are appended to ledger.jsonl; numbers that are not in the ledger do not count.
+All users of one machine need the same LOCKS directory (/tmp/perf-locks), where the ledger stands too.
+Limit: PERF_MAX seconds (120). Tag runs with TAG=<who/what>. CORE=<n> (3) is the core that is checked.
+
+Exit code 1: the command failed. 3: the machine was not quiet, the numbers do not count. Linux only.
 """
 import fcntl, hashlib, json, os, subprocess, sys, threading, time
-S = '/tmp/claude-0/s/869047970030/scratchpad'
+L = os.environ.get('LOCKS', '/tmp/perf-locks')
+HERE = os.path.dirname(os.path.realpath(__file__))
 HZ = os.sysconf('SC_CLK_TCK')
-# Tolerated load of everything else, in CPUs. See tools/README for how it was chosen.
+# Tolerated load of everything else, in CPUs. With 0.2, 0.5 and 2.0 CPUs of artificial load on the other cores of a machine with four, ratios
+# between parsers moved by less than 3 %, single medians by up to 30 % at 0.5.
 LOAD = float(os.environ.get('PERF_LOAD', '0.35'))
 # From this slowdown of the core on, a run is repeated and finally flagged.
 SLOW = 1.07
@@ -52,10 +57,12 @@ def host():
     no counter inside this virtual machine shows."""
     core = os.environ.get('CORE', '3')
     try:
-        mean = float(subprocess.run([S + '/tools/calib', core, '25'], capture_output=True, text=True).stdout.split()[0])
-    except (OSError, IndexError, ValueError):
+        if not os.path.exists(L + '/calib'):
+            subprocess.run(['cc', '-O2', '-o', L + '/calib', HERE + '/calib.c'], check=True)
+        mean = float(subprocess.run([L + '/calib', core, '25'], capture_output=True, text=True).stdout.split()[0])
+    except (OSError, IndexError, ValueError, subprocess.CalledProcessError):
         return 1.0
-    path = S + '/locks/calib.best'
+    path = L + '/calib.best'
     try:
         best = float(open(path).read())
     except (OSError, ValueError):
@@ -90,8 +97,9 @@ def main():
     cmd = sys.argv[1:]
     if not cmd:
         sys.exit(__doc__)
-    gate = open(S + '/locks/gate', 'a')
-    cpu = open(S + '/locks/cpu', 'a')
+    os.makedirs(L, exist_ok=True)
+    gate = open(L + '/gate', 'a')
+    cpu = open(L + '/cpu', 'a')
     t = time.time()
     fcntl.flock(gate, fcntl.LOCK_EX)
     fcntl.flock(cpu, fcntl.LOCK_EX)
@@ -126,7 +134,7 @@ def main():
                 f'waited={waited:.0f}s preempted={ru.ru_nivcsw} attempt={attempt}')
         if alone and slow < SLOW or p.returncode != 0:
             break
-        with open(S + '/ledger/rejected.txt', 'a') as f:
+        with open(L + '/rejected.txt', 'a') as f:
             f.write(f"{time.strftime('%F %T')} {os.environ.get('TAG', '')} {note} {culprits(seen, procs(), p.pid)}\n")
     sys.stdout.write(out)
     print(note)
@@ -146,7 +154,7 @@ def main():
     row = dict(time=time.strftime('%F %T'), tag=os.environ.get('TAG', ''), cwd=os.getcwd(), cmd=cmd, sha=sha,
                env={k: os.environ[k] for k in keys if k in os.environ},
                other=round(other, 3), steal=round(steal, 3), host=round(slow, 3), wall=round(wall, 1), out=out)
-    with open(S + '/ledger/ledger.jsonl', 'a') as f:
+    with open(L + '/ledger.jsonl', 'a') as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.write(json.dumps(row) + '\n')
 

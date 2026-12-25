@@ -3,10 +3,10 @@
 //! SIZE=<tokens> (30), SHOW=<n> (60), SMALL=<tries> (how long to shrink, 1500), PER=<n> examples per kind (3), OUT=<file>,
 //! SKIP=<text>,.. (kinds not to list), MUT=<percent> (of the programs that get damaged), TIGHT=1 (`>>`, `>=`, `<<` where types
 //! end), DUMP=1 (print the programs), NOOXC=1
-use attack::check::{Check, LAST_WORDS, Lang, watch};
-use attack::grammar::{Gen, Piece};
-use attack::rng::Rng;
-use attack::shrink::{render, shrink};
+use generator::check::{Check, LAST_WORDS, Lang, watch};
+use generator::grammar::{Gen, Piece};
+use generator::rng::Rng;
+use generator::shrink::{render, shrink};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Mutex;

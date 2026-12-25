@@ -2,11 +2,11 @@
 //! parser on a text, seeds cut from the corpus, and a minimiser.
 use std::collections::HashMap;
 
-use lab::auto::Auto;
-use lab::lean::Nodes;
-use lab::parsers::Parser;
-use lab::roles::{ATTRS, HAS_LINK, WITH, norm};
-use lab::tape::{Out, Tape};
+use automaton::auto::Auto;
+use automaton::lean::Nodes;
+use automaton::parsers::Parser;
+use automaton::roles::{ATTRS, HAS_LINK, WITH, norm};
+use automaton::tape::{Out, Tape};
 use oxc_allocator::Allocator;
 use oxc_lexer::{LexOptions, Lexer, PAD, TokenKind, Tokens};
 use oxc_parser::{ParseOptions, Parser as OxcParser};
@@ -241,7 +241,7 @@ impl Harness {
         let mut a = std::mem::replace(&mut self.a, Out { role: Vec::new(), link: Vec::new() });
         Self::clear(&mut a, self.n);
         note(&self.bytes[..self.len], 0);
-        let r = lab::rdt::parse(&self.tape(), &mut a);
+        let r = automaton::rdt::parse(&self.tape(), &mut a);
         self.a = a;
         r
     }
@@ -297,18 +297,18 @@ impl Harness {
 
 /// Statements of at most `max` tokens cut from the files under `paths`, at most `per_file` from each.
 pub fn seeds(h: &mut Harness, paths: Vec<String>, max: usize, per_file: usize, rng: &mut Rng, texts: &mut Texts) -> Vec<(Prog, bool)> {
-    use lab::roles::{BLOCK, FNBODY, NS_BODY};
+    use automaton::roles::{BLOCK, FNBODY, NS_BODY};
     let mut seen: HashMap<Vec<u8>, ()> = HashMap::new();
     let mut out = Vec::new();
     for path in paths {
-        let input = lab::input::load(&path);
+        let input = automaton::input::load(&path);
         if input.len > 3_000_000 {
             continue;
         }
         let mut tokens = Tokens::new();
-        lab::tape::lex(&input, &mut tokens);
-        let pad = lab::tape::pad_kinds(&tokens);
-        let t = lab::tape::tape(&input, &tokens, &pad);
+        automaton::tape::lex(&input, &mut tokens);
+        let pad = automaton::tape::pad_kinds(&tokens);
+        let t = automaton::tape::tape(&input, &tokens, &pad);
         let mut o = Out::with_len(t.n);
         let mut p = Auto::default();
         p.reserve(t.n);

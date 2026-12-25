@@ -1,0 +1,4 @@
+# The parsers need AVX2 and BMI2, which every x86-64 processor since Haswell and the first Zen has. A `[build]` section would lose against
+# the target's own section in the repository's configuration; sections by target are joined.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]

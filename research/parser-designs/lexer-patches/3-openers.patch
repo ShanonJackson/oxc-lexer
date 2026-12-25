@@ -1,0 +1,202 @@
+--- a/src/pipeline/source.rs
++++ b/src/pipeline/source.rs
+@@ -50,6 +50,12 @@
+         self.padded[i..].first_chunk().unwrap()
+     }
+ 
++    /// The W bytes at i, for one bounds check where a step reads several windows.
++    #[inline(always)]
++    pub(super) fn step<const W: usize>(self, i: usize) -> &'a [u8; W] {
++        self.padded[i..].first_chunk().unwrap()
++    }
++
+     /// Byte length (2 or 3) of the multi-byte WhiteSpace or LineTerminator at i, or 0.
+     #[cpu_multiversion]
+     #[inline(always)]
+--- a/src/pipeline/bitmap.rs
++++ b/src/pipeline/bitmap.rs
+@@ -150,16 +150,20 @@
+ fn clear_bits(blocks: &[Cell<u64>], a: usize, b: usize) {
+     let lo = !0u64 << (a & 63);
+     let hi = !0u64 >> (63 - (b & 63));
+-    match blocks {
+-        [block] => block.set(block.get() & !(lo & hi)),
+-        [first, middle @ .., last] => {
+-            first.set(first.get() & !lo);
+-            for block in middle {
+-                block.set(0);
+-            }
+-            last.set(last.get() & !hi);
++    // Whether a range ends in the block it starts in can't be predicted, so one block and two take the same path.
++    let many = 0u64.wrapping_sub(u64::from(blocks.len() > 1));
++    if let [first, ..] = blocks {
++        first.set(first.get() & !(lo & (hi | many)));
++    }
++    if let [_, middle @ .., _] = blocks
++        && !middle.is_empty()
++    {
++        for block in middle {
++            block.set(0);
+         }
+-        [] => {}
++    }
++    if let [.., last] = blocks {
++        last.set(last.get() & !(hi & (lo | many)));
+     }
+ }
+ 
+--- a/src/pipeline/find/avx2.rs
++++ b/src/pipeline/find/avx2.rs
+@@ -1,4 +1,4 @@
+-use oxc_simd::{Avx2, Vec256, cpu_version};
++use oxc_simd::{Avx2, Vec256, VecData128, cpu_version};
+ 
+ use crate::pipeline::source::Source;
+ 
+@@ -31,6 +31,50 @@
+     n
+ }
+ 
++/// The openers `find_opener` stops at, each at the index of its low nibble, which is different for all of them.
++const OPENER_LUT: VecData128 = VecData128::from_bytes(*b"`\0\"\0\0\0\0'\0\0\0\0<-\0/");
++
++/// The byte that has to follow the opener with that low nibble, or 0x80 if any byte may.
++const SECOND_LUT: VecData128 = VecData128::from_bytes(*b"\x80\0\x80\0\0\0\0\x80\0\0\0\0!-\0\x80");
++
++/// First quote, backtick, slash, `<!` or `--` at or after i, or src.len().
++///
++/// Most angle brackets are operators or, in TypeScript, enclose type arguments, so stopping at each of them costs
++/// more than looking at the byte behind it here. 64 bytes at a time make it likely that the first
++/// step finds something, whatever the distance.
++#[cpu_version(Avx2)]
++#[inline(always)]
++pub fn find_opener_avx2(src: Source, mut i: usize, cpu: Avx2) -> usize {
++    let n = src.len();
++    while i < n {
++        // The byte after the second window is still in the padding.
++        let step = src.step::<65>(i);
++        let near = opener_bits(&step[..33], cpu);
++        let far = opener_bits(&step[32..], cpu);
++        let m = u64::from(near) | (u64::from(far) << 32);
++        if m != 0 {
++            // A hit at or past n is in the padding.
++            return (i + m.trailing_zeros() as usize).min(n);
++        }
++        i += 64;
++    }
++    n
++}
++
++#[cpu_version(Avx2)]
++#[inline(always)]
++fn opener_bits(bytes: &[u8], cpu: Avx2) -> u32 {
++    let openers = Vec256::splat_v128(OPENER_LUT.read(cpu));
++    let seconds = Vec256::splat_v128(SECOND_LUT.read(cpu));
++    let v = Vec256::read_unaligned(bytes.first_chunk::<32>().unwrap(), cpu);
++    let next = Vec256::read_unaligned(bytes[1..].first_chunk::<32>().unwrap(), cpu);
++    // Bytes from 0x80 on look up a zero, so they are never equal to it.
++    let opener = openers.shuffle_u8s(v).eq_u8(v);
++    // `.opaque()` keeps LLVM from widening the top bit, all that `movemask` reads, to a whole mask.
++    let second = seconds.shuffle_u8s(v).opaque();
++    (opener & (second | next.eq_u8(second))).movemask()
++}
++
+ /// Bits of the 64 bytes at `base` that are brackets (`(){}[]`): bit `i` for byte `base + i`.
+ #[cpu_version(Avx2)]
+ #[inline]
+--- a/src/pipeline/find/mod.rs
++++ b/src/pipeline/find/mod.rs
+@@ -8,7 +8,7 @@
+ #[cfg(test)]
+ mod tests;
+ 
+-use avx2::{bracket_bits_avx2, find_avx2};
++use avx2::{bracket_bits_avx2, find_avx2, find_opener_avx2};
+ use generic::{bracket_bits_generic, find_generic};
+ use neon::{bracket_bits_neon, find_neon};
+ use simd128::{bracket_bits_simd128, find_simd128};
+@@ -38,6 +38,25 @@
+     }
+ }
+ 
++/// The bytes [`find_opener`] stops at where it has no kernel of its own.
++const OPENER_BYTES: [u8; 6] = [b'"', b'`', b'\'', b'/', b'<', b'-'];
++
++/// [`OPENER_BYTES`] without the `-` of a `-->`, which only scripts have.
++const OPENER_MODULE_BYTES: [u8; 5] = [b'"', b'`', b'\'', b'/', b'<'];
++
++/// First byte at or after `i` that may begin a string, a template, a regex or a comment, or `n`:
++/// a quote, a backtick, a slash, the `<` of a `<!--` or, in scripts, the first `-` of a `-->`.
++/// May also stop at any other `<` or `-`.
++#[cpu_multiversion]
++#[inline(always)]
++pub(super) fn find_opener(src: Source, i: usize, module: bool, cpu: impl Cpu) -> usize {
++    match DynCpu::from(cpu) {
++        DynCpu::Avx2(cpu) => find_opener_avx2(src, i, cpu),
++        _ if module => find(src, i, OPENER_MODULE_BYTES, cpu),
++        _ => find(src, i, OPENER_BYTES, cpu),
++    }
++}
++
+ /// Bits of the 64 bytes at `base` that are brackets (`(){}[]`). Bit `i` is for byte `base + i`.
+ #[cpu_multiversion]
+ #[inline(always)]
+--- a/src/pipeline/carve/js.rs
++++ b/src/pipeline/carve/js.rs
+@@ -4,7 +4,7 @@
+ 
+ use crate::pipeline::{
+     bitmap::Bitmaps,
+-    find::find,
++    find::{find, find_opener},
+     lex::{Lex, LexState},
+ };
+ 
+@@ -13,8 +13,8 @@
+         html_close_comment_at, html_open_comment_at, lex_html_close_comment, lex_html_open_comment,
+     },
+     common::{
+-        OPENER_BYTES, OPENER_MODULE_BYTES, OPENER8_BYTES, OPENER8_MODULE_BYTES,
+-        is_unicode_escape_brace, lex_hashbang, lex_slash, lex_string, skip_unicode_brace_escape,
++        OPENER8_BYTES, OPENER8_MODULE_BYTES, is_unicode_escape_brace, lex_hashbang, lex_slash,
++        lex_string, skip_unicode_brace_escape,
+     },
+ };
+ 
+@@ -31,8 +31,7 @@
+     loop {
+         // HTML close comments only exist in scripts, so modules needn't stop at closing brackets
+         let s = match (subs.is_empty(), module) {
+-            (true, false) => find(src, i, OPENER_BYTES, cpu),
+-            (true, true) => find(src, i, OPENER_MODULE_BYTES, cpu),
++            (true, _) => find_opener(src, i, module, cpu),
+             (false, false) => find(src, i, OPENER8_BYTES, cpu),
+             (false, true) => find(src, i, OPENER8_MODULE_BYTES, cpu),
+         };
+@@ -76,6 +75,14 @@
+                 } else {
+                     s + 1
+                 };
++            }
++            // `find_opener` stops at the start of a `-->`.
++            b'-' if src[s + 1] == b'-' && src[s + 2] == b'>' && s + 2 < src.len() => {
++                i = if html_close_comment_at(src, s + 2, module, cpu) {
++                    lex_html_close_comment(src, token_start, kinds, op_char, s + 2, lanes)
++                } else {
++                    s + 1
++                };
+             }
+             _ => {
+                 i = s + 1;
+--- a/src/pipeline/carve/common.rs
++++ b/src/pipeline/carve/common.rs
+@@ -22,9 +22,6 @@
+ /// Ordered for speed, pairing `'` with `/` and `<` with `>` (see `any_of` in `find/avx2.rs`).
+ pub(super) const OPENER8_BYTES: [u8; 8] = [b'"', b'`', b'\'', b'/', b'{', b'}', b'<', b'>'];
+ 
+-/// [`OPENER_BYTES`] without the closing angle bracket, which only scripts need.
+-pub(super) const OPENER_MODULE_BYTES: [u8; 5] = [b'"', b'`', b'\'', b'/', b'<'];
+-
+ /// [`OPENER8_BYTES`] without the closing angle bracket, which only scripts need.
+ pub(super) const OPENER8_MODULE_BYTES: [u8; 7] = [b'"', b'`', b'\'', b'/', b'{', b'}', b'<'];
+ 

@@ -1,9 +1,9 @@
 //! The tape a correct parser must write, derived from oxc_parser's AST. Every token gets its role from
 //! the node it belongs to and its link from the spans of that node's children; nothing here looks at
 //! what the parsers under test do. Tokens no node accounts for keep role 0 and are reported.
-use lab::kinds::*;
-use lab::roles::*;
-use lab::tape::Tape;
+use automaton::kinds::*;
+use automaton::roles::*;
+use automaton::tape::Tape;
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 

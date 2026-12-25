@@ -1,6 +1,6 @@
 //! `files <file or directory>...`: whole files through v5, rdt and oxc_parser, with all links and lanes. EXT=ts for TypeScript.
 //! SHOW=<n> examples per kind (3); SECONDS=<n> stops early.
-use attack::check::{Check, Lang, watch};
+use generator::check::{Check, Lang, watch};
 use std::collections::BTreeMap;
 
 fn main() {
@@ -12,12 +12,12 @@ fn main() {
     let (mut files, mut tokens, mut valid, mut both) = (0, 0, 0, 0);
     let start = std::time::Instant::now();
     let mut left = 0;
-    for path in lab::input::collect(std::env::args().skip(1)) {
+    for path in automaton::input::collect(std::env::args().skip(1)) {
         if start.elapsed().as_secs_f64() > seconds {
             left += 1;
             continue;
         }
-        let x = lab::input::load(&path);
+        let x = automaton::input::load(&path);
         let lang = Lang { ts: x.ts, jsx: x.jsx, dts: x.dts, module: x.module };
         let c = checks.entry(lang.name()).or_insert_with(|| Check::new(lang));
         for f in c.all(&x.bytes[..x.len]) {

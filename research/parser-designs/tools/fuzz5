@@ -1,9 +1,0 @@
-#!/bin/bash
-n=$(/tmp/claude-0/s/869047970030/scratchpad/lab-ts/target/release/grammar | sed -n 's/.* states, \([0-9]*\) after merging.*/\1/p'); [ "${n:-9999}" -le 8192 ] || { echo "$n states: too many"; exit 1; }
-# fuzz5 <parser> <seconds> <seed> [modes]: all languages at once
-S=/tmp/claude-0/s/869047970030/scratchpad
-modes=${4:-js ts tsx jsx dts}
-for m in $modes; do MODE=$m SHOW=${SHOW:-60} HEAVY_MAX=${HEAVY_MAX:-300} $S/tools/heavy $S/fuzz-ts/target/release/mutate $1 $2 $3 > $S/t/fz.$m 2>&1 & done; wait
-for m in $modes; do echo "######## $m"; sed -n 2,3p $S/t/fz.$m
-  awk '/^--- rd refuses/{p=1} /^--- only/{p=0} /^--- different/{p=1} /^--- valid/{p=0} {if(p) print}' $S/t/fz.$m | awk -v L=${LINES_:-16} '/^--- /{n=0} {n++; if(n<=L) print}' | cut -c1-170
-done

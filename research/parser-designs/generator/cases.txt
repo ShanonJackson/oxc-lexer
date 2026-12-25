@@ -314,7 +314,6 @@ ts fb declare module's'with{a:'b'}{}
 ts fb namespace x{await\na}
 ts fb namespace x{await(a)}
 ts no namespace x{await a}
-ts fb declare\nusing as\n{}
 ts no declare using as {}
 ts no for(;;)using as 1
 ts no do using as\nobject\nwhile(x)
@@ -330,7 +329,422 @@ tsx fb x<y>\n<a></a>
 tsx fb new a<b>\n<c></c>
 tsx fb a.b<c>\n<d></d>
 ts no x<y>\n<a>()=>b
-ts fb let a:b<c>\n<d>()=>e
-ts fb interface a{b:c<d>\n<e>(f:e):e}
+ts ok let a:b<c>\n<d>()=>e
 ts ok let a:b<c>
 ts ok for(const a of b<c>());
+ts ok interface a{b:c<d>\n<e>(f:e):e}
+ts ok const a:{<b>(c:b):d<b>\n<b,c>(d:b):e<c>\n}=f
+ts no class a{b:c<d>\n<e>(f:e):e{}}
+ts no interface a{():asserts a\nis;}
+ts no let a:b extends c?()=>keyof is:d
+ts no let a:b extends c?()=>readonly is:d
+ts no let a:b extends c?()=>infer is:d
+ts fb let a:keyof is
+ts ok let a:keyof b
+ts no a>=a as a-a
+ts no a-b as c*d
+ts no a=b+c as d*e
+ts no a+b as c**d
+ts no a**b as c**d
+ts no a+b as c satisfies d*e
+ts no a+-b as c*d
+ts no f(a(b)[c]-d.e as c%d)
+ts ? a===a>=a as a-a
+ts ? a||b-c as d*e
+ts ok a*b as c-d
+ts ok a-b as c-d
+ts ok a||b as c&&d
+ts ok a||b as c*d
+ts ok a as b*c
+ts ok a+(b as c)*d
+ts ok a-b;c as d*e
+ts ok a-b\nc as d*e
+ts ok a-b as c
+ts ok f(a-b,c as d*e)
+ts ok x=a-b?c as d*e:f
+ts ok a as b?(c):d
+ts no a as b?(-c):d
+ts no a as b?-c:d
+ts ok a as b?-1:d
+ts no a as b?+1:d
+ts ok a as b\n?-c:d
+ts no a as b?/c/:d
+ts ok a as b?!c:d
+ts ok a as b?c:d
+ts ok a as b?((c)):d
+ts no a as b?((~c)):d
+ts ok a as b?function(){}:d
+ts no a as b?class{}:d
+ts ok a as b?await c:d
+ts no a satisfies()=>b?-c:d
+ts no a as b[]?-c:d
+ts no a as b|c?-c:d
+tsx ok a as b?<c/>:d
+ts no a<b> >=c
+ts no a<b> >>c
+ts no a<b> >>>c
+ts no a<b> >>=c
+ts ok a<b>>>c
+ts no class a{a(protected\na){}}
+ts no class a{constructor(readonly\na){}}
+ts ok class a{protected\na}
+ts no class a<in\na>{}
+ts no class a<const\na>{}
+ts no class a<out\na>{}
+ts no class a<in\nout a>{}
+ts ok class a<out,in out b>{}
+ts no type a=[b\n?]
+ts no type a=[b\n?,c]
+ts no type a=[...b\n?]
+ts ok type a=[b?\n]
+ts ok type a=[b\n?:c]
+ts ok type a=(b\n?)=>c
+ts ok import a=b.let
+ts ok import a=b.await.yield.static
+ts no import a=b.null
+ts no import a=b.enum
+ts no import a=b.typeof.c
+ts no import a=b.c.typeof
+ts no import type a=b.typeof
+ts no namespace a{export import b=c.if}
+ts ok x=function<a extends({b=function(){}})=>c>(){}.d=e
+ts ok x=async function<a extends(b=function(){})=>c>(){}.d+=e
+ts ok x=function*f<a=(b=function(){}.d=e)=>c>(){}.d++
+ts no a++\n<b,c>()=>d
+ts no a[b]--\n<b>()=>d
+tsx no x=a++\n<a extends a>()=>a
+ts no throw a++\n<b,c>()=>d
+ts ok a++\n<b>c
+ts ok a++;<b,c>()=>d
+ts ok var a\n<b,c>()=>d
+ts ok if(a){}\n<b,c>()=>d
+ts ok interface a{b:c\nin:d}
+ts ok interface a{b:c\ninstanceof?:d;in():e}
+ts ok let a:{b:c\nin:d}
+ts ok class a{b:c;in:d}
+ts no class a{b=c\nin:d}
+ts ok a({type:type as b,c})
+ts ok a={b:module as c.d}
+ts ok a=b?type as c:namespace as d
+ts no a:type as b
+ts no a:{b:type as c}
+ts no switch(a){case b:type as c}
+ts no a:interface as b
+ts ok ({type:type as b}=c)
+ts ok [{type:type satisfies b}]
+ts ok type a=b extends(c:any)=>c is infer d?e:f
+ts ok interface a{b():c extends(e)=>e is infer f?g:h}
+ts ok type a={[b in c]:d extends [...e:infer f] ? (...e:f)=>g:h}
+ts no (a as b&&c)=d
+ts no (a as b?c:d)=e
+ts no (a as b,c)=d
+ts no (a as b in c)=d
+ts no for(a as b||c in d);
+ts no for((a as b+c)of d);
+ts no ++(a as b||c)
+ts no [(a as b||c)]=d
+ts no ({a:(b as c||d)}=e)
+ts no [a as b&&c]=[d]
+ts no [[a]as c]=d
+ts no ([a as b])=>d
+ts no a as b=c
+ts no [a as b=c]=d
+ts ok [a as b]=c
+ts ok [...a as b]=c
+ts ok ({a:b as c}=d)
+ts ok ({...a as b}=e)
+ts ok for([a as b]of c);
+ts ok [{a:b satisfies c}]=[d]
+ts ok x=[a.b as c,d]=e
+ts ok [a as{[b+c]:d}]=[d]
+ts ok [((a))as b]=[d]
+ts fb declare as<a>()=>b
+ts no type a={+readonly[1 in b]:c}
+ts no type a={+readonly[}in b]:c}
+ts no type a={-readonly[if in b]:c}
+ts no type a={+readonly+readonly[a in b]:c}
+ts fb type a={+readonly[string in b]:c}
+ts no let a:b<declare new()=>a>
+ts no let a:declare new()=>a
+ts ok let a:abstract new()=>a
+ts ok class a{declare new:b}
+ts no a?.<b>
+ts no a?.<b>;c
+ts no a?.<b>`c`
+ts no a?.<b>.c
+ts no var a:{get''}
+ts no var a:{get b}
+ts no var a:{set b;c:d}
+ts ? var a:{get b()}
+ts ? var a:{set b(c)}
+ts ok var a:{get:b;set?:c;get();set?():d}
+ts ok var a:{get;set}
+ts no interface a{get b}
+ts no interface a{get b:c}
+ts no interface a{set[b]:c}
+ts no let a:{[b in c]-}
+ts no let a:{[b in c]+:d}
+ts ok let a:{[b in c]-?:d}
+ts ok let a:{[b in c]+?}
+ts no let a:{[b in c],}
+ts no let a:{[b in c]:d,}
+ts ok let a:{[b in c]:d;}
+ts ok let a:{[b in c];}
+ts no declare let
+ts no declare let\nconst a=b
+ts no declare var
+ts no declare type
+ts no declare module
+ts no declare namespace
+ts no declare interface
+ts no declare abstract
+ts no declare enum
+ts no declare function
+ts no declare class
+ts no declare import
+ts no declare global
+ts no declare global.a
+ts no declare let.a
+ts no declare type.a
+ts no export declare global
+ts no export declare type
+ts no export declare module
+ts no export declare let
+ts no export declare abstract
+ts no namespace'm'
+ts no namespace"t"{}
+ts ok declare module'm'
+ts ok declare global{}
+ts ? global{}
+ts no export import'm'
+ts no export import a from'm'
+ts no export import{a}from'm'
+ts ok export import a=b
+ts ok export import a=require('b')
+ts no let a:void.b
+ts no let a:null.b
+ts no let a:this.b
+ts ok let a:string.b
+ts ok let a:any.b
+ts ? let a:undefined.b
+ts no function a(b:void.c){}
+ts no function a(...b:c=d){}
+ts no function a(...b=c){}
+ts no (...a:b=c)=>d
+ts no (...a=b)=>d
+ts no class a{b(...c:d=e){}}
+ts no let a:(...b:c=d)=>e
+ts no function a(...b?:c){}
+ts no <a>b**c
+ts no d*<a>b**c
+ts no d=<a>b**c
+ts ok (<a>b)**c
+ts ok a**<b>c
+ts ok <a>b*c
+ts no <a><b>c**d
+ts no <a>b.c**d
+ts no <a>b()**d
+ts no typeof a**b
+tsx no <a b={...c}/>
+tsx no <a b={...c}></a>
+jsx no <a b={...c}/>
+jsx no <a b={}/>
+tsx ok <a {...c}/>
+ts ok < <a>()=>b>c
+ts no class a{get}{}get b
+# the attack agent's list, 35 to 50
+ts ok declare module "m" { import x, { a } from "m" }
+ts ok declare module "m" { import x, * as b from "m" }
+ts ok a?(b):c=>d?(e):f=>g:h
+ts no a?b?a?({b}):c=>d:c:d
+ts ok a?b?c:d:e
+ts no a?b?(c):d:(e):f
+ts ok a?(b,c?d:e):f
+ts ok a?(b):c?(d):e
+ts ok a?(b):(c)=>d?e:f
+ts ok a?b=>c?d:e:f
+ts ok a?(b):c=>d?e:f:g
+ts ok a?(b:c)=>d?e:f:g
+ts ok a?(b:c)=>d:e
+ts ok a?(b)=>d:e
+ts ok a?(b):c
+ts ok a?async(b):c=>d:e
+ts ok a?async(b):c
+ts ok a?(b.c):d
+ts ok a?(b,c):d
+ts ok a?(b=c):d
+ts ok a?({b}):d
+ts ok a?([b]):d
+ts ok a?({b}):d=>e:f
+ts ok a?([b]):d=>e:f
+ts ok a?(b=c):d=>e:f
+ts ok a?(this):d
+ts no a?(await):b
+ts fb a?(yield):b
+ts ok a?(b,c,d):e=>f:g
+ts ok a?():b=>c:d
+ts ok a?(b?):c=>d:e
+ts ok a?(b?:c):d=>e:f
+ts ok a?(...b):c=>d:e
+ts ok a?(b,):c=>d:e
+ts ok a?(b as c):d
+ts ok a?(b<c>):d
+ts fb a?(b)?c:d:e
+ts ok a?(b?c:d):e
+tsx ok a?(<b/>):null
+tsx ok a?(<b>{c?(<d/>):null}</b>):null
+ts ok a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(a?(b):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c
+ts ? a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,a?(b,c):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d):d
+ts ? a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(a?async(b):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c):c
+ts ? a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<b
+ts ? <a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=<a>(b=c))))))))))))))))))))))))
+ts no class x extends <a>-b{}
+ts no class x extends <a>~[]{}
+ts no class x extends <a>b{}
+ts no class x extends <a>typeof b{}
+ts fb declare let {a}
+ts fb export declare const [a]
+ts fb declare let {a}:b
+ts no let {a}
+ts no declare let a=1,{b};let {c}
+ts fb declare namespace a{let {b}}
+ts fb export default interface\na{}
+ts ok export default interface a{}
+ts fb @a!.b class a{}
+ts fb @a()! class a{}
+ts fb @a!() class a{}
+ts no @a\n!b class a{}
+ts fb class a{get b(this:c){return 1}}
+ts fb class a{get b(this){return 1}}
+ts no class a{get b(this:c,d){return 1}}
+ts no class a{get b(c){return 1}}
+ts fb class a{set b(this:c,d){}}
+ts fb ({get b(this:c){return 1}})
+ts fb ({set b(this:c,d){}})
+ts no class a{set b(this:c){}}
+ts no class a{set b(this:c,d,e){}}
+ts no a?.b<c>\n`d`
+ts no a?.b<c>`d`
+ts no a?.b<c>\n`d${e}`
+ts ok a.b<c>\n`d`
+ts no function f(@a<b>{})
+ts no function f(@a<b> {}){}
+ts no function f(@a<b>c){}
+ts no declare import a=b.if
+ts no {declare import a=b}
+ts ok declare namespace x{import a=b.c}
+ts fb class a{set\n@b c}
+ts fb class a{get\n@b c}
+js fb class a{set\n@b c}
+ts ok type x=y extends[infer a extends()=>b extends c?d:e]?f:g
+ts ok type x=y extends[infer a extends()=>b]?f:g
+ts no a as void.b
+ts no type a=void.b
+ts ok type a=void[]
+ts fb a as any<b
+ts fb a as any<b>c
+js no let {a}
+js no let {a},b
+js ok for(let {a} of b);
+tsx ok a?(<b>{c?(<d/>):null}{c?(<d/>):null} c {c?(<d/>):null}</b>):null
+tsx ok <b>{c?(<d/>):null}</b>
+tsx ok <b>{c?(d):e=>f:null}</b>
+tsx ? <b c={d?(e):f}/>
+ts ? let a={b?(c):d}
+ts ok let a:{b?(c):d}
+ts ok let a:{b?(c):d;e?():f}
+ts ok class a{b?(c):d}
+ts no @a()abstract
+ts no @a abstract
+ts no @a abstract;
+ts no @a abstract\nclass b{}
+ts no @a declare
+ts no @a declare let b
+ts no @a declare\nclass b{}
+ts ok @a declare class b{}
+ts ok @a abstract class b{}
+ts fb @a declare abstract class b{}
+ts ok @a export abstract class b{}
+ts ok @a export default abstract class b{}
+ts no @a export abstract
+ts no @a export default abstract
+ts no @a export default b
+ts no @a export let b
+ts no @a function b(){}
+ts no @a declare function b():c
+ts no @a abstract()
+ts no {@a abstract}
+tsx no async<a>(a:a)=>a
+tsx no async<a>(a)=>a
+tsx ok async<a,>(a:a)=>a
+tsx ok async<a extends b>(a:a)=>a
+tsx ok async<a,b>(a:a)=>a
+tsx no async<const a>(a:a)=>a
+tsx ok async<const a,>(a:a)=>a
+tsx ok async<a>(b)
+ts ok async<a>(a:a)=>a
+tsx no a?async<b>(c)=>d:e
+tsx ok class a{async b<c>(d:c){}}
+tsx ok ({async b<c>(d:c){}})
+tsx ok async function b<c>(d:c){}
+ts ok global
+ts ok global.a
+ts ok global\n.a
+ts ok global=a
+ts no let a:{(...b,c)}
+ts no let a:(...b,c)=>d
+ts no let a:{d(...b,c)}
+ts no let a:new(...b,c)=>d
+ts no function f(...b,c){}
+ts no function f(...b,c):d
+ts no declare function f(...b,c):d
+ts no (...b,c)=>d
+ts no (...b,)=>d
+ts no let a:(...b,)=>c
+ts no function f(...b,){}
+ts no export default interface
+ts no export default interface;
+ts no export default interface.a
+ts no export default interface()
+ts no function*f(a,yield:b){}
+ts no function*f(yield:b){}
+ts no function*f(a,yield?:b){}
+ts no function*f(yield?:b){}
+ts no function*f(a,yield){}
+ts no async function f(a,await:b){}
+ts no async function f(await:b){}
+ts no async function f(await?:b){}
+ts no class a{*b(c,yield:d){}}
+ts no class a{*b(yield:d){}}
+ts no class a{async b(c,await:d){}}
+ts no ({*b(c,yield:d){}})
+ts no function f(a,if:b){}
+ts no function f(if:b){}
+ts no async(a,await:b)=>c
+ts no async(await:b)=>c
+ts no async(a,await?:b)=>c
+ts ok function*f(){({a,yield:b})}
+ts ok function*f(){({yield:b})}
+ts ok function*f({a,yield:b}){}
+ts ok function*f(a:{b:c,yield:d}){}
+ts ok function*f(a:{yield:d}){}
+ts no function*f(){function g(a,yield:b){}yield:c}
+ts no module a = function * ( a , yield : a ) : a < a > { }
+ts no function f(a,this:b){}
+ts no let a,if:b
+ts ok declare function f(a,yield:b)
+ts ok (c={d:e<f>=g})
+ts ok (c={d:e**e<f>=g})
+ts ok (c={d:e<f>=g,h})
+ts ok (c={d:e<f>=g,h(){}})
+ts ok (c={d:e<f>=g,h(){},i})
+ts ok c={d:e<f>=g,h(){},i}
+ts ok c={d:e<f>=g}
+ts ok c={d:e<f>>g}
+ts ok ({d:e<f>>g})
+ts ok a([{d:e<f>>g}])
+ts ok (a={d:e<f>>g})
+ts ok function f(){return{d:e<f>>g}}
+ts ok let a={d:e<f>>g}
+ts ok function c(){[(c={d:c**e<f>=g})]}
+ts ok function c(){(c={d:e<f>=g})}

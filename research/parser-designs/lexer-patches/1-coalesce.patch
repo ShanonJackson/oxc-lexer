@@ -1,0 +1,301 @@
+--- a/src/pipeline/coalesce/mod.rs
++++ b/src/pipeline/coalesce/mod.rs
+@@ -29,13 +29,13 @@
+     lex: Lex,
+     kw_candidates: &mut [u32],
+     events: &mut [u32],
++    masks: &mut BatchMasks,
+     state: &mut LexState,
+     cpu: impl Cpu,
+ ) {
+     let Lex { src, bitmaps, kinds, options } = lex;
+     let block_count = src.block_count();
+-    let Bitmaps { token_start, word, keyword_initial, op_char, digit, dot, .. } =
+-        bitmaps.first(block_count + 1);
++    let Bitmaps { token_start, word, op_char, digit, dot, .. } = bitmaps.first(block_count + 1);
+     let kinds = kinds.first((block_count + 1) * 64);
+     if src.len() < block_count * 64 {
+         // Classify clears these already; clearing here keeps kw_match inside the padding.
+@@ -45,93 +45,126 @@
+     let events = events[..BATCH_SLOTS].as_mut_ptr();
+     let is_ts = options.ts;
+     state.disambiguate.restart(cpu);
+-    // Events are collected branchlessly and handled per batch.
+-    let mut rare_masks = [0u64; KWB];
+-    let mut event_count = 0usize;
+-    let mut prev_empty = false;
+-    let mut op_prev: u64 = 0;
+-    let mut dot_prev: u64 = 0;
++    let mut busy = [0u8; KWB];
++    let (mut op_prev, mut dot_prev) = (0u64, 0u64);
+     let mut cursor: usize = 0;
+-    let mut candidate_count = 0usize;
+-    for w in 0..block_count {
+-        let has_next = w + 1 < block_count;
+-        let masks = BlockMasks {
+-            op: op_char.block(w, cpu),
+-            op_next: if has_next { op_char.block(w + 1, cpu) } else { 0 },
+-            digit: digit.block(w, cpu),
+-            digit_next: if has_next { digit.block(w + 1, cpu) } else { 0 },
+-            dot: dot.block(w, cpu),
+-            token_start: token_start.block(w, cpu),
+-            word: word.block(w, cpu),
+-            word_next: if has_next { word.block(w + 1, cpu) } else { 0 },
+-        };
+-        // The whole keywords stage lives inside this walk: the candidate
+-        // filter (token-start keyword-initial word char, next char also
+-        // word, not right after a member `.`, length <= 10 by the word-local
+-        // run filter) computes from values already in registers, candidates
+-        // extract into kw_candidates, and the batch verifies every KWB words while
+-        // this window's src/kind lines are still warm. The only token start
+-        // minted behind the filter is glue_number's invalid adjacency, which
+-        // resolves its keyword kind inline with the same inputs, so the two
+-        // writes agree even when both fire.
+-        let candidates = masks.keyword_candidates(keyword_initial.block(w, cpu), dot_prev);
+-        dot_prev = masks.dot;
+-        let op_runs = masks.operator_run_starts(op_prev);
+-        let dot_digits = masks.dot_digit_starts();
+-        let mut digit_runs = masks.token_start & masks.digit;
+-        if digit_runs != 0 {
+-            // Runs ending at a word char or dot need gluing, found by carrying back reversed
+-            let glue_after = !masks.digit & (masks.digit << 1) & (masks.word | masks.dot);
+-            let digits_rev = masks.digit.reverse_bits();
+-            let (sum, out) = digits_rev.overflowing_add((glue_after >> 1).reverse_bits());
+-            let mut glue = ((sum & !digits_rev).reverse_bits() << 1) | u64::from(out);
+-            if masks.digit >> 63 != 0 {
+-                let tail = (!masks.digit_next).trailing_zeros();
+-                let dot_next = if has_next { dot.block(w + 1, cpu) } else { 0 };
+-                if tail == 64 || ((masks.word_next | dot_next) >> tail) & 1 != 0 {
+-                    glue |= 1u64 << (64 - (!masks.digit).leading_zeros());
+-                }
++    let mut from = 0;
++    while from < block_count {
++        let to = (from + KWB).min(block_count);
++        let last = to - 1;
++        let (last_op, last_dot) = (op_char.block(last, cpu), dot.block(last, cpu));
++        masks.fill(bitmaps, from, to, op_prev, dot_prev, cpu);
++        // The events handled below clear operator chars, but the next batch needs them as they were.
++        (op_prev, dot_prev) = (last_op, last_dot);
++        let (mut candidate_count, mut event_count) = (0usize, 0usize);
++        let busy_count = masks.nonempty(to - from, &mut busy);
++        for &j in &busy[..busy_count] {
++            let j = usize::from(j);
++            let w = from + j;
++            if masks.glue[j] != 0 {
++                let digit_next = if w + 1 < block_count { digit.block(w + 1, cpu) } else { 0 };
++                let next = if w + 1 < block_count {
++                    word.block(w + 1, cpu) | dot.block(w + 1, cpu)
++                } else {
++                    0
++                };
++                let here = word.block(w, cpu) | dot.block(w, cpu);
++                let runs = glued_digit_runs(digit.block(w, cpu), here, digit_next, next)
++                    & token_start.block(w, cpu);
++                masks.events[j] |= runs;
++                masks.rare[j] |= runs;
+             }
+-            digit_runs &= glue;
+-        }
+-        let event_bits = op_runs | digit_runs | dot_digits;
+-        let rare = digit_runs | dot_digits;
+-        op_prev = masks.op;
+-        // Only skip within runs of empty blocks, so an isolated empty block never mispredicts
+-        let empty = (candidates | event_bits) == 0;
+-        if !(empty && prev_empty) {
+             let base = (w << 6) as u32;
+             prefetch(src.as_ptr().wrapping_add(base as usize), cpu);
+             prefetch(kinds.as_ptr().wrapping_add(base as usize) as *const u8, cpu);
+-            rare_masks[w & (KWB - 1)] = rare;
+             // SAFETY: a batch pushes at most 64 positions a block, plus up to 8 slots past them.
+             unsafe {
+                 candidate_count =
+-                    push_positions::<8>(kw_candidates, candidate_count, base, candidates);
+-                event_count = push_positions::<2>(events, event_count, base, event_bits);
++                    push_positions::<8>(kw_candidates, candidate_count, base, masks.candidates[j]);
++                event_count = push_positions::<2>(events, event_count, base, masks.events[j]);
+             }
+         }
+-        prev_empty = empty;
+-        if w & (KWB - 1) == KWB - 1 {
+-            // SAFETY: push_positions wrote the batch's positions, all inside the source's blocks.
+-            unsafe {
+-                if event_count != 0 {
+-                    let batch = slice::from_raw_parts(events, event_count);
+-                    cursor = coalesce_events(lex, state, batch, &rare_masks, cursor, cpu);
+-                    event_count = 0;
+-                }
+-                kw_flush(is_ts, src, word, kinds, kw_candidates, candidate_count, cpu);
++        // SAFETY: push_positions wrote the batch's positions, all inside the source's blocks.
++        unsafe {
++            if event_count != 0 {
++                let batch = slice::from_raw_parts(events, event_count);
++                cursor = coalesce_events(lex, state, batch, &masks.rare, cursor, cpu);
+             }
+-            candidate_count = 0;
++            kw_flush(is_ts, src, word, kinds, kw_candidates, candidate_count, cpu);
++        }
++        from = to;
++    }
++}
++
++/// What the blocks of a batch hold for `coalesce`: a bit for each position to look at.
++/// Kept between lexes, since clearing 2 KB shows in files of less than 1 KB.
++pub struct BatchMasks {
++    /// Token starts that can begin a keyword.
++    candidates: [u64; KWB],
++    /// Operator runs, and numbers that need gluing.
++    events: [u64; KWB],
++    /// The numbers among the events.
++    rare: [u64; KWB],
++    /// Not zero if a number in the block may go on after its first digit run.
++    glue: [u64; KWB],
++}
++
++impl BatchMasks {
++    pub fn new() -> Self {
++        let zero = [0; KWB];
++        Self { candidates: zero, events: zero, rare: zero, glue: zero }
++    }
++
++    /// Fill in the masks of blocks from..to. No block waits for another here, so that LLVM can take several at a time.
++    #[cpu_multiversion]
++    #[inline(never)]
++    fn fill(
++        &mut self,
++        bitmaps: &Bitmaps,
++        from: usize,
++        to: usize,
++        op_prev: u64,
++        dot_prev: u64,
++        cpu: impl Cpu,
++    ) {
++        // The block past the source is zero.
++        let Bitmaps { token_start, word, keyword_initial, op_char, digit, dot, .. } =
++            bitmaps.first(to + 1);
++        let len = (to - from).min(KWB);
++        for j in 0..len {
++            let w = from + j;
++            let (op_before, dot_before) = if j == 0 {
++                (op_prev, dot_prev)
++            } else {
++                (op_char.block(w - 1, cpu), dot.block(w - 1, cpu))
++            };
++            let masks = BlockMasks {
++                op: op_char.block(w, cpu),
++                op_next: op_char.block(w + 1, cpu),
++                digit: digit.block(w, cpu),
++                digit_next: digit.block(w + 1, cpu),
++                dot: dot.block(w, cpu),
++                token_start: token_start.block(w, cpu),
++                word: word.block(w, cpu),
++                word_next: word.block(w + 1, cpu),
++            };
++            self.candidates[j] =
++                masks.keyword_candidates(keyword_initial.block(w, cpu), dot_before);
++            let dot_digits = masks.dot_digit_starts();
++            self.events[j] = masks.operator_run_starts(op_before) | dot_digits;
++            self.rare[j] = dot_digits;
++            self.glue[j] = masks.number_may_go_on();
+         }
+     }
+-    // SAFETY: as for the batches flushed in the loop.
+-    unsafe {
+-        if event_count != 0 {
+-            let batch = slice::from_raw_parts(events, event_count);
+-            coalesce_events(lex, state, batch, &rare_masks, cursor, cpu);
++
++    /// The blocks with something to do, collected without a branch on what a block holds.
++    fn nonempty(&self, len: usize, out: &mut [u8; KWB]) -> usize {
++        let mut count = 0;
++        for j in 0..len.min(KWB) {
++            out[count & (KWB - 1)] = j as u8;
++            count += usize::from((self.candidates[j] | self.events[j] | self.glue[j]) != 0);
+         }
+-        kw_flush(is_ts, src, word, kinds, kw_candidates, candidate_count, cpu);
++        count
+     }
+ }
+ 
+@@ -176,6 +209,15 @@
+         op & !((op << 1) | (op_prev >> 63)) & ((op >> 1) | (op_next << 63)) & token_start
+     }
+ 
++    /// Not zero if a digit run that starts a token ends at a word char or a dot, or with the block.
++    #[inline(always)]
++    fn number_may_go_on(self) -> u64 {
++        let Self { token_start, digit, word, dot, .. } = self;
++        // Adding a run's first bit to it leaves the bit after its end.
++        let ends = digit.wrapping_add(token_start & digit) & !digit;
++        (ends & (word | dot)) | (digit >> 63)
++    }
++
+     /// Token-start dots followed by a digit, the numbers like .5.
+     #[inline(always)]
+     fn dot_digit_starts(self) -> u64 {
+@@ -183,6 +225,23 @@
+     }
+ }
+ 
++/// First bits of the digit runs that end at one of the chars `here`. `digit_next` and `next` are the same for the next block.
++#[inline(always)]
++fn glued_digit_runs(digit: u64, here: u64, digit_next: u64, next: u64) -> u64 {
++    // Found by carrying back reversed.
++    let glue_after = !digit & (digit << 1) & here;
++    let digits_rev = digit.reverse_bits();
++    let (sum, out) = digits_rev.overflowing_add((glue_after >> 1).reverse_bits());
++    let mut glue = ((sum & !digits_rev).reverse_bits() << 1) | u64::from(out);
++    if digit >> 63 != 0 {
++        let tail = (!digit_next).trailing_zeros();
++        if tail == 64 || (next >> tail) & 1 != 0 {
++            glue |= 1u64 << (64 - (!digit).leading_zeros());
++        }
++    }
++    glue
++}
++
+ /// Write mask's bit positions to out[len..], always filling N slots; returns the new len.
+ #[inline(always)]
+ unsafe fn push_positions<const N: usize>(
+--- a/src/pipeline/lexer.rs
++++ b/src/pipeline/lexer.rs
+@@ -14,7 +14,7 @@
+     bitmap::{Bitmap, Bitmaps},
+     carve::carve,
+     classify::{Planes, classify},
+-    coalesce::{BATCH_SLOTS, coalesce},
++    coalesce::{BATCH_SLOTS, BatchMasks, coalesce},
+     compress::{STAGE_CAP, compress, lanes_post},
+     kinds::Kinds,
+     lex::{Lex, LexState},
+@@ -33,6 +33,7 @@
+     kinds: Vec<u8>,
+     kw_candidates: Vec<u32>,
+     events: Vec<u32>,
++    batch_masks: Box<BatchMasks>,
+     block_capacity: usize,
+     stage_pos: Box<[u32; STAGE_CAP]>,
+     stage_kind: Box<[u8; STAGE_CAP]>,
+@@ -76,6 +77,7 @@
+             kinds: Vec::new(),
+             kw_candidates: Vec::new(),
+             events: Vec::new(),
++            batch_masks: Box::new(BatchMasks::new()),
+             block_capacity: 0,
+             stage_pos: Box::new([0; STAGE_CAP]),
+             stage_kind: Box::new([0; STAGE_CAP]),
+@@ -152,7 +154,14 @@
+         }
+         let escaped_ident_count = misc_pre(lex, &mut self.state, cpu);
+         carve(lex, &mut self.state, cpu);
+-        coalesce(lex, &mut self.kw_candidates, &mut self.events, &mut self.state, cpu);
++        coalesce(
++            lex,
++            &mut self.kw_candidates,
++            &mut self.events,
++            &mut self.batch_masks,
++            &mut self.state,
++            cpu,
++        );
+         misc_post(lex, escaped_ident_count, cpu);
+         if !self.state.lanes.irregular_whitespaces.is_empty() {
+             let spans = &mut self.state.lanes.irregular_whitespaces;

@@ -1,8 +1,0 @@
-#!/bin/bash
-# cmpts <out dir> [dir with packages]: the TypeScript automaton against recursive descent, in four parallel parts.
-S=/tmp/claude-0/s/869047970030/scratchpad; X=${2:-$S/swarm/tsx/npm/x}; T=$1; mkdir -p $T
-export HEAVY_MAX=${HEAVY_MAX:-900} SHOW=${SHOW:-1} EXT=${EXT-ts}
-du -s $X/* | sort -rn | awk '{print $2}' > $T/all
-for i in 0 1 2 3; do awk -v i=$i 'NR%4==i' $T/all | xargs $S/tools/heavy $S/lab-ts/target/release/cmp > $T/$i 2>&1 & done
-wait
-for i in 0 1 2 3; do tail -2 $T/$i; done

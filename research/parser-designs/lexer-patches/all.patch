@@ -1,0 +1,937 @@
+--- a/src/pipeline/bitmap.rs
++++ b/src/pipeline/bitmap.rs
+@@ -150,16 +150,20 @@
+ fn clear_bits(blocks: &[Cell<u64>], a: usize, b: usize) {
+     let lo = !0u64 << (a & 63);
+     let hi = !0u64 >> (63 - (b & 63));
+-    match blocks {
+-        [block] => block.set(block.get() & !(lo & hi)),
+-        [first, middle @ .., last] => {
+-            first.set(first.get() & !lo);
+-            for block in middle {
+-                block.set(0);
+-            }
+-            last.set(last.get() & !hi);
++    // Whether a range ends in the block it starts in can't be predicted, so one block and two take the same path.
++    let many = 0u64.wrapping_sub(u64::from(blocks.len() > 1));
++    if let [first, ..] = blocks {
++        first.set(first.get() & !(lo & (hi | many)));
++    }
++    if let [_, middle @ .., _] = blocks
++        && !middle.is_empty()
++    {
++        for block in middle {
++            block.set(0);
+         }
+-        [] => {}
++    }
++    if let [.., last] = blocks {
++        last.set(last.get() & !(hi & (lo | many)));
+     }
+ }
+ 
+--- a/src/pipeline/carve/comments.rs
++++ b/src/pipeline/carve/comments.rs
+@@ -8,7 +8,7 @@
+     bytes::{is_ls_ps_tail, is_ws, unicode_ws_len},
+     kinds::Kinds,
+     lanes::Lanes,
+-    scan::{scan_block_comment, scan_line_comment},
++    scan::{line_break_after, line_break_before, scan_block_comment, scan_line_comment},
+     source::Source,
+ };
+ 
+@@ -80,18 +80,10 @@
+     let comment_kind =
+         if saw_nl { CommentKind::MultiLineBlock } else { CommentKind::SingleLineBlock };
+ 
+-    let mut q = end;
+-    let mut followed_by_newline = false;
+-    while q < src.len() && is_ws(src[q], cpu) {
+-        if src[q] == b'\n' || src[q] == b'\r' {
+-            followed_by_newline = true;
+-            break;
+-        }
+-        q += 1;
+-    }
+-    if !followed_by_newline && q < src.len() && src[q] >= 0x80 {
+-        followed_by_newline = followed_by_line_terminator(src, q);
+-    }
++    let followed_by_newline = match line_break_after(src, end, cpu) {
++        Some(yes) => yes,
++        None => followed_by_line_terminator(src, end),
++    };
+ 
+     push_comment_record(
+         src,
+@@ -441,19 +433,10 @@
+     let mut c = Comment::new(start, end.min(src.len() as u32), kind);
+     c.content = content;
+ 
+-    let mut q = (start as usize).min(src.len());
+-    let preceded_by_newline = loop {
+-        if q == 0 {
+-            break true;
+-        }
+-        let b = src[q - 1];
+-        if b == b'\n' || b == b'\r' {
+-            break true;
+-        }
+-        if !is_ws(b, cpu) {
+-            break b >= 0x80 && preceded_by_line_terminator(src, q);
+-        }
+-        q -= 1;
++    let start = (start as usize).min(src.len());
++    let preceded_by_newline = match line_break_before(src, start, cpu) {
++        Some(yes) => yes,
++        None => preceded_by_line_terminator(src, start),
+     };
+     c.set_preceded_by_newline(preceded_by_newline);
+     c.set_followed_by_newline(followed_by_newline);
+--- a/src/pipeline/carve/common.rs
++++ b/src/pipeline/carve/common.rs
+@@ -22,9 +22,6 @@
+ /// Ordered for speed, pairing `'` with `/` and `<` with `>` (see `any_of` in `find/avx2.rs`).
+ pub(super) const OPENER8_BYTES: [u8; 8] = [b'"', b'`', b'\'', b'/', b'{', b'}', b'<', b'>'];
+ 
+-/// [`OPENER_BYTES`] without the closing angle bracket, which only scripts need.
+-pub(super) const OPENER_MODULE_BYTES: [u8; 5] = [b'"', b'`', b'\'', b'/', b'<'];
+-
+ /// [`OPENER8_BYTES`] without the closing angle bracket, which only scripts need.
+ pub(super) const OPENER8_MODULE_BYTES: [u8; 7] = [b'"', b'`', b'\'', b'/', b'{', b'}', b'<'];
+ 
+--- a/src/pipeline/carve/js.rs
++++ b/src/pipeline/carve/js.rs
+@@ -4,7 +4,7 @@
+ 
+ use crate::pipeline::{
+     bitmap::Bitmaps,
+-    find::find,
++    find::{find, find_opener},
+     lex::{Lex, LexState},
+ };
+ 
+@@ -13,8 +13,8 @@
+         html_close_comment_at, html_open_comment_at, lex_html_close_comment, lex_html_open_comment,
+     },
+     common::{
+-        OPENER_BYTES, OPENER_MODULE_BYTES, OPENER8_BYTES, OPENER8_MODULE_BYTES,
+-        is_unicode_escape_brace, lex_hashbang, lex_slash, lex_string, skip_unicode_brace_escape,
++        OPENER8_BYTES, OPENER8_MODULE_BYTES, is_unicode_escape_brace, lex_hashbang, lex_slash,
++        lex_string, skip_unicode_brace_escape,
+     },
+ };
+ 
+@@ -31,8 +31,7 @@
+     loop {
+         // HTML close comments only exist in scripts, so modules needn't stop at closing brackets
+         let s = match (subs.is_empty(), module) {
+-            (true, false) => find(src, i, OPENER_BYTES, cpu),
+-            (true, true) => find(src, i, OPENER_MODULE_BYTES, cpu),
++            (true, _) => find_opener(src, i, module, cpu),
+             (false, false) => find(src, i, OPENER8_BYTES, cpu),
+             (false, true) => find(src, i, OPENER8_MODULE_BYTES, cpu),
+         };
+@@ -76,6 +75,14 @@
+                 } else {
+                     s + 1
+                 };
++            }
++            // `find_opener` stops at the start of a `-->`.
++            b'-' if src[s + 1] == b'-' && src[s + 2] == b'>' && s + 2 < src.len() => {
++                i = if html_close_comment_at(src, s + 2, module, cpu) {
++                    lex_html_close_comment(src, token_start, kinds, op_char, s + 2, lanes)
++                } else {
++                    s + 1
++                };
+             }
+             _ => {
+                 i = s + 1;
+--- a/src/pipeline/classify/avx2.rs
++++ b/src/pipeline/classify/avx2.rs
+@@ -1,4 +1,4 @@
+-use oxc_simd::{Avx2, Vec256, cpu_version};
++use oxc_simd::{Avx2, Vec256, cpu_version, prefetch};
+ 
+ use crate::token::tk;
+ 
+@@ -8,6 +8,10 @@
+     punct::{PUNCT_HASH_HI, PUNCT_HASH_KINDS, PUNCT_HASH_LO},
+ };
+ 
++/// How many blocks ahead the source is asked for. Classify is the first to read it, and the hardware's own prefetching
++/// starts anew with every page and stays too close to a loop as fast as this one.
++const PREFETCH_BLOCKS: usize = 64;
++
+ #[cpu_version(Avx2)]
+ #[inline(never)]
+ pub(super) fn classify_avx2(ts: bool, src: &[[u8; 64]], n: usize, out: Planes, cpu: Avx2) {
+@@ -43,6 +47,7 @@
+     let v_wblo = Vec256::splat_v128(WORD_LUTS.lo.read(cpu));
+     let v_wbhi = Vec256::splat_v128(WORD_LUTS.hi.read(cpu));
+     for b in 0..nb_ceil {
++        prefetch(src[(b + PREFETCH_BLOCKS).min(nb_ceil - 1)].as_ptr(), cpu);
+         let (h, _) = src[b].as_chunks::<32>();
+         let v0 = Vec256::read_unaligned(&h[0], cpu);
+         let v1 = Vec256::read_unaligned(&h[1], cpu);
+--- a/src/pipeline/coalesce/mod.rs
++++ b/src/pipeline/coalesce/mod.rs
+@@ -29,13 +29,13 @@
+     lex: Lex,
+     kw_candidates: &mut [u32],
+     events: &mut [u32],
++    masks: &mut BatchMasks,
+     state: &mut LexState,
+     cpu: impl Cpu,
+ ) {
+     let Lex { src, bitmaps, kinds, options } = lex;
+     let block_count = src.block_count();
+-    let Bitmaps { token_start, word, keyword_initial, op_char, digit, dot, .. } =
+-        bitmaps.first(block_count + 1);
++    let Bitmaps { token_start, word, op_char, digit, dot, .. } = bitmaps.first(block_count + 1);
+     let kinds = kinds.first((block_count + 1) * 64);
+     if src.len() < block_count * 64 {
+         // Classify clears these already; clearing here keeps kw_match inside the padding.
+@@ -45,93 +45,126 @@
+     let events = events[..BATCH_SLOTS].as_mut_ptr();
+     let is_ts = options.ts;
+     state.disambiguate.restart(cpu);
+-    // Events are collected branchlessly and handled per batch.
+-    let mut rare_masks = [0u64; KWB];
+-    let mut event_count = 0usize;
+-    let mut prev_empty = false;
+-    let mut op_prev: u64 = 0;
+-    let mut dot_prev: u64 = 0;
++    let mut busy = [0u8; KWB];
++    let (mut op_prev, mut dot_prev) = (0u64, 0u64);
+     let mut cursor: usize = 0;
+-    let mut candidate_count = 0usize;
+-    for w in 0..block_count {
+-        let has_next = w + 1 < block_count;
+-        let masks = BlockMasks {
+-            op: op_char.block(w, cpu),
+-            op_next: if has_next { op_char.block(w + 1, cpu) } else { 0 },
+-            digit: digit.block(w, cpu),
+-            digit_next: if has_next { digit.block(w + 1, cpu) } else { 0 },
+-            dot: dot.block(w, cpu),
+-            token_start: token_start.block(w, cpu),
+-            word: word.block(w, cpu),
+-            word_next: if has_next { word.block(w + 1, cpu) } else { 0 },
+-        };
+-        // The whole keywords stage lives inside this walk: the candidate
+-        // filter (token-start keyword-initial word char, next char also
+-        // word, not right after a member `.`, length <= 10 by the word-local
+-        // run filter) computes from values already in registers, candidates
+-        // extract into kw_candidates, and the batch verifies every KWB words while
+-        // this window's src/kind lines are still warm. The only token start
+-        // minted behind the filter is glue_number's invalid adjacency, which
+-        // resolves its keyword kind inline with the same inputs, so the two
+-        // writes agree even when both fire.
+-        let candidates = masks.keyword_candidates(keyword_initial.block(w, cpu), dot_prev);
+-        dot_prev = masks.dot;
+-        let op_runs = masks.operator_run_starts(op_prev);
+-        let dot_digits = masks.dot_digit_starts();
+-        let mut digit_runs = masks.token_start & masks.digit;
+-        if digit_runs != 0 {
+-            // Runs ending at a word char or dot need gluing, found by carrying back reversed
+-            let glue_after = !masks.digit & (masks.digit << 1) & (masks.word | masks.dot);
+-            let digits_rev = masks.digit.reverse_bits();
+-            let (sum, out) = digits_rev.overflowing_add((glue_after >> 1).reverse_bits());
+-            let mut glue = ((sum & !digits_rev).reverse_bits() << 1) | u64::from(out);
+-            if masks.digit >> 63 != 0 {
+-                let tail = (!masks.digit_next).trailing_zeros();
+-                let dot_next = if has_next { dot.block(w + 1, cpu) } else { 0 };
+-                if tail == 64 || ((masks.word_next | dot_next) >> tail) & 1 != 0 {
+-                    glue |= 1u64 << (64 - (!masks.digit).leading_zeros());
+-                }
++    let mut from = 0;
++    while from < block_count {
++        let to = (from + KWB).min(block_count);
++        let last = to - 1;
++        let (last_op, last_dot) = (op_char.block(last, cpu), dot.block(last, cpu));
++        masks.fill(bitmaps, from, to, op_prev, dot_prev, cpu);
++        // The events handled below clear operator chars, but the next batch needs them as they were.
++        (op_prev, dot_prev) = (last_op, last_dot);
++        let (mut candidate_count, mut event_count) = (0usize, 0usize);
++        let busy_count = masks.nonempty(to - from, &mut busy);
++        for &j in &busy[..busy_count] {
++            let j = usize::from(j);
++            let w = from + j;
++            if masks.glue[j] != 0 {
++                let digit_next = if w + 1 < block_count { digit.block(w + 1, cpu) } else { 0 };
++                let next = if w + 1 < block_count {
++                    word.block(w + 1, cpu) | dot.block(w + 1, cpu)
++                } else {
++                    0
++                };
++                let here = word.block(w, cpu) | dot.block(w, cpu);
++                let runs = glued_digit_runs(digit.block(w, cpu), here, digit_next, next)
++                    & token_start.block(w, cpu);
++                masks.events[j] |= runs;
++                masks.rare[j] |= runs;
+             }
+-            digit_runs &= glue;
+-        }
+-        let event_bits = op_runs | digit_runs | dot_digits;
+-        let rare = digit_runs | dot_digits;
+-        op_prev = masks.op;
+-        // Only skip within runs of empty blocks, so an isolated empty block never mispredicts
+-        let empty = (candidates | event_bits) == 0;
+-        if !(empty && prev_empty) {
+             let base = (w << 6) as u32;
+             prefetch(src.as_ptr().wrapping_add(base as usize), cpu);
+             prefetch(kinds.as_ptr().wrapping_add(base as usize) as *const u8, cpu);
+-            rare_masks[w & (KWB - 1)] = rare;
+             // SAFETY: a batch pushes at most 64 positions a block, plus up to 8 slots past them.
+             unsafe {
+                 candidate_count =
+-                    push_positions::<8>(kw_candidates, candidate_count, base, candidates);
+-                event_count = push_positions::<2>(events, event_count, base, event_bits);
++                    push_positions::<8>(kw_candidates, candidate_count, base, masks.candidates[j]);
++                event_count = push_positions::<2>(events, event_count, base, masks.events[j]);
+             }
+         }
+-        prev_empty = empty;
+-        if w & (KWB - 1) == KWB - 1 {
+-            // SAFETY: push_positions wrote the batch's positions, all inside the source's blocks.
+-            unsafe {
+-                if event_count != 0 {
+-                    let batch = slice::from_raw_parts(events, event_count);
+-                    cursor = coalesce_events(lex, state, batch, &rare_masks, cursor, cpu);
+-                    event_count = 0;
+-                }
+-                kw_flush(is_ts, src, word, kinds, kw_candidates, candidate_count, cpu);
++        // SAFETY: push_positions wrote the batch's positions, all inside the source's blocks.
++        unsafe {
++            if event_count != 0 {
++                let batch = slice::from_raw_parts(events, event_count);
++                cursor = coalesce_events(lex, state, batch, &masks.rare, cursor, cpu);
+             }
+-            candidate_count = 0;
++            kw_flush(is_ts, src, word, kinds, kw_candidates, candidate_count, cpu);
++        }
++        from = to;
++    }
++}
++
++/// What the blocks of a batch hold for `coalesce`: a bit for each position to look at.
++/// Kept between lexes, since clearing 2 KB shows in files of less than 1 KB.
++pub struct BatchMasks {
++    /// Token starts that can begin a keyword.
++    candidates: [u64; KWB],
++    /// Operator runs, and numbers that need gluing.
++    events: [u64; KWB],
++    /// The numbers among the events.
++    rare: [u64; KWB],
++    /// Not zero if a number in the block may go on after its first digit run.
++    glue: [u64; KWB],
++}
++
++impl BatchMasks {
++    pub fn new() -> Self {
++        let zero = [0; KWB];
++        Self { candidates: zero, events: zero, rare: zero, glue: zero }
++    }
++
++    /// Fill in the masks of blocks from..to. No block waits for another here, so that LLVM can take several at a time.
++    #[cpu_multiversion]
++    #[inline(never)]
++    fn fill(
++        &mut self,
++        bitmaps: &Bitmaps,
++        from: usize,
++        to: usize,
++        op_prev: u64,
++        dot_prev: u64,
++        cpu: impl Cpu,
++    ) {
++        // The block past the source is zero.
++        let Bitmaps { token_start, word, keyword_initial, op_char, digit, dot, .. } =
++            bitmaps.first(to + 1);
++        let len = (to - from).min(KWB);
++        for j in 0..len {
++            let w = from + j;
++            let (op_before, dot_before) = if j == 0 {
++                (op_prev, dot_prev)
++            } else {
++                (op_char.block(w - 1, cpu), dot.block(w - 1, cpu))
++            };
++            let masks = BlockMasks {
++                op: op_char.block(w, cpu),
++                op_next: op_char.block(w + 1, cpu),
++                digit: digit.block(w, cpu),
++                digit_next: digit.block(w + 1, cpu),
++                dot: dot.block(w, cpu),
++                token_start: token_start.block(w, cpu),
++                word: word.block(w, cpu),
++                word_next: word.block(w + 1, cpu),
++            };
++            self.candidates[j] =
++                masks.keyword_candidates(keyword_initial.block(w, cpu), dot_before);
++            let dot_digits = masks.dot_digit_starts();
++            self.events[j] = masks.operator_run_starts(op_before) | dot_digits;
++            self.rare[j] = dot_digits;
++            self.glue[j] = masks.number_may_go_on();
+         }
+     }
+-    // SAFETY: as for the batches flushed in the loop.
+-    unsafe {
+-        if event_count != 0 {
+-            let batch = slice::from_raw_parts(events, event_count);
+-            coalesce_events(lex, state, batch, &rare_masks, cursor, cpu);
++
++    /// The blocks with something to do, collected without a branch on what a block holds.
++    fn nonempty(&self, len: usize, out: &mut [u8; KWB]) -> usize {
++        let mut count = 0;
++        for j in 0..len.min(KWB) {
++            out[count & (KWB - 1)] = j as u8;
++            count += usize::from((self.candidates[j] | self.events[j] | self.glue[j]) != 0);
+         }
+-        kw_flush(is_ts, src, word, kinds, kw_candidates, candidate_count, cpu);
++        count
+     }
+ }
+ 
+@@ -176,6 +209,15 @@
+         op & !((op << 1) | (op_prev >> 63)) & ((op >> 1) | (op_next << 63)) & token_start
+     }
+ 
++    /// Not zero if a digit run that starts a token ends at a word char or a dot, or with the block.
++    #[inline(always)]
++    fn number_may_go_on(self) -> u64 {
++        let Self { token_start, digit, word, dot, .. } = self;
++        // Adding a run's first bit to it leaves the bit after its end.
++        let ends = digit.wrapping_add(token_start & digit) & !digit;
++        (ends & (word | dot)) | (digit >> 63)
++    }
++
+     /// Token-start dots followed by a digit, the numbers like .5.
+     #[inline(always)]
+     fn dot_digit_starts(self) -> u64 {
+@@ -183,6 +225,23 @@
+     }
+ }
+ 
++/// First bits of the digit runs that end at one of the chars `here`. `digit_next` and `next` are the same for the next block.
++#[inline(always)]
++fn glued_digit_runs(digit: u64, here: u64, digit_next: u64, next: u64) -> u64 {
++    // Found by carrying back reversed.
++    let glue_after = !digit & (digit << 1) & here;
++    let digits_rev = digit.reverse_bits();
++    let (sum, out) = digits_rev.overflowing_add((glue_after >> 1).reverse_bits());
++    let mut glue = ((sum & !digits_rev).reverse_bits() << 1) | u64::from(out);
++    if digit >> 63 != 0 {
++        let tail = (!digit_next).trailing_zeros();
++        if tail == 64 || (next >> tail) & 1 != 0 {
++            glue |= 1u64 << (64 - (!digit).leading_zeros());
++        }
++    }
++    glue
++}
++
+ /// Write mask's bit positions to out[len..], always filling N slots; returns the new len.
+ #[inline(always)]
+ unsafe fn push_positions<const N: usize>(
+--- a/src/pipeline/disambiguate/common/walk.rs
++++ b/src/pipeline/disambiguate/common/walk.rs
+@@ -56,7 +56,10 @@
+     #[cpu_multiversion]
+     pub fn begin(&mut self, n: usize, _cpu: impl Cpu) {
+         let nwords = n.div_ceil(64) + 1;
+-        self.bits.resize(nwords, Cell::new(0));
++        // Only grows: `built` says which words are valid, so there is no need to clear any.
++        if self.bits.len() < nwords {
++            self.bits.resize(nwords, Cell::new(0));
++        }
+         self.built.clear();
+         self.built.resize(nwords.div_ceil(64), Cell::new(0));
+         let pairs = self.pairs.get_mut();
+--- a/src/pipeline/disambiguate/type_context/bytes.rs
++++ b/src/pipeline/disambiguate/type_context/bytes.rs
+@@ -43,6 +43,16 @@
+     t
+ };
+ 
++/// [`GT_SCAN_DELIM`] and the bytes that literals and comments start with.
++static LIST_SCAN_STOP: [bool; 256] = {
++    let mut t = GT_SCAN_DELIM;
++    t[b'/' as usize] = true;
++    t[b'"' as usize] = true;
++    t[b'\'' as usize] = true;
++    t[b'`' as usize] = true;
++    t
++};
++
+ /// True when what follows the `<<` at `lt` has the shape of two type-argument/type-parameter
+ /// openers rather than shift-left. The context walk decides whether lists can open there.
+ ///
+@@ -193,20 +203,23 @@
+     stack.clear();
+     stack.push(Open { pos: start as u32, parens: 0, brackets: 0, braces: 0, dead: 0 });
+     let (mut parens, mut brackets, mut braces) = (0i32, 0i32, 0i32);
+-    let mut i = start + 1;
++    // Only token starts matter, and of those the ones that LIST_SCAN_STOP names.
++    let mut i = token_start.next1(start + 1, n, cpu);
+     while i < n {
+-        if token_start.get(i, cpu) {
+-            match past_raw(tokens, n, i, cpu) {
+-                Some(j) if j != i => {
+-                    i = j;
+-                    continue;
+-                }
+-                Some(_) => {}
+-                None => break,
++        let c = src[i];
++        if !LIST_SCAN_STOP[c as usize] {
++            i = token_start.next1(i + 1, n, cpu);
++            continue;
++        }
++        match past_raw(tokens, n, i, cpu) {
++            Some(j) if j != i => {
++                i = token_start.next1(j, n, cpu);
++                continue;
+             }
++            Some(_) => {}
++            None => break,
+         }
+-        let c = src[i];
+-        if GT_SCAN_DELIM[c as usize] && token_start.get(i, cpu) {
++        if GT_SCAN_DELIM[c as usize] {
+             let op = op_char.get(i, cpu);
+             match c {
+                 b'<' => {
+@@ -267,7 +280,7 @@
+                 return None;
+             }
+         }
+-        i += 1;
++        i = token_start.next1(i + 1, n, cpu);
+     }
+     if n > budget {
+         for e in stack.iter().filter(|e| e.dead == 0) {
+--- a/src/pipeline/disambiguate/type_context/type_list.rs
++++ b/src/pipeline/disambiguate/type_context/type_list.rs
+@@ -134,7 +134,8 @@
+         if matches_tk!(k, Ident | IdentEscaped) {
+             // A qualified name's part is a name (z.infer, a.typeof).
+             let dotted = prev != usize::MAX && tokens.member_dot(prev, cpu);
+-            let kk = if dotted {
++            // Keywords are lowercase words.
++            let kk = if dotted || !c.is_ascii_lowercase() {
+                 0
+             } else {
+                 kw_match_at(true, src, w, word_len(src, w, cpu), cpu) as u8
+--- a/src/pipeline/find/avx2.rs
++++ b/src/pipeline/find/avx2.rs
+@@ -1,4 +1,4 @@
+-use oxc_simd::{Avx2, Vec256, cpu_version};
++use oxc_simd::{Avx2, Vec256, VecData128, cpu_version};
+ 
+ use crate::pipeline::source::Source;
+ 
+@@ -31,6 +31,50 @@
+     n
+ }
+ 
++/// The openers `find_opener` stops at, each at the index of its low nibble, which is different for all of them.
++const OPENER_LUT: VecData128 = VecData128::from_bytes(*b"`\0\"\0\0\0\0'\0\0\0\0<-\0/");
++
++/// The byte that has to follow the opener with that low nibble, or 0x80 if any byte may.
++const SECOND_LUT: VecData128 = VecData128::from_bytes(*b"\x80\0\x80\0\0\0\0\x80\0\0\0\0!-\0\x80");
++
++/// First quote, backtick, slash, `<!` or `--` at or after i, or src.len().
++///
++/// Most angle brackets are operators or, in TypeScript, enclose type arguments, so stopping at each of them costs
++/// more than looking at the byte behind it here. 64 bytes at a time make it likely that the first
++/// step finds something, whatever the distance.
++#[cpu_version(Avx2)]
++#[inline(always)]
++pub fn find_opener_avx2(src: Source, mut i: usize, cpu: Avx2) -> usize {
++    let n = src.len();
++    while i < n {
++        // The byte after the second window is still in the padding.
++        let step = src.step::<65>(i);
++        let near = opener_bits(&step[..33], cpu);
++        let far = opener_bits(&step[32..], cpu);
++        let m = u64::from(near) | (u64::from(far) << 32);
++        if m != 0 {
++            // A hit at or past n is in the padding.
++            return (i + m.trailing_zeros() as usize).min(n);
++        }
++        i += 64;
++    }
++    n
++}
++
++#[cpu_version(Avx2)]
++#[inline(always)]
++fn opener_bits(bytes: &[u8], cpu: Avx2) -> u32 {
++    let openers = Vec256::splat_v128(OPENER_LUT.read(cpu));
++    let seconds = Vec256::splat_v128(SECOND_LUT.read(cpu));
++    let v = Vec256::read_unaligned(bytes.first_chunk::<32>().unwrap(), cpu);
++    let next = Vec256::read_unaligned(bytes[1..].first_chunk::<32>().unwrap(), cpu);
++    // Bytes from 0x80 on look up a zero, so they are never equal to it.
++    let opener = openers.shuffle_u8s(v).eq_u8(v);
++    // `.opaque()` keeps LLVM from widening the top bit, all that `movemask` reads, to a whole mask.
++    let second = seconds.shuffle_u8s(v).opaque();
++    (opener & (second | next.eq_u8(second))).movemask()
++}
++
+ /// Bits of the 64 bytes at `base` that are brackets (`(){}[]`): bit `i` for byte `base + i`.
+ #[cpu_version(Avx2)]
+ #[inline]
+--- a/src/pipeline/find/mod.rs
++++ b/src/pipeline/find/mod.rs
+@@ -8,7 +8,7 @@
+ #[cfg(test)]
+ mod tests;
+ 
+-use avx2::{bracket_bits_avx2, find_avx2};
++use avx2::{bracket_bits_avx2, find_avx2, find_opener_avx2};
+ use generic::{bracket_bits_generic, find_generic};
+ use neon::{bracket_bits_neon, find_neon};
+ use simd128::{bracket_bits_simd128, find_simd128};
+@@ -38,6 +38,25 @@
+     }
+ }
+ 
++/// The bytes [`find_opener`] stops at where it has no kernel of its own.
++const OPENER_BYTES: [u8; 6] = [b'"', b'`', b'\'', b'/', b'<', b'-'];
++
++/// [`OPENER_BYTES`] without the `-` of a `-->`, which only scripts have.
++const OPENER_MODULE_BYTES: [u8; 5] = [b'"', b'`', b'\'', b'/', b'<'];
++
++/// First byte at or after `i` that may begin a string, a template, a regex or a comment, or `n`:
++/// a quote, a backtick, a slash, the `<` of a `<!--` or, in scripts, the first `-` of a `-->`.
++/// May also stop at any other `<` or `-`.
++#[cpu_multiversion]
++#[inline(always)]
++pub(super) fn find_opener(src: Source, i: usize, module: bool, cpu: impl Cpu) -> usize {
++    match DynCpu::from(cpu) {
++        DynCpu::Avx2(cpu) => find_opener_avx2(src, i, cpu),
++        _ if module => find(src, i, OPENER_MODULE_BYTES, cpu),
++        _ => find(src, i, OPENER_BYTES, cpu),
++    }
++}
++
+ /// Bits of the 64 bytes at `base` that are brackets (`(){}[]`). Bit `i` is for byte `base + i`.
+ #[cpu_multiversion]
+ #[inline(always)]
+--- a/src/pipeline/lexer.rs
++++ b/src/pipeline/lexer.rs
+@@ -14,7 +14,7 @@
+     bitmap::{Bitmap, Bitmaps},
+     carve::carve,
+     classify::{Planes, classify},
+-    coalesce::{BATCH_SLOTS, coalesce},
++    coalesce::{BATCH_SLOTS, BatchMasks, coalesce},
+     compress::{STAGE_CAP, compress, lanes_post},
+     kinds::Kinds,
+     lex::{Lex, LexState},
+@@ -33,6 +33,7 @@
+     kinds: Vec<u8>,
+     kw_candidates: Vec<u32>,
+     events: Vec<u32>,
++    batch_masks: Box<BatchMasks>,
+     block_capacity: usize,
+     stage_pos: Box<[u32; STAGE_CAP]>,
+     stage_kind: Box<[u8; STAGE_CAP]>,
+@@ -76,6 +77,7 @@
+             kinds: Vec::new(),
+             kw_candidates: Vec::new(),
+             events: Vec::new(),
++            batch_masks: Box::new(BatchMasks::new()),
+             block_capacity: 0,
+             stage_pos: Box::new([0; STAGE_CAP]),
+             stage_kind: Box::new([0; STAGE_CAP]),
+@@ -152,7 +154,14 @@
+         }
+         let escaped_ident_count = misc_pre(lex, &mut self.state, cpu);
+         carve(lex, &mut self.state, cpu);
+-        coalesce(lex, &mut self.kw_candidates, &mut self.events, &mut self.state, cpu);
++        coalesce(
++            lex,
++            &mut self.kw_candidates,
++            &mut self.events,
++            &mut self.batch_masks,
++            &mut self.state,
++            cpu,
++        );
+         misc_post(lex, escaped_ident_count, cpu);
+         if !self.state.lanes.irregular_whitespaces.is_empty() {
+             let spans = &mut self.state.lanes.irregular_whitespaces;
+--- a/src/pipeline/scan/avx2.rs
++++ b/src/pipeline/scan/avx2.rs
+@@ -1,44 +1,131 @@
+-use oxc_simd::{Avx2, Vec256, cpu_version};
++use oxc_simd::{Avx2, BASELINE, Vec256, cpu_version};
+ 
+ use crate::pipeline::{bytes::is_ls_ps_tail, source::Source};
+ 
+-use super::common::{first_license_at, window_bits};
++use super::common::{
++    first_license_at, is_license_at, line_break_after_bytes, line_break_before_bytes, window_bits,
++};
+ 
++/// The loop only looks for the end. Line breaks and licenses come after it: almost every comment of several lines
++/// has a line break in its first window, and almost none has a license.
+ #[cpu_version(Avx2)]
+-pub fn scan_block_comment_avx2(src: Source, mut i: usize, cpu: Avx2) -> (usize, bool, Option<u32>) {
++pub fn scan_block_comment_avx2(src: Source, start: usize, cpu: Avx2) -> (usize, bool, Option<u32>) {
+     let n = src.len();
+-    let mut saw_nl = false;
+-    let mut license_at = None;
+-    while i < n {
+-        let v = Vec256::read_unaligned(src.window(i), cpu);
+-        let vn = Vec256::read_unaligned(src.window(i + 1), cpu);
+-        let term = (v.eq_u8(b'*') & vn.eq_u8(b'/')).movemask();
+-        let nl = if saw_nl { 0 } else { (v.eq_u8(b'\n') | v.eq_u8(b'\r')).movemask() };
+-        let at = if license_at.is_none() { v.eq_u8(b'@').movemask() } else { 0 };
+-        if term != 0 {
+-            let j = term.trailing_zeros() as usize;
+-            // A star at or past n is in the padding, so no comment ends in this window.
+-            if i + j < n {
+-                let bodymask: u32 = if j > 0 { (1u32 << j) - 1 } else { 0 };
+-                saw_nl |= (nl & bodymask) != 0;
+-                if license_at.is_none() {
+-                    let am = at & bodymask;
+-                    if am != 0 {
+-                        license_at = first_license_at(src, i, am, cpu);
+-                    }
+-                }
+-                return (i + j + 1, saw_nl, license_at);
++    let mut i = start;
++    let mut legal = Vec256::zero(cpu);
++    // The star of the `*/`, or n.
++    let star = 'end: {
++        while i + 64 <= n {
++            // The padding is long enough for the seventh byte of a tag.
++            let step = src.step::<70>(i);
++            let (near, legal0) = block_comment_window(&step[..38], cpu);
++            let (far, legal1) = block_comment_window(&step[32..], cpu);
++            legal |= legal0 | legal1;
++            let ends = u64::from(near.movemask()) | (u64::from(far.movemask()) << 32);
++            if ends != 0 {
++                break 'end i + ends.trailing_zeros() as usize;
+             }
++            i += 64;
+         }
+-        if nl != 0 {
+-            saw_nl |= (nl & window_bits(n - i)) != 0;
++        while i < n {
++            let (ends, legal0) = block_comment_window(src.step::<38>(i), cpu);
++            legal |= legal0;
++            let ends = ends.movemask() & window_bits(n - i);
++            if ends != 0 {
++                break 'end i + ends.trailing_zeros() as usize;
++            }
++            i += 32;
+         }
+-        if license_at.is_none() && at != 0 {
+-            license_at = first_license_at(src, i, at & window_bits(n - i), cpu);
++        n
++    };
++    let license_at = if legal.movemask() == 0 { None } else { license_between(src, start, star) };
++    ((star + 1).min(n), line_break_between(src, start, star, cpu), license_at)
++}
++
++/// Where a `*/` begins among the first 32 bytes, and which of them may begin `@license` or `@preserve`,
++/// going by the seventh byte, which is hardly ever the same in another tag.
++#[cpu_version(Avx2)]
++#[inline(always)]
++fn block_comment_window(bytes: &[u8], cpu: Avx2) -> (Vec256<Avx2>, Vec256<Avx2>) {
++    let v = Vec256::read_unaligned(bytes.first_chunk::<32>().unwrap(), cpu);
++    let next = Vec256::read_unaligned(bytes[1..].first_chunk::<32>().unwrap(), cpu);
++    let seventh = Vec256::read_unaligned(bytes[6..].first_chunk::<32>().unwrap(), cpu);
++    (v.eq_u8(b'*') & next.eq_u8(b'/'), v.eq_u8(b'@') & (seventh.eq_u8(b's') | seventh.eq_u8(b'r')))
++}
++
++/// Whether a LF or CR lies in a..b.
++#[cpu_version(Avx2)]
++#[inline(always)]
++fn line_break_between(src: Source, a: usize, b: usize, cpu: Avx2) -> bool {
++    let mut i = a;
++    while i < b {
++        let v = Vec256::read_unaligned(src.window(i), cpu);
++        let breaks = (v.eq_u8(b'\n') | v.eq_u8(b'\r')).movemask();
++        if breaks & window_bits(b - i) != 0 {
++            return true;
+         }
+         i += 32;
+     }
+-    (n, saw_nl, license_at)
++    false
++}
++
++/// The first `@license` or `@preserve` that begins in a..b.
++#[cpu_version(Generic)]
++#[cold]
++#[inline(never)]
++fn license_between(src: Source, a: usize, b: usize) -> Option<u32> {
++    let cpu = BASELINE;
++    memchr::memchr_iter(b'@', &src[a..b])
++        .map(|at| a + at)
++        .find(|&q| is_license_at(src, q, cpu))
++        .map(|q| q as u32)
++}
++
++/// See [`super::line_break_before`]. The last 32 bytes tell almost always.
++#[cpu_version(Avx2)]
++#[inline(always)]
++pub fn line_break_before_avx2(src: Source, end: usize, cpu: Avx2) -> Option<bool> {
++    let Some(at) = end.checked_sub(32) else {
++        return line_break_before_bytes(src, end, cpu);
++    };
++    let v = Vec256::read_unaligned(src.window(at), cpu);
++    let breaks = (v.eq_u8(b'\n') | v.eq_u8(b'\r')).movemask();
++    let other = !whitespace(v).movemask();
++    // The last line break stands behind the last byte that isn't whitespace.
++    if breaks > other {
++        return Some(true);
++    }
++    if other == 0 {
++        return line_break_before_bytes(src, at, cpu);
++    }
++    (src[at + other.ilog2() as usize] < 0x80).then_some(false)
++}
++
++/// See [`super::line_break_after`]. The first 32 bytes tell almost always.
++#[cpu_version(Avx2)]
++#[inline(always)]
++pub fn line_break_after_avx2(src: Source, start: usize, cpu: Avx2) -> Option<bool> {
++    if src.len() - start < 32 {
++        return line_break_after_bytes(src, start, cpu);
++    }
++    let v = Vec256::read_unaligned(src.window(start), cpu);
++    let breaks = (v.eq_u8(b'\n') | v.eq_u8(b'\r')).movemask();
++    let other = !whitespace(v).movemask();
++    // The bits up to the first byte that isn't whitespace.
++    if breaks & (other ^ other.wrapping_sub(1)) != 0 {
++        return Some(true);
++    }
++    if other == 0 {
++        return line_break_after_bytes(src, start + 32, cpu);
++    }
++    (src[start + other.trailing_zeros() as usize] < 0x80).then_some(false)
++}
++
++/// Space and tab to CR.
++#[cpu_version(Avx2)]
++#[inline(always)]
++fn whitespace(v: Vec256<Avx2>) -> Vec256<Avx2> {
++    v.eq_u8(b' ') | (v.gt_i8(8) & v.lt_i8(14))
+ }
+ 
+ /// Scan a `//` line comment to its LineTerminator (LF, CR, or LS/PS),
+--- a/src/pipeline/scan/common.rs
++++ b/src/pipeline/scan/common.rs
+@@ -1,7 +1,7 @@
+ use oxc_simd::{Cpu, cpu_multiversion, cpu_version};
+ 
+ use crate::pipeline::{
+-    bytes::{hex_digit, is_digit, is_ls_ps_tail, is_word},
++    bytes::{hex_digit, is_digit, is_ls_ps_tail, is_word, is_ws},
+     find::find,
+     source::Source,
+ };
+@@ -13,6 +13,42 @@
+ /// into a range check, which is 1 op shorter but makes the chain to the exit branch 1 op longer.
+ const REGEX_BYTES: [u8; 7] = [b'\\', b']', b'\n', b'\r', b'/', b'[', 0xE2];
+ 
++/// Whether the whitespace that ends at end has a LF or CR, as the start of the input has. None if a
++/// non-ASCII byte is met first, which may be whitespace as well.
++#[cpu_multiversion]
++#[inline]
++pub fn line_break_before_bytes(src: Source, mut end: usize, cpu: impl Cpu) -> Option<bool> {
++    while end > 0 {
++        let b = src[end - 1];
++        if b == b'\n' || b == b'\r' {
++            return Some(true);
++        }
++        if !is_ws(b, cpu) {
++            return (b < 0x80).then_some(false);
++        }
++        end -= 1;
++    }
++    Some(true)
++}
++
++/// Whether the whitespace that starts at start has a LF or CR. None if a non-ASCII byte is met
++/// first, which may be whitespace as well.
++#[cpu_multiversion]
++#[inline]
++pub fn line_break_after_bytes(src: Source, mut start: usize, cpu: impl Cpu) -> Option<bool> {
++    while start < src.len() {
++        let b = src[start];
++        if b == b'\n' || b == b'\r' {
++            return Some(true);
++        }
++        if !is_ws(b, cpu) {
++            return (b < 0x80).then_some(false);
++        }
++        start += 1;
++    }
++    Some(false)
++}
++
+ #[cpu_multiversion]
+ #[inline]
+ pub fn scan_quoted(src: Source, mut i: usize, q: u8, saw_nl: &mut bool, cpu: impl Cpu) -> usize {
+--- a/src/pipeline/scan/mod.rs
++++ b/src/pipeline/scan/mod.rs
+@@ -13,7 +13,10 @@
+     TemplateEnd, scan_ident_esc, scan_number, scan_quoted, scan_regex, scan_tmpl_text,
+ };
+ 
+-use avx2::{scan_block_comment_avx2, scan_line_comment_avx2};
++use avx2::{
++    line_break_after_avx2, line_break_before_avx2, scan_block_comment_avx2, scan_line_comment_avx2,
++};
++use common::{line_break_after_bytes, line_break_before_bytes};
+ use generic::{scan_block_comment_generic, scan_line_comment_generic};
+ use neon::{scan_block_comment_neon, scan_line_comment_neon};
+ use simd128::{scan_block_comment_simd128, scan_line_comment_simd128};
+@@ -35,6 +38,28 @@
+     }
+ }
+ 
++/// Whether the whitespace that ends at end has a LF or CR, as the start of the input has. None if
++/// there may be non-ASCII whitespace.
++#[cpu_multiversion]
++#[inline(always)]
++pub(super) fn line_break_before(src: Source, end: usize, cpu: impl Cpu) -> Option<bool> {
++    match DynCpu::from(cpu) {
++        DynCpu::Avx2(cpu) => line_break_before_avx2(src, end, cpu),
++        _ => line_break_before_bytes(src, end, cpu),
++    }
++}
++
++/// Whether the whitespace that starts at start has a LF or CR. None if there may be non-ASCII
++/// whitespace.
++#[cpu_multiversion]
++#[inline(always)]
++pub(super) fn line_break_after(src: Source, start: usize, cpu: impl Cpu) -> Option<bool> {
++    match DynCpu::from(cpu) {
++        DynCpu::Avx2(cpu) => line_break_after_avx2(src, start, cpu),
++        _ => line_break_after_bytes(src, start, cpu),
++    }
++}
++
+ /// Scan a `//` line comment to its LineTerminator (LF, CR, or LS/PS),
+ /// tracking the first `@license` / `@preserve` position for comment metadata.
+ #[cpu_multiversion]
+--- a/src/pipeline/source.rs
++++ b/src/pipeline/source.rs
+@@ -50,6 +50,12 @@
+         self.padded[i..].first_chunk().unwrap()
+     }
+ 
++    /// The W bytes at i, for one bounds check where a step reads several windows.
++    #[inline(always)]
++    pub(super) fn step<const W: usize>(self, i: usize) -> &'a [u8; W] {
++        self.padded[i..].first_chunk().unwrap()
++    }
++
+     /// Byte length (2 or 3) of the multi-byte WhiteSpace or LineTerminator at i, or 0.
+     #[cpu_multiversion]
+     #[inline(always)]

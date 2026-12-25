@@ -1,0 +1,91 @@
+--- a/src/pipeline/carve/jsx/mod.rs	2026-12-25 15:37:21.622801507 +0000
++++ b/src/pipeline/carve/jsx/mod.rs	2026-12-25 16:19:33.354369246 +0000
+@@ -6,7 +6,7 @@
+     bitmap::{Bitmap, Bitmaps},
+     bytes::{is_digit, is_id_start, is_word},
+     disambiguate::DisambiguateState,
+-    find::find,
++    find::{find, find_jsx_opener},
+     kinds::Kinds,
+     lanes::Lanes,
+     lex::{Lex, LexState},
+@@ -35,9 +35,6 @@
+ use names::{jsx_name_end, jsx_names_equal_fast, jsx_skip_trivia, jsx_skip_trivia_fast};
+ 
+ /// Ordered for speed, pairing `'` with `/` (see `any_of` in `find/avx2.rs`).
+-const OPENER_JSX5_BYTES: [u8; 5] = [b'"', b'`', b'\'', b'/', b'<'];
+-
+-/// Ordered for speed, pairing `'` with `/` (see `any_of` in `find/avx2.rs`).
+ const OPENER_JSX7_BYTES: [u8; 7] = [b'"', b'`', b'\'', b'/', b'{', b'}', b'<'];
+ 
+ /// Ordered for speed, pairing `'` with `/` and `<` with `>` (see `any_of` in `find/avx2.rs`).
+@@ -142,7 +139,7 @@
+         let s = match (in_brace, self.html_close) {
+             (true, false) => find(src, i, OPENER_JSX7_BYTES, cpu),
+             (true, true) => find(src, i, OPENER8_BYTES, cpu),
+-            (false, false) => find(src, i, OPENER_JSX5_BYTES, cpu),
++            (false, false) => find_jsx_opener(src, i, cpu),
+             (false, true) => find(src, i, OPENER_BYTES, cpu),
+         };
+         if s >= src.len() {
+--- a/src/pipeline/find/avx2.rs	2026-12-25 15:37:21.654577683 +0000
++++ b/src/pipeline/find/avx2.rs	2026-12-25 16:19:33.349784972 +0000
+@@ -38,13 +38,13 @@
+ /// step finds something, whatever the distance.
+ #[cpu_version(Avx2)]
+ #[inline(always)]
+-pub fn find_opener_avx2<const MODULE: bool>(src: Source, mut i: usize, cpu: Avx2) -> usize {
++pub fn find_opener_avx2<const MODULE: bool, const JSX: bool>(src: Source, mut i: usize, cpu: Avx2) -> usize {
+     let n = src.len();
+     while i < n {
+         // The byte after the second window is still in the padding.
+         let step = src.step::<65>(i);
+-        let near = opener_bits::<MODULE>(&step[..33], cpu);
+-        let far = opener_bits::<MODULE>(&step[32..], cpu);
++        let near = opener_bits::<MODULE, JSX>(&step[..33], cpu);
++        let far = opener_bits::<MODULE, JSX>(&step[32..], cpu);
+         let m = u64::from(near) | (u64::from(far) << 32);
+         if m != 0 {
+             // A hit at or past n is in the padding.
+@@ -57,11 +57,12 @@
+ 
+ #[cpu_version(Avx2)]
+ #[inline(always)]
+-fn opener_bits<const MODULE: bool>(bytes: &[u8], cpu: Avx2) -> u32 {
++fn opener_bits<const MODULE: bool, const JSX: bool>(bytes: &[u8], cpu: Avx2) -> u32 {
+     let v = Vec256::read_unaligned(bytes.first_chunk::<32>().unwrap(), cpu);
+     let next = Vec256::read_unaligned(bytes[1..].first_chunk::<32>().unwrap(), cpu);
+     let mut m = (v.eq_u8(b'\'') | v.eq_u8(b'/')) | (v.eq_u8(b'"') | v.eq_u8(b'`'));
+-    m = m | (v.eq_u8(b'<') & next.eq_u8(b'!'));
++    // In JSX files any `<` may begin an element.
++    m = m | if JSX { v.eq_u8(b'<') } else { v.eq_u8(b'<') & next.eq_u8(b'!') };
+     if !MODULE {
+         m = m | (v.eq_u8(b'-') & next.eq_u8(b'-'));
+     }
+--- a/src/pipeline/find/mod.rs	2026-12-25 15:37:21.654631915 +0000
++++ b/src/pipeline/find/mod.rs	2026-12-25 16:19:33.349933977 +0000
+@@ -48,12 +48,22 @@
+ #[inline(always)]
+ pub(super) fn find_opener(src: Source, i: usize, module: bool, cpu: impl Cpu) -> usize {
+     match DynCpu::from(cpu) {
+-        DynCpu::Avx2(cpu) if module => find_opener_avx2::<true>(src, i, cpu),
+-        DynCpu::Avx2(cpu) => find_opener_avx2::<false>(src, i, cpu),
++        DynCpu::Avx2(cpu) if module => find_opener_avx2::<true, false>(src, i, cpu),
++        DynCpu::Avx2(cpu) => find_opener_avx2::<false, false>(src, i, cpu),
+         _ => find(src, i, OPENER_BYTES, cpu),
+     }
+ }
+ 
++/// The same for JavaScript in JSX files: any `<`, and no `-->`.
++#[cpu_multiversion]
++#[inline(always)]
++pub(super) fn find_jsx_opener(src: Source, i: usize, cpu: impl Cpu) -> usize {
++    match DynCpu::from(cpu) {
++        DynCpu::Avx2(cpu) => find_opener_avx2::<true, true>(src, i, cpu),
++        _ => find(src, i, [b'"', b'`', b'\'', b'/', b'<'], cpu),
++    }
++}
++
+ /// Bits of the 64 bytes at `base` that are brackets (`(){}[]`). Bit `i` is for byte `base + i`.
+ #[cpu_multiversion]
+ #[inline(always)]

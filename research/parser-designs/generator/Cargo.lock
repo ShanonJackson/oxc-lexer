@@ -9,22 +9,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "attack"
-version = "0.0.0"
-dependencies = [
- "lab",
- "oxc_allocator",
- "oxc_ast",
- "oxc_lexer",
- "oxc_parser",
- "oxc_span",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
+
+[[package]]
+name = "automaton"
+version = "0.0.0"
+dependencies = [
+ "oxc_lexer",
+ "oxc_span",
+]
 
 [[package]]
 name = "bitflags"
@@ -94,6 +90,18 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "generator"
+version = "0.0.0"
+dependencies = [
+ "automaton",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_lexer",
+ "oxc_parser",
+ "oxc_span",
+]
 
 [[package]]
 name = "hashbrown"
@@ -197,14 +205,6 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
-
-[[package]]
-name = "lab"
-version = "0.0.0"
-dependencies = [
- "oxc_lexer",
- "oxc_span",
-]
 
 [[package]]
 name = "litemap"

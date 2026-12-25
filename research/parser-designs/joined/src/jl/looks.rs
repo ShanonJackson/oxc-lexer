@@ -1,0 +1,402 @@
+//! Second looks at the tokens the grammar marked `!`: what a finite memory per bracket cannot decide.
+//!
+//! `[a, b] = c` turns out to be a pattern, `x?.y = 1` and `await` outside an async function are errors, an `else`
+//! belongs to some `if`. Fewer than one token in a hundred gets here.
+use super::view::View;
+use crate::pda::auto::Stop;
+use crate::pda::r#gen::{ASI, CHECK, LOOSE};
+use crate::kinds as k;
+use crate::lean::Nodes;
+use crate::roles::*;
+use crate::simd::*;
+use crate::tape::Out;
+
+struct Look<'a> {
+    a: &'a View<'a>,
+}
+
+/// `list` holds the marked tokens in order, each with its reasons in the top four bits, `blocks` the blocks of a module
+/// that stand in no function and no other block, as entries.
+pub fn looks(a: &View, out: &mut Out, list: &mut [u32], blocks: &[u32]) -> Result<(), Stop> {
+    let p = Look { a };
+    for &o in blocks {
+        p.no_return(o as usize)?;
+    }
+    let (mut rest, mut do_seen) = (0, false);
+    // The end of a `do` may stand in front of a token that needs a look of its own.
+    let mut loose = Vec::new();
+    for e in 0..list.len() {
+        let i = (list[e] & 0xFFF_FFFF) as usize;
+        let why = (list[e] >> 28) as u8;
+        if why & LOOSE != 0 {
+            loose.push(i as u32);
+            if why & CHECK == 0 {
+                continue;
+            }
+        }
+        if why & ASI != 0 && !p.named(i)? || why & CHECK == 0 {
+            continue;
+        }
+        match p.a.role(i) {
+            // Behind the others: patterns decide about defaults, `do` about `while`.
+            DEFAULT | ELSE | DO => {
+                do_seen |= p.a.role(i) == DO;
+                list[rest] = i as u32;
+                rest += 1;
+            }
+            _ => p.first(i, out)?,
+        }
+    }
+    if do_seen {
+        for &i in list[..rest].iter().rev() {
+            if p.a.role(i as usize) == DO {
+                p.do_while(i as usize)?;
+            }
+        }
+    }
+    for &i in &list[..rest] {
+        p.second(i as usize)?;
+    }
+    for i in loose {
+        // Nothing stands behind `while (..)`: it has to be the end of a `do`.
+        let i = i as usize;
+        let head = a.open(i - 1);
+        if head == 0 || a.role(head - 1) != DO_WHILE {
+            return Err(Stop(i, "while without a body"));
+        }
+    }
+    Ok(())
+}
+
+impl Look<'_> {
+    fn set(&self, i: usize, role: u8) {
+        self.a.set(i, role);
+    }
+    fn kind(&self, i: usize) -> u8 {
+        self.a.t.kinds[i]
+    }
+
+    /// Token `i` was read as the start of something new without a line break in front of it, or behind a member's name.
+    /// Either that name is `get` or `set` and token `i` is the accessor's name, or this is an error. Says whether there
+    /// may be more to look at.
+    fn named(&self, i: usize) -> Result<bool, Stop> {
+        let a = self.a;
+        if i == 0 {
+            return Err(Stop(i, "a file cannot start like this"));
+        }
+        if a.role(i - 1) == KEY {
+            match self.accessor(i) {
+                Some(true) => return Ok(false),
+                Some(false) => return Err(Stop(i, "get or set and a name")),
+                None => {}
+            }
+        }
+        if a.newline(i) { Ok(true) } else { Err(Stop(i, "no line break")) }
+    }
+
+    /// Makes `get` or `set` in front of token `i`, which the grammar read as the name of a member, an accessor. `None` if
+    /// there is no such name; else whether token `i` is the accessor's name, as it has to be even in a line of its own.
+    fn accessor(&self, i: usize) -> Option<bool> {
+        let (a, t) = (self.a, self.a.t);
+        let r = match t.text(i - 1) {
+            _ if t.kinds[i - 1] != k::Ident || a.role(i) == METHOD_STAR => return None,
+            "get" => GET,
+            "set" => SET,
+            _ => return None,
+        };
+        if a.role(i) == STATIC && t.kinds[i + 1] == k::LParen {
+            self.set(i, KEY);
+        }
+        if !matches!(a.role(i), KEY | COMPUTED) {
+            return Some(false);
+        }
+        let open = if a.is_opener(i) { a.closer(i) } else { i } + 1;
+        self.set(i - 1, r);
+        a.goes_on(i);
+        if t.kinds[open] != k::LParen {
+            return Some(false);
+        }
+        // `get` has no parameter, `set` has one, behind which a comma may stand.
+        let close = a.closer(open);
+        if r == GET || close == open + 1 {
+            return Some(r == GET && close == open + 1);
+        }
+        let end = a.find(open + 1, a.frame(open + 1), 2);
+        Some(a.role(open + 1) != REST && (end == close || end + 1 == close))
+    }
+
+    fn first(&self, i: usize, out: &mut Out) -> Result<(), Stop> {
+        let a = self.a;
+        let refuse = |why| Err(Stop(i, why));
+        let ok = |yes: bool, why| if yes { Ok(()) } else { Err(Stop(i, why)) };
+        match a.role(i) {
+            AWAIT => ok(self.inside(i, true), "await as a name"),
+            NAME => {
+                // `#a in b` is an operand of what binds less than `in`.
+                let tight = |j: usize| a.role(j) == BIN && a.level(j) >= 10 || matches!(a.role(j), UNARY | AWAIT);
+                ok(i == 0 || !tight(i - 1), "#a in as an operand")
+            }
+            IMPORT => ok(matches!(self.kind(i + 1), k::LParen | k::Dot) || a.t.module && a.frame(i) == 0, "import"),
+            EXPORT => ok(a.t.module && a.frame(i) == 0, "export"),
+            EXPORT_SPECS => {
+                // Without `from` the first names are variables of this module.
+                let close = a.closer(i);
+                let name = |j: usize| matches!(self.kind(j), k::Ident | k::IdentEscaped | k::KwOf | k::KwFrom | k::KwAs | k::KwAsync);
+                let wrong = self.kind(close + 1) != k::KwFrom && (i + 1..close).any(|j| matches!(a.role(j), REF | SHORT) && !name(j));
+                ok(!wrong, "export of a word")
+            }
+            FOR_AWAIT => {
+                let of = a.find(i + 2, a.frame(i + 2), 1);
+                ok(self.inside(i, true) && a.role(of) == FOR_OF, "for await")
+            }
+            STATIC_BLOCK => self.no_return(a.entry(i).0),
+            DEFAULT_CASE => {
+                if let Some(_) = a.before(i, a.frame(i), |r, _| eq(r, b(DEFAULT_CASE))) {
+                    return refuse("two defaults");
+                }
+                Ok(())
+            }
+            YIELD => ok(a.t.kinds[i + 1] != k::KwOf && self.inside(i, false), "yield as a name"),
+            PREFIX => self.simple_target(i + 1, a.end(i)),
+            POSTFIX => self.simple_target(a.open(i - 1), i),
+            ASSIGN => self.target(a.open(i - 1), i, out),
+            FOR_IN | FOR_OF => {
+                let Some(o) = a.enclosing(i) else { return refuse("for without a head") };
+                if a.role(o + 1) == VAR {
+                    return Ok(());
+                }
+                // `for (async of b)` looks too much like the start of an arrow function.
+                if a.role(i) == FOR_OF && o + 2 == i && self.kind(o + 1) == k::KwAsync && a.role(o - 1) != FOR_AWAIT {
+                    return refuse("for (async of");
+                }
+                self.target(o + 1, i, out)
+            }
+            BIN if self.kind(i) == k::StarStar => self.power(i),
+            BIN => self.nullish(i),
+            // A method that is called `static`, or a declaration without a name.
+            PARAMS if self.kind(i - 1) == k::KwStatic => {
+                self.set(i - 1, KEY);
+                Ok(())
+            }
+            PARAMS | EXTENDS | CLASS_BODY => {
+                let mut j = i - 1;
+                j -= (a.role(j) == FN_STAR) as usize;
+                j -= (j > 0 && a.role(j - 1) == ASYNC) as usize;
+                ok(j > 0 && a.role(j - 1) == EXPORT_DEFAULT, "declaration without a name")
+            }
+            FN_DECL => ok(self.kind(i + 1) != k::Star, "generator as a body"),
+            CALL => {
+                self.set(i - 1, IMPORT_CALL);
+                Ok(())
+            }
+            DOT => {
+                let new = self.kind(i - 1) == k::KwNew;
+                self.set(i - 1, META);
+                ok(a.t.text(i + 1) == if new { "target" } else { "meta" }, "meta property")
+            }
+            KEY | COMPUTED => ok(self.accessor(i) == Some(true), "two names"),
+            _ => refuse("no rule for this mark"),
+        }
+    }
+
+    fn second(&self, i: usize) -> Result<(), Stop> {
+        let a = self.a;
+        let yes = match a.role(i) {
+            DEFAULT => a.enclosing(i).is_some_and(|o| a.role(o) == OBJECT_TGT),
+            ELSE => {
+                // The nearest `if` before it in this frame whose statement ends here.
+                let d = a.frame(i);
+                let mut j = i;
+                loop {
+                    let Some(p) = a.before(j, d, |r, _| eq(r, b(IF))) else { break false };
+                    if a.role(p) == IF && a.stmt_end(a.closer(p + 1) + 1) == i {
+                        break true;
+                    }
+                    j = p;
+                }
+            }
+            _ => true,
+        };
+        if yes { Ok(()) } else { Err(Stop(i, "default, while or else")) }
+    }
+
+    /// Whether `await` (or else `yield`) is an operator at token `i`.
+    fn inside(&self, mut i: usize, wait: bool) -> bool {
+        let a = self.a;
+        let is_async = |head: usize| wait && head > 0 && a.role(head - 1) == ASYNC;
+        // The parameters of the arrow at `j`.
+        let head = |j: usize| if a.role(j - 1) == CLOSE { a.open(j - 1) } else { j - 1 };
+        loop {
+            // An arrow function without braces around `i` in this frame? Not if a statement begins with `i`.
+            let near = if a.held(i) < 3 { None } else { a.before(i, a.frame(i), |r, key| or(eq(r, b(ARROW)), gt(b(3), and(key, b(15))))) };
+            if let Some(j) = near.filter(|&j| self.kind(j) == k::Arrow) {
+                return is_async(head(j));
+            }
+            let Some(o) = a.enclosing(i) else { return wait && a.t.module };
+            match a.role(o) {
+                FNBODY if a.role(o - 1) == ARROW => return is_async(head(o - 1)),
+                FNBODY => return self.marked(a.open(o - 1), wait),
+                PARAMS => return self.marked(o, wait),
+                STATIC_BLOCK => return false,
+                // Only computed keys see the function around the class.
+                CLASS_BODY if a.role(i) != COMPUTED => return false,
+                _ => {}
+            }
+            i = o;
+        }
+    }
+    /// The marks in front of a parameter list at `open`: `async function* name(`, `static async *[key](`.
+    fn marked(&self, open: usize, wait: bool) -> bool {
+        let a = self.a;
+        let mut j = open;
+        match a.role(j - 1) {
+            CLOSE => j = a.open(j - 1),
+            FN_DECL | FN_EXPR | FN_STAR => {}
+            _ => j -= 1,
+        }
+        while j > 0 {
+            j -= 1;
+            match a.role(j) {
+                ASYNC if wait => return true,
+                FN_STAR | METHOD_STAR if !wait => return true,
+                FN_STAR | METHOD_STAR | FN_DECL | FN_EXPR => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Tokens `start..end` are assigned to.
+    fn target(&self, start: usize, end: usize, out: &mut Out) -> Result<(), Stop> {
+        let a = self.a;
+        if matches!(a.role(start), ARRAY | OBJECT | ARRAY_TGT | OBJECT_TGT) && a.closer(start) == end - 1 {
+            // Recursive descent reads the pattern again, now that it is known to be one.
+            if a.t.kinds[start..end].iter().any(|&x| x == k::KwAwait || x == k::KwYield) {
+                return Err(Stop(start, "await or yield in a pattern"));
+            }
+            a.expand(out, start, end);
+            crate::rdl::patch(a.t, out, start).map_err(|e| Stop(e, "pattern"))?;
+            for q in start..end {
+                a.set(q, out.role[q]);
+            }
+            // `[...a = 1]`: the token behind the comma or bracket in front of a default.
+            for q in (start..end).filter(|&q| a.role(q) == DEFAULT && a.t.kinds[start..end].contains(&k::Ellipsis)) {
+                let first = a.before(q, a.frame(q), |_, key| eq(and(key, b(15)), b(2))).or(a.enclosing(q)).map_or(0, |j| j + 1);
+                if a.role(first) == REST {
+                    return Err(Stop(q, "default of a rest element"));
+                }
+            }
+            return Ok(());
+        }
+        self.simple_target(start, end)
+    }
+
+    fn simple_target(&self, start: usize, end: usize) -> Result<(), Stop> {
+        let a = self.a;
+        let refuse = Err(Stop(start, "not a target"));
+        // One operand: nothing in this frame may be an operator.
+        let mut j = start;
+        while j < end {
+            let r = a.role(j);
+            if a.level(j) < 15 && !matches!(r, CLOSE) && j != start
+                || matches!(r, UNARY | PREFIX | AWAIT | YIELD | NEW | POSTFIX | ASSIGN | ARROW | IMPORT_CALL | IMPORT | QDOT)
+            {
+                return refuse;
+            }
+            j = if a.is_opener(j) { a.closer(j) + 1 } else { j + 1 };
+        }
+        let last = a.role(end - 1);
+        if end == start + 1 {
+            return if last == REF { Ok(()) } else { refuse };
+        }
+        if last == NAME {
+            return if a.role(end - 2) == DOT && a.role(start) != META { Ok(()) } else { refuse };
+        }
+        if last == CLOSE {
+            let o = a.open(end - 1);
+            if a.role(o) == INDEX && a.role(o - 1) != QDOT {
+                return Ok(());
+            }
+            if o == start && a.role(o) == GROUP {
+                return self.simple_target(start + 1, end - 1);
+            }
+        }
+        refuse
+    }
+
+    /// The bracket that entry `open` opens belongs to no function, so `return` may stand only in the functions inside of it.
+    fn no_return(&self, open: usize) -> Result<(), Stop> {
+        let a = self.a;
+        let end = a.closer_entry(open);
+        let mut i = open;
+        while i < end {
+            // SAFETY: the lane has room behind the last token.
+            let m = unsafe {
+                let v = ld(a.role.add(i));
+                mask(or(eq(v, b(RETURN)), eq(v, b(FNBODY))))
+            };
+            if m == 0 {
+                i += 32;
+                continue;
+            }
+            i += m.trailing_zeros() as usize;
+            // SAFETY: as above.
+            if i < end && unsafe { *a.role.add(i) } == RETURN {
+                return Err(Stop(a.token(i), "return outside of a function"));
+            }
+            i = if i < end { a.closer_entry(i) + 1 } else { end };
+        }
+        Ok(())
+    }
+
+    /// `a ** b`: `a` may not have a unary operator.
+    fn power(&self, i: usize) -> Result<(), Stop> {
+        let a = self.a;
+        let mut j = i;
+        while j > 0 {
+            j -= 1;
+            let r = a.role(j);
+            if matches!(r, CLOSE | TPL_TAIL) {
+                j = a.open(j);
+                continue;
+            }
+            if matches!(r, UNARY | AWAIT) {
+                return Err(Stop(i, "unary operator in front of **"));
+            }
+            if a.level(j) < 15 || a.is_opener(j) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// `a ?? b` does not mix with `||` and `&&`.
+    fn nullish(&self, i: usize) -> Result<(), Stop> {
+        let a = self.a;
+        let d = a.frame(i);
+        let mixes = |j: usize| matches!(self.kind(j), k::PipePipe | k::AmpAmp);
+        let left = a.before(i, d, |_, key| gt(b(6), and(key, b(15))));
+        if left.is_some_and(mixes) || mixes(a.find(i + 1, d, 5)) {
+            return Err(Stop(i, "?? next to || or &&"));
+        }
+        Ok(())
+    }
+
+    /// The `while` of a `do` without braces.
+    fn do_while(&self, i: usize) -> Result<(), Stop> {
+        let a = self.a;
+        if a.role(i + 1) == BLOCK {
+            return Ok(());
+        }
+        let w = a.stmt_end(i + 1);
+        if a.role(w) != WHILE {
+            return Err(Stop(w, "do without while"));
+        }
+        self.set(w, DO_WHILE);
+        let e = a.closer(w + 1) + 1;
+        if a.role(e) == EMPTY {
+            self.set(e, SEMI);
+        }
+        Ok(())
+    }
+}

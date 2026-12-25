@@ -1,5 +1,5 @@
 //! `verdict <language> <file>`: what each parser says about one text; ONLY=oxc|rdt|v5 for one of them.
-use attack::check::{Check, Lang};
+use generator::check::{Check, Lang};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let lang = Lang::from(&a[1]).expect("a language");

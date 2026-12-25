@@ -1,15 +1,16 @@
 # validate: what does complete validation cost the skeleton parser, and is it still faster than descent?
 
-Status: finished except for the numbers marked `[pending]`. Everything is measured or counted unless it says "estimated". Timings are accepted runs of
+Status: finished. Everything is measured or counted unless it says "estimated". Timings are accepted runs of
 `tools/perf` (TAG=validate), core cycles per token of the parse stage, one binary per table, ratios paired per round. The final code is "version 10".
 
 ## 1. Answer
 
 * `v3v` (src/skelv.rs) is `v3` with complete validation. **The checks cost about 2.2 cycles per token**, 16% of v3v's time or +20% on top of v3. No file of the corpus is
   refused, so no fallback hides in the numbers.
-* **It is still about 1.45 times as fast as the lab's recursive descent `rd`** (corpus/x 1.44, js 1.39, min 1.67, files up to 60 KB 1.32; final code, final runs). In ten
-  accepted runs over the day the ratio on corpus/x was between 1.44 and 1.54: it follows the speed of the machine's memory (the lexer took 28.8 cycles in the runs with 1.44 and 25.2 in
-  the one with 1.54), because `v3v` reads and writes lanes and `rd` waits for branches.
+* **It is still about 1.45 times as fast as the lab's recursive descent `rd`** (corpus/x 1.44, js 1.39, min 1.67, files up to 60 KB 1.32; final code, final runs). In the ten
+  accepted runs since version 3 the ratio on corpus/x was between 1.44 and 1.54 (median 1.47; versions 1 and 2 had 1.33 to 1.42). It goes with the time the lexer takes in the same run (28.8 cycles in the runs with 1.44, 25.2 in the one with 1.54,
+  correlation -0.88), so probably with the speed of the shared memory: `v3v` reads and writes lanes, `rd` waits for branches. Two binaries with different code layout gave the same numbers within the same minutes (perf17).
+  When something else loads the memory, `v3v` loses more than `rd`: in the disturbed runs that I left out the ratio was as low as 1.16 (section 9).
 * **It is slower than the best recursive descent and far slower than the table automaton, and both validate, too:**
 
   | corpus/x, 11 rounds (perf14_x3) | rd | v3 | **v3v** | ra | pda | v7 |
@@ -20,11 +21,13 @@ Status: finished except for the numbers marked `[pending]`. Everything is measur
 
   `ra` is rdmax's descent by tail calls (its strict version of 16:01), `pda` the vpa agent's automaton with eight streams, `v7` the skeleton agent's fastest version. Two more runs of the
   same binary: v3v 13.32 and 13.52 (1.44, 1.44).
-* So validation is not free for a skeleton, and it decides the contest: `v7` *without any* check is slower than `pda`, which checks everything as a side effect of
-  its table. Whatever the checks cost, a skeleton with checks cannot win against it. (Estimate, not measured: these checks on top of `v7` would give about 10 cycles, ahead of `ra`, behind `pda`.)
-* On code that no parser here was tuned on, with the fallback inside the timed part (data/third, 27,863 files, 56.5 M tokens, perf15): rd 19.76, v3v+rd 13.14 (1.51), ra+rd 10.97 (1.80), pda+rd 8.27 (2.37).
-* **Zero false accepts** in several billion programs (section 5), but only after four holes that earlier, equally clean-looking campaigns had missed. **Refusals**: none on the corpus and none on 231 packages the
-  final version had never seen (10,767 files, 25.6 M tokens); earlier versions refused 0.3 to 1.4% of the tokens of unseen code because of a few huge files (section 7).
+* So validation is not free for a skeleton, and it decides the contest: `v7` *without any* check is 5% slower than `pda`, which checks everything as a side effect of
+  its table. Whatever the checks cost, a skeleton with checks cannot win against it on this corpus. Only on the files up to 60 KB, where the streams of `pda` do not fill, `v7` is ahead (8.6 against 10.2 cycles).
+  Estimate, not measured: these checks on top of `v7` would give about 10 cycles on corpus/x, a little ahead of `ra` and well behind `pda`, and about the time of `pda` on the small files.
+* On code that no parser here was tuned on, with the fallback inside the timed part (329 packages, 27,863 files, 56.5 M tokens, perf15): rd 19.76, v3v+rd 13.14 (1.51), ra+rd 10.97 (1.80),
+  pda+rd 8.27 (2.37). On the 231 packages of the last unseen set (10,581 files, 25.6 M tokens, perf18, a noisy run): rd 22.4, v3v+rd 14.6 (1.56, 1.37-1.62), ra+rd 12.5 (1.84), pda+rd 8.9 (2.53).
+* **Zero false accepts in 2.1 billion programs (2.0 billion of them invalid) with the final code**, and in 3.7 billion with the version before it (section 5), but only after four holes that earlier, equally clean-looking campaigns had missed. **Refusals**: none on the corpus and none on 231 packages the
+  final version had never seen (10,767 files, 25.6 M tokens); on the four unseen sets before that, the version of the moment refused 5.7, 1.4, 0.8 and 0.3% of the tokens, mostly because of a few huge files (section 7).
 
 ## 2. What v3 does not check
 
@@ -111,6 +114,9 @@ Three layers, from argument to test.
 | Modules: import and export forms, lists, attributes, reserved names in lists, only at the top level, one default | token by token | openers (`import`, `export`, `specifiers`) |
 | `return`, `new.target`, `await`, `yield` only in their functions | frame kinds STMT_O/SWITCH_O; walk outwards | roles, marks (`last`) |
 
+The scan guesses: whether a colon closes something, whether `++` is postfix, whether a sign is an operator, whether `case a, b:` ends a clause. Guesses are safe because later passes check the
+result: every closer against its opener, every token against the relation.
+
 What this argument needs: the frames are exact (no opener survives where none may stand, no closer of the wrong kind), and a check sees the final state of the token in
 front. Scalar code changes states only (i) in the opener pass, which goes from left to right and finishes before any neighbour is checked, and (ii) at five places in `odd`,
 where the one token that can see the change is checked again on the spot. `boxcheck` proves the lemma that (ii) needs for signs (what may follow `+` does not depend on
@@ -131,11 +137,36 @@ state even when no wrong program has slipped through yet.
 
 ### What was tried
 
-[pending: totals]
+The final code (version 10), tables closed, as it ships (`final/totals.txt`). "Refused by `rd`" are the invalid programs that `v3v` had to refuse:
+
+| | programs | refused by `rd` | accepted by `v3v` | false accepts | wrong trees | wrong states |
+|---|---|---|---|---|---|---|
+| all sequences of 2 out of 160 words and of 3 out of 99 in 112 frames, as script and module, a line break in any one gap or none; all pairs of a left and a right piece (191 x 205) in 200 frames; 249 million random programs of four pieces | 1,389,577,664 | 1,343,303,417 | 20,780,795 | 0 | 0 | 0 |
+| random walks through accepted programs, 6 runs | 242,528,512 | 195,034,827 | 39,644,435 | 0 | 0 | 0 |
+| mutants, one or several changes, 1 run | 48,692,480 | 42,846,867 | 4,574,822 | 0 | 0 | 0 |
+| completions of refused programs (`finish`), 10 runs | 402,942,750 | 401,604,566 | 717,622 | 0 | 0 | 0 |
+| long programs (`far`), 1 run, 2.3 billion tokens | 4,347,840 | 3,439,367 | 770,100 | 0 | 0 | 0 |
+| **sum** | **2,088,089,246** | **1,986,229,044** | **66,487,774** | **0** | **0** | **0** |
+
+So 694 million of these are mutants (or completed mutants) and 639 million of the mutants are invalid. The same code with *open* tables (every entry that the rules allow): 269 million programs more, 0/0/0. The same code with the scalar
+test for every token instead of the boxes: 57 million mutants, 0/0/0, and the same counts as `v3v` on the hand-written cases.
+
+Version 9, which differs only in rare forms, had the longer battery (`final/v9/totals.txt`): 3,719,049,622 programs, 3,574,328,813 refused by `rd`, 88,186,091 accepted, 0/0/0. The enumerations of both versions are partly the same programs.
+
+oxc_parser refuses 10,445 of the programs that `rd` and version 10 accept (0.016%). I looked at all samples that the fuzzers keep. All are of three kinds: rules about the text of names (`\u0061wait` in modules, and so on; almost all), import attributes given twice,
+and one real gap that `v3v` shares with `rd` (section 6, second point).
+
+Other checks of version 10: corpora x, js, min, small: 3,954 files, 21,030,987 tokens, 0 refused, all links and states right. test262: 0 false accepts, 0 wrong trees (of 1,981 valid programs 68 refused). 6,300 generated programs nested 60 to 200 deep: 1,445 accepted, all
+right, the others refused for depth. 320 programs of 200,000 tokens made to be slow: no hang, none slow. AddressSanitizer with overflow checks: 9.0 M mutants and 0.4 M long programs (213 M tokens) clean.
 
 How strong is `finish`? It takes an invalid program, keeps everything up to the token where `rd` stops, completes it in many plausible ways, and asks whether the parser objects at
 or before that token at all. On version 7 (three holes) it found 110, 205 and 116 distinct false accepts in three runs of 85 s, where 514 million enumerated programs had found none and random walks
 one or two per run. On version 8 (hole 4, about one in half a billion mutants) it found one and two.
+
+**Places where the objection comes late.** Hole 4 was a place where the parser only objected at some later token. So `finish` counts the kinds of places (last four tokens with their roles, frames around them) at which `v3v` never
+objects at the wrong token or before it: 0.16% of the places tried 24 times or more. Such a place is harmless if the program up to there can still become valid, or if the late objection is only a matter of the order of the passes. For the 310 late places of two runs the tool searches a
+program that is valid with another token at that place and puts the wrong token back: 25 have a valid completion, for 241 it found such pairs (1,246 pairs, `v3v` refuses every one, so it does object to that token), 44 stayed open. Of these nearly all are a head without its bracket or a wrong
+closer inside a `do` without braces (`do for a`). I enumerated that family (`fz/dofam.py`: contexts x nesting x head x wrong token x rest x end): 6,901,440 programs, 111,594 valid ones accepted, 0 false accepts.
 
 ### Holes that were found, and by what
 
@@ -149,7 +180,7 @@ The order matters for how much to trust the zeros above: each new kind of test f
 | **random walks** through accepted programs | version 7, after half a billion clean programs: `class a { a = a ++`, line break, `a ? a : a }` (needs five tokens in the right place), and a second family with `++` alone on its line in front of a bracket: `{ } ++`, line break, `{ } [ ]`; a third with a template there |
 | the state oracle | the same first hole from one single *valid* program that uses it |
 | long programs with deep nesting (`far`) | no wrong verdict; the links of `case` inside a function inside an assignment pattern (also wrong in the lab's v3) |
-| **an assertion** in the fuzz build ("this combination cannot occur") | version 8, after 740 million clean programs: `for ( function ( a ) function ( a ) { a } ; ; d ) ;`. A nameless `function` where none may stand got the frame of an error, its two steps in the running sum of frames did not cancel, all later frames were off by one, and one of the shifted frames allows everything |
+| **an assertion** in the fuzz build ("this combination cannot occur") | version 8, after 1.0 billion clean programs on it (253 M mutants, 759 M enumerated ones): `for ( function ( a ) function ( a ) { a } ; ; d ) ;`. A nameless `function` where none may stand got the frame of an error, its two steps in the running sum of frames did not cancel, all later frames were off by one, and one of the shifted frames allows everything |
 | the hand-written cases for a *new* form | version 10 while it was made: `case a, if:` and `case a, default:`; the scan turns keywords in front of a colon into names |
 
 The first three holes had one cause: the scan guesses whether `++` is postfix from the token in front, and does not see line breaks. Now nothing but a name, `this` or
@@ -160,8 +191,14 @@ Hole 4 is closed by refusing any opener without a role at once, instead of relyi
 
 * That the state is exact and the relation right is tested, not derived from the grammar by machine. The scalar code (`keyword`, `rare`, `odd`, `marks`, import/export) is only tested. A mistake
   would have to be in a combination that no test hit. The history above says how to read "0 of N": it bounds the rate of *that generator* at about 3/N, and says nothing about programs it does not make.
-* Oracles can share a mistake. `rd` is the reference; oxc_parser is asked wherever `rd` accepts. What both accept wrongly, `v3v` may accept, too.
+* Oracles can share a mistake. `rd` is the reference; oxc_parser is asked wherever `rd` accepts. What both accept wrongly, `v3v` may accept, too. One mistake
+  is shared with `rd` alone: `import "b"`, line break, `with (a) {}` is accepted, although the grammar inserts no semicolon there, because `with` could continue the import. The program is invalid in any case, since modules are strict code and may not
+  contain `with` statements; but neither parser checks that, so a later stage must.
 * Import and export lists are read token by token and exempt from the state oracle.
+* What a parser on token kinds cannot see, or `rd` leaves to later stages: test262's directory `fail` has 582 programs that lex without an error, and `rd` accepts 59 of them, `v3v` 57. 39 are escapes and octal numbers
+  in strict code and in templates, 4 the contents of regular expressions, 3 unusual characters, 4 a `return` outside of functions (allowed here on purpose, for CommonJS), 5 import/export in a script (the loader takes them for modules), 3 are valid by
+  now (class fields, `for (var a = 1 in b)`). The last one is a gap of `rd` and oxc_parser, which `v3v` refuses: `function f() { var await }` in a module. oxc_parser, without its semantic analysis, refuses 6 of the 59
+  (escapes in templates) and accepts 19 others that `rd` and `v3v` refuse: an initialiser in `for (var a = 1 of b)`, functions as bodies of loops and `with`, `class {}` without a name.
 * Rules about the *text* of names are checked by neither `rd` nor `v3v`: escaped keywords, `constructor` as a field, accessor or generator, static `prototype`, `#constructor`, duplicate exports, duplicate
   import attributes, lone surrogates in export names. So is everything that needs scopes: redeclarations, labels of `break`, `delete a` in strict mode, undeclared private names.
 * The precondition: the lexer reported no error. For plain JavaScript that also rules out `Invalid` tokens (read in `oxc_lexer`; only skipped TSX type arguments can drop a diagnostic).
@@ -178,7 +215,7 @@ with packages it had never seen, each time with the version of that moment; what
 | 1: 165 packages (oracle agent) | 6 | 27,293 | 263 | 0.96% | 5.67% | `return`, line break, statement keyword; `(a.b) = c`; members named `super`, `enum`, `function`; `extends class {}`; import attributes |
 | 2: 257 packages | 7 | 39,567 | 8 | 0.020% | 1.44% | one file nested 302 deep (sql.js) has 1.42 of the 1.44 points |
 | 3: 329 packages | 9 | 28,311 | 3 | 0.011% | 0.79% | one bundle with `` `${a}${yield* b}` ``, for which the closed tables had no witness; `return`, line break, `async function`; `import.meta` in a file taken for a script |
-| 4: $S/heldout/x, 61 packages | 9 + new witnesses | 34,253 | 5 | 0.015% | 0.26% | `case a, b:` (terser bundle), `++(a.b)` (highcharts, 3 files), `((a.b)) = c` (webpack) |
+| 4: $S/heldout/x, 61 packages | 9 + new witnesses | 34,259 | 5 | 0.015% | 0.26% | `case a, b:` (terser bundle), `++(a.b)` (highcharts, 3 files), `((a.b)) = c` (webpack) |
 | 5: 231 packages | 10 (final) | 10,767 | **0** | **0%** | **0%** of 25.6 M | |
 
 * A few huge bundles decide the number by tokens; by files the goal of 0.1% was met from set 2 on, by tokens only by the final version on set 5. Its zero is one sample: 0 of 10,767 files means
@@ -213,6 +250,7 @@ All accepted by `tools/perf`. Speed against `rd` of the same run in parentheses.
 | perf1 | version 1 | x | 19.84 | 11.44 (1.74) | 14.41 (1.38) | |
 | perf2 | 2 | x | 20.10 | 11.09 (1.81) | 14.12 (1.42) | |
 | perf4 | 2 | x | 19.28 | 11.23 | 14.29 (1.35) | without line breaks 13.40 |
+| perf5 | 2 | x | 19.68 | 11.39 | 14.77 (1.33) | without line breaks 13.48 |
 | perf6 | 2 | x, files up to 60 KB | 18.37 | 11.62 (1.58) | 14.43 (1.27) | |
 | perf8 | 3 | x | 20.32 | 10.98 (1.85) | 13.24 (1.53) | without checks 11.19 |
 | perf9 | 4 | x | 20.02 | 11.45 | 13.38 (1.48) | without checks 11.59 |
@@ -229,13 +267,23 @@ All accepted by `tools/perf`. Speed against `rd` of the same run in parentheses.
 | perf14 | **10** | min, 15 | 22.63 | 11.89 (1.90) | **13.50 (1.67**, 1.64-1.73) | ra 11.58 (1.94), pda 7.57 (2.98), v7 8.57 (2.61), lexer 14.31 |
 | perf14 | **10** | x, files up to 60 KB, 15 | 18.10 | 11.70 (1.55) | **13.70 (1.32**, 1.29-1.35) | ra 10.92 (1.66), pda 10.17 (1.79), v7 8.61 (2.09), lexer 25.71 |
 | perf15 | **10** | data/third with fallback, 5 | 19.76 | 11.25 (1.76) | **13.14 (1.51**, 1.46-1.52) | ra 10.97 (1.80), pda 8.27 (2.37), lexer 28.11 |
+| perf18 | **10** | data/fifth with fallback, 9, noisy | 22.39 | 12.38 (1.83) | **14.59 (1.56**, 1.37-1.62) | ra 12.45 (1.84), pda 8.92 (2.53), lexer 27.92 |
 | perf17 | **10** | x, 9, two binaries | 19.57 / 19.55 | 11.15 / 11.16 (1.75, 1.74) | 13.43 / 13.48 (1.46, 1.44) | lexer 27.24 / 28.53 |
 
 With the lexer in front (perf14_x3): rd 48.1, v3 39.9, v3v 42.0, ra 39.6, pda 36.2, v7 36.6 cycles per token.
 
 Passes of v3v (perf10, version 6): scan 2.31, brackets 1.79, openers 2.75, roles 3.37, operators 1.37, marks 1.38, patches 0.04. The same without checks: 2.34, 1.86, 2.87, 2.23, 1.41, 1.04, 0.04.
 
-Two accepted runs were visibly disturbed (rd between 20.4 and 30.7, and between 19.7 and 29.1 cycles) and are not used.
+Four accepted runs were visibly disturbed (rd or the lexer swung by 35% and more between rounds); I repeated them and use the repetition. They would have made `v3v` look the same or worse, never better:
+
+| run left out | lexer | rd | v3v | the repetition |
+|---|---|---|---|---|
+| version 2, x, 08:25 | 36.7 | 25.17 | 21.51 (1.16, 1.02-1.48) | 1.33 to 1.42 |
+| version 10, js (perf14_js_disturbed.log) | 31.2 | 21.80 | 16.86 (1.37, 1.26-1.54) | 1.39 |
+| version 10, data/fifth, first (perf18_disturbed.log) | 27.6 | 22.50 | 14.38 (1.57, 1.45-1.93) | 1.56 |
+| version 10, data/fifth, second | 37.5 | 22.00 | 21.26 (1.43, 1.00-1.61) | 1.56 |
+
+So under memory pressure (lexer above 35 cycles) most of the lead over `rd` can disappear. `ra` and `pda` keep more of theirs (1.85 and 2.24 in the last of these runs).
 
 ## 10. What failed
 
@@ -254,13 +302,14 @@ Two accepted runs were visibly disturbed (rd between 20.4 and 30.7, and between 
 * The original `rd` accepted many invalid programs (corrected during the day by the oracle agent): missing initialisers, declarations without a name, bad targets, mixed `??`, rest not last, `new.a`, two `default`s,
   several declarators in for-in/of heads, `for (async of a)`, tagged templates in optional chains, `await` in non-async functions of modules, lexical declarations as bodies, import/export in scripts, `return` in
   static blocks, wrong argument counts of `import()`; and it refused the valid `yield of`. The corrected one still accepts `const a;`, `new.target` at the top level, `import.meta` in scripts,
-  two `export default` and `import {yield} from`; `v3v` refuses these.
+  two `export default`, `import {yield} from` and `var await` in modules; `v3v` refuses these. It also accepts `import "b"`, line break, `with (a) {}`, as does `v3v` (section 6).
 * `skel3.rs:1265` in the lab calls `rd::patch` instead of `rdl::patch`: wrong links of `case` for a function with a `switch` inside an assignment pattern.
 * v3 does not come back from some invalid programs, has wrong trees on several valid ones (section 2; consume's report lists more), and its `find` is quadratic/32 on long chains such as `a ? b : c ? d : ...`.
 * oxc_lexer: `let in a`, line break, `/ b / c` (also `let instanceof a` and `let`, line break, `void a`, line break, `/ b / c`): the tape has a regular expression where oxc_parser sees two divisions.
 * `is_module` of the lab missed three minified modules (fixed since); `lean.rs::full_link` used the wrong class for the middle of a template (fixed since).
 * The brief says that 12 of `rd`'s 19.5 cycles are mispredictions. rdmax's measurements say 7 to 8.7.
-* `tools/perf` accepted a run in which `rd` swung between 20.4 and 30.7 cycles per token.
+* `tools/perf` accepts runs in which `rd` swings by 40% between rounds (20.4 to 30.7, 19.7 to 29.1, 20.9 to 30.8 cycles per token): it sees other processes of this machine, not other users of the shared memory.
+  The 10%-90% range of the paired ratios shows it.
 * The brief's goal "refusals below 0.1% of tokens" depends on single files: one bundle of 440,000 tokens is 0.8% of 329 packages.
 
 ## 12. Files, and how to repeat it
@@ -269,8 +318,8 @@ All in /tmp/claude-0/s/869047970030/scratchpad/swarm/validate.
 
 * `src/skelv.rs` the parser, `src/vt.rs` classes, states, frames and the rules, `src/vtw.rs` the entries with witnesses (generated), `src/vtc.rs` the boxes (generated), `src/bin/boxes.rs` the solver,
   `src/bin/boxcheck.rs` the exhaustive check of the tables. `old/v*/src` earlier versions.
-* `fuzz/` the fuzzers: `mutate` (WALK=1 for random walks), `every` (all sequences of n tokens in 112 frames), `pieces` (all pairs of larger pieces in 200 frames), `finish`, `far` (programs of up to a megabyte),
+* `fuzz/` the fuzzers: `mutate` (WALK=1 for random walks), `every` (all sequences of n tokens in 112 frames), `pieces` (all pairs of larger pieces in 200 frames), `finish` (the version with minimal pairs is bin/probe10v/finish), `far` (programs of up to a megabyte),
   `cases` (8,969 programs from `cases/*.txt`), `files`, `stress`, `hunt` (witnesses), `seen` (writes src/vtw.rs), `dump`. They work with every parser of the lab: `mutate v3 20 1`.
-* `build.sh`, `wbuild.sh "<features>" <name>`, `arenabuild.sh` (with the parsers of the other agents), `regen.sh 4 60 1` (boxes), `witness.sh`, `final.sh <step>...` (the whole battery), `totals.py`.
+* `build.sh`, `wbuild.sh "<features>" <name>`, `arenabuild.sh` (with the parsers of the other agents), `regen.sh 4 60 1` (boxes), `witness.sh`, `final.sh <step>...` (the whole battery; `PROBE=bin/probe10` for the final code), `totals.py`.
 * Timings: `TAG=validate ROUNDS=9 ONLY=rd,v3,v3v,ra,pda,v7 $S/tools/perf bin/arena/project $S/corpus/x`; ablation: `VARIANTS=1` and `duel`; `FALLBACK=1` puts `rd` behind every parser.
 * `perf*.log` raw timings, `final/` raw results of the battery (`final/v9` for version 9), `fz/` everything before that.

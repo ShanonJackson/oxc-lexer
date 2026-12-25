@@ -1,8 +1,0 @@
-#!/bin/bash
-# fuzz7 <parser> <seconds> <seed> [modes]: mutants of real code, all languages at once; NOFALL=1 for the automaton alone
-S=/tmp/claude-0/s/869047970030/scratchpad
-modes=${4:-js ts tsx jsx dts}; B=${BIN:-$S/fuzz7/target/release/mutate}; O=${OUT:-$S/t/fuzz7}; mkdir -p $O
-for m in $modes; do MODE=$m SHOW=${SHOW:-60} HEAVY_MAX=${HEAVY_MAX:-400} $S/tools/heavy $B $1 $2 $3 > $O/$m.txt 2>&1 & done; wait
-for m in $modes; do echo "######## $m"; grep -aE "^(HANG|PANIC)" $O/$m.txt | cut -c1-300; sed -n 2,3p $O/$m.txt
-  awk '/^--- rd refuses/{p=1} /^--- only/{p=0} /^--- different/{p=1} /^--- valid/{p=0} {if(p) print}' $O/$m.txt | awk -v L=${LINES_:-14} '/^--- /{n=0} {n++; if(n<=L) print}' | cut -c1-190
-done

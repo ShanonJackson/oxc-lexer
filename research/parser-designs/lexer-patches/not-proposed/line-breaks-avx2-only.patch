@@ -1,0 +1,991 @@
+--- a/src/pipeline/bitmap.rs	2026-12-25 12:39:35.510168459 +0000
++++ b/src/pipeline/bitmap.rs	2026-12-25 15:00:26.977091597 +0000
+@@ -145,6 +145,64 @@
+     }
+ }
+ 
++/// Per 64-byte block: bytes that end a line, and starts of whitespace and comments. The first ones are cleared inside
++/// tokens that are kept, so that a bit is left only where the break stands between two tokens.
++#[derive(Clone, Copy)]
++pub(super) struct Lines<'a>(&'a [Cell<[u64; 2]>]);
++
++impl<'a> Lines<'a> {
++    pub(super) fn new(blocks: &'a mut [[u64; 2]]) -> Self {
++        Self(Cell::from_mut(blocks).as_slice_of_cells())
++    }
++
++    #[inline(always)]
++    pub(super) fn first(self, count: usize) -> Self {
++        Self(&self.0[..count])
++    }
++
++    #[inline(always)]
++    pub(super) fn block(self, b: usize) -> [u64; 2] {
++        self.0[b].get()
++    }
++
++    #[inline(always)]
++    pub(super) fn set_newline(self, i: usize) {
++        let [newline, trivia] = self.0[i >> 6].get();
++        self.0[i >> 6].set([newline | 1 << (i & 63), trivia]);
++    }
++
++    #[inline(always)]
++    pub(super) fn set_trivia(self, i: usize) {
++        let [newline, trivia] = self.0[i >> 6].get();
++        self.0[i >> 6].set([newline, trivia | 1 << (i & 63)]);
++    }
++
++    /// Bytes a..b belong to one token.
++    #[inline(always)]
++    pub(super) fn token(self, a: usize, b: usize) {
++        let (first, last) = (a >> 6, (b - 1) >> 6);
++        let lo = !0u64 << (a & 63);
++        let hi = !0u64 >> (63 - ((b - 1) & 63));
++        let [newline, trivia] = self.0[first].get();
++        if first == last {
++            self.0[first].set([newline & !(lo & hi), trivia]);
++            return;
++        }
++        self.0[first].set([newline & !lo, trivia]);
++        for block in &self.0[first + 1..last] {
++            block.set([0, block.get()[1]]);
++        }
++        let [newline, trivia] = self.0[last].get();
++        self.0[last].set([newline & !hi, trivia]);
++    }
++
++    #[inline(always)]
++    pub(super) fn clear_trivia(self, i: usize) {
++        let [newline, trivia] = self.0[i >> 6].get();
++        self.0[i >> 6].set([newline, trivia & !(1 << (i & 63))]);
++    }
++}
++
+ /// Clears bits a..=b in blocks, the blocks from the one holding bit a to the one holding bit b.
+ #[inline(always)]
+ fn clear_bits(blocks: &[Cell<u64>], a: usize, b: usize) {
+@@ -176,6 +234,7 @@
+     pub dot: Bitmap<'a>,
+     /// Bytes the misc passes look at: hash, backslash, non-ASCII, vertical tab and form feed.
+     pub misc: Bitmap<'a>,
++    pub lines: Lines<'a>,
+ }
+ 
+ impl Bitmaps<'_> {
+@@ -190,6 +249,7 @@
+             digit: self.digit.first(count),
+             dot: self.dot.first(count),
+             misc: self.misc.first(count),
++            lines: self.lines.first(count),
+         }
+     }
+ }
+--- a/src/pipeline/carve/comments.rs	2026-12-25 12:39:35.510203042 +0000
++++ b/src/pipeline/carve/comments.rs	2026-12-25 15:00:26.979063278 +0000
+@@ -4,7 +4,7 @@
+ use crate::{error::DiagCode, token::TokenKind};
+ 
+ use crate::pipeline::{
+-    bitmap::Bitmap,
++    bitmap::{Bitmap, Lines},
+     bytes::{is_ls_ps_tail, is_ws, unicode_ws_len},
+     kinds::Kinds,
+     lanes::Lanes,
+@@ -20,15 +20,17 @@
+ pub(super) fn lex_line_comment(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     s: usize,
+     lanes: &mut Lanes,
+     cpu: impl Cpu,
+ ) -> usize {
+     let (end, license_at) = scan_line_comment(src, s + 2, cpu);
+-    mark_token(token_start, kinds, s, end, TokenKind::LineComment, cpu);
++    mark_token(token_start, lines, kinds, s, end, TokenKind::LineComment, cpu);
+     if end < src.len() {
+         token_start.set(end, cpu);
++        lines.set_trivia(end);
+     }
+     let legal = license_at.is_some_and(|at| at as usize + 8 < end);
+     let body = comment_body(src.bytes(), s as u32, end as u32, false, cpu);
+@@ -49,6 +51,7 @@
+ pub(super) fn lex_block_comment(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     s: usize,
+     lanes: &mut Lanes,
+@@ -59,7 +62,7 @@
+     if e >= src.len() {
+         lanes.push_diag(s as u32, (src.len() - s) as u32, DiagCode::UnterminatedBlockComment);
+     }
+-    mark_token(token_start, kinds, s, end, TokenKind::BlockComment, cpu);
++    mark_token(token_start, lines, kinds, s, end, TokenKind::BlockComment, cpu);
+ 
+     let body = comment_body(src.bytes(), s as u32, end as u32, true, cpu);
+     let m = if e < src.len() {
+@@ -112,14 +115,15 @@
+ pub(super) fn lex_comment_at(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     s: usize,
+     lanes: &mut Lanes,
+     cpu: impl Cpu,
+ ) -> usize {
+     match (src[s], src[s + 1]) {
+-        (b'/', b'*') => lex_block_comment(src, token_start, kinds, s, lanes, cpu),
+-        (b'/', b'/') => lex_line_comment(src, token_start, kinds, s, lanes, cpu),
++        (b'/', b'*') => lex_block_comment(src, token_start, lines, kinds, s, lanes, cpu),
++        (b'/', b'/') => lex_line_comment(src, token_start, lines, kinds, s, lanes, cpu),
+         _ => s + 1,
+     }
+ }
+@@ -149,6 +153,7 @@
+ pub(super) fn lex_html_open_comment(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     op_char: Bitmap,
+     s: usize,
+@@ -158,7 +163,7 @@
+     if module {
+         lanes.push_diag(s as u32, 4, DiagCode::HtmlCommentInModule);
+     }
+-    lex_html_comment(src, token_start, kinds, op_char, s, 4, CommentKind::HtmlOpen, lanes)
++    lex_html_comment(src, token_start, lines, kinds, op_char, s, 4, CommentKind::HtmlOpen, lanes)
+ }
+ 
+ /// Annex B B.1.3: does the `>` at `s` end a `-->` that opens a comment? Only in a script, and
+@@ -185,12 +190,13 @@
+ pub(super) fn lex_html_close_comment(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     op_char: Bitmap,
+     s: usize,
+     lanes: &mut Lanes,
+ ) -> usize {
+-    lex_html_comment(src, token_start, kinds, op_char, s - 2, 3, CommentKind::HtmlClose, lanes)
++    lex_html_comment(src, token_start, lines, kinds, op_char, s - 2, 3, CommentKind::HtmlClose, lanes)
+ }
+ 
+ /// Lex the HTML comment at start, which runs to the end of the line after its delimiter.
+@@ -198,6 +204,7 @@
+ fn lex_html_comment(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     op_char: Bitmap,
+     start: usize,
+@@ -210,9 +217,10 @@
+     let body_start = start + delimiter_len;
+     let end = find_line_terminator(src, body_start, cpu);
+     token_start.set(start, cpu);
+-    mark_token(token_start, kinds, start, end, TokenKind::LineComment, cpu);
++    mark_token(token_start, lines, kinds, start, end, TokenKind::LineComment, cpu);
+     if end < src.len() {
+         token_start.set(end, cpu);
++        lines.set_trivia(end);
+     }
+     // Clear the comment from op_char, or coalesce would read it as operators.
+     op_char.clear_range(start, end - 1, cpu);
+--- a/src/pipeline/carve/common.rs	2026-12-25 12:39:35.510219661 +0000
++++ b/src/pipeline/carve/common.rs	2026-12-25 15:00:26.978863506 +0000
+@@ -3,7 +3,7 @@
+ use crate::{error::DiagCode, token::TokenKind};
+ 
+ use crate::pipeline::{
+-    bitmap::{Bitmap, Bitmaps},
++    bitmap::{Bitmap, Bitmaps, Lines},
+     bytes::{hex_digit, is_ls_ps_tail},
+     disambiguate::DisambiguateState,
+     find::find,
+@@ -33,6 +33,7 @@
+ #[inline(always)]
+ pub(super) fn mark_token(
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     s: usize,
+     end: usize,
+@@ -43,6 +44,14 @@
+     if end > s + 1 {
+         token_start.clear_range(s + 1, end - 1, cpu);
+     }
++    match kind {
++        TokenKind::LineComment | TokenKind::BlockComment => lines.set_trivia(s),
++        _ if end > s => lines.token(s, end),
++        _ => {}
++    }
++    if kind == TokenKind::JsxText {
++        lines.clear_trivia(s);
++    }
+ }
+ 
+ /// Lex the string literal opening at `s`. Returns the resume index. Shared
+@@ -52,6 +61,7 @@
+ pub(super) fn lex_string(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     s: usize,
+     c: u8,
+@@ -67,7 +77,7 @@
+     } else if e >= src.len() {
+         lanes.push_diag(s as u32, (src.len() - s) as u32, DiagCode::UnterminatedString);
+     }
+-    let (end, be) = mark_string(src, token_start, kinds, s, c, e, cpu);
++    let (end, be) = mark_string(src, token_start, lines, kinds, s, c, e, cpu);
+     lanes.push_string(src.padded(), s + 1, be, cpu);
+     end
+ }
+@@ -78,6 +88,7 @@
+ pub(super) fn lex_jsx_attribute_string(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     s: usize,
+     c: u8,
+@@ -88,7 +99,7 @@
+     if e >= src.len() {
+         lanes.push_diag(s as u32, (src.len() - s) as u32, DiagCode::UnterminatedString);
+     }
+-    let (end, be) = mark_string(src, token_start, kinds, s, c, e, cpu);
++    let (end, be) = mark_string(src, token_start, lines, kinds, s, c, e, cpu);
+     lanes.push_string_raw(src.padded(), s + 1, be, cpu);
+     end
+ }
+@@ -99,6 +110,7 @@
+ fn mark_string(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     s: usize,
+     c: u8,
+@@ -106,7 +118,7 @@
+     cpu: impl Cpu,
+ ) -> (usize, usize) {
+     let end = if e < src.len() { e + 1 } else { src.len() };
+-    mark_token(token_start, kinds, s, end, TokenKind::String, cpu);
++    mark_token(token_start, lines, kinds, s, end, TokenKind::String, cpu);
+     let be = if e < src.len() {
+         e
+     } else if src.len() > s + 1 && src[src.len() - 1] == c {
+@@ -126,6 +138,7 @@
+ pub(super) fn lex_template_segment(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     s: usize,
+     head_kind: TokenKind,
+@@ -139,7 +152,7 @@
+     }
+     let opens_substitution = ended_by == TemplateEnd::Substitution;
+     let kind = if opens_substitution { head_kind } else { flat_kind };
+-    mark_token(token_start, kinds, s, end, kind, cpu);
++    mark_token(token_start, lines, kinds, s, end, kind, cpu);
+     lanes.push_template(src.padded(), s + 1, end - ended_by.delimiter_len(), cpu);
+     (end, opens_substitution)
+ }
+@@ -164,6 +177,7 @@
+         &mut self,
+         src: Source,
+         token_start: Bitmap,
++        lines: Lines,
+         kinds: Kinds,
+         s: usize,
+         lanes: &mut Lanes,
+@@ -171,7 +185,7 @@
+     ) -> usize {
+         let (head, flat) = (TokenKind::TemplateHead, TokenKind::TemplateNoSub);
+         let (end, opened) =
+-            lex_template_segment(src, token_start, kinds, s, head, flat, lanes, cpu);
++            lex_template_segment(src, token_start, lines, kinds, s, head, flat, lanes, cpu);
+         if opened {
+             self.0.push(0);
+         }
+@@ -190,6 +204,7 @@
+         &mut self,
+         src: Source,
+         token_start: Bitmap,
++        lines: Lines,
+         kinds: Kinds,
+         s: usize,
+         lanes: &mut Lanes,
+@@ -203,7 +218,7 @@
+         self.0.pop();
+         let (middle, tail) = (TokenKind::TemplateMiddle, TokenKind::TemplateTail);
+         let (end, opened) =
+-            lex_template_segment(src, token_start, kinds, s, middle, tail, lanes, cpu);
++            lex_template_segment(src, token_start, lines, kinds, s, middle, tail, lanes, cpu);
+         if opened {
+             self.0.push(0);
+         }
+@@ -214,7 +229,7 @@
+ /// Lex a hashbang line at the start of the source; returns where carving resumes, 0 without one.
+ #[cpu_multiversion]
+ #[inline(always)]
+-pub(super) fn lex_hashbang(src: Source, token_start: Bitmap, kinds: Kinds, cpu: impl Cpu) -> usize {
++pub(super) fn lex_hashbang(src: Source, token_start: Bitmap, lines: Lines, kinds: Kinds, cpu: impl Cpu) -> usize {
+     if !(src.len() >= 2 && src[0] == b'#' && src[1] == b'!') {
+         return 0;
+     }
+@@ -223,6 +238,7 @@
+     token_start.clear_range(1, end - 1, cpu);
+     if end < src.len() {
+         token_start.set(end, cpu);
++        lines.set_trivia(end);
+     }
+     end
+ }
+@@ -246,14 +262,14 @@
+     cpu: impl Cpu,
+ ) -> usize {
+     let Lex { src, bitmaps, kinds, .. } = lex;
+-    let Bitmaps { token_start, word, op_char, .. } = *bitmaps;
++    let Bitmaps { token_start, lines, word, op_char, .. } = *bitmaps;
+     let d = if s + 1 < src.len() { src[s + 1] } else { 0 };
+     if d == b'/' {
+-        lex_line_comment(src, token_start, kinds, s, lanes, cpu)
++        lex_line_comment(src, token_start, lines, kinds, s, lanes, cpu)
+     } else if d == b'*' {
+-        lex_block_comment(src, token_start, kinds, s, lanes, cpu)
++        lex_block_comment(src, token_start, lines, kinds, s, lanes, cpu)
+     } else if disambiguate.not_operator_position(lex, s, cpu) {
+-        lex_regex(src, token_start, kinds, word, s, lanes, cpu)
++        lex_regex(src, token_start, lines, kinds, word, s, lanes, cpu)
+     } else if s + 1 < src.len() && src[s + 1] == b'=' {
+         // `/=`: absorb the `=`.
+         kinds.set(s, TokenKind::SlashEq);
+@@ -272,6 +288,7 @@
+ fn lex_regex(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     kinds: Kinds,
+     word: Bitmap,
+     s: usize,
+@@ -292,7 +309,7 @@
+     if end < src.len() && word.get(end, cpu) {
+         end = word.next0(end, src.len(), cpu);
+     }
+-    mark_token(token_start, kinds, s, end, TokenKind::RegExp, cpu);
++    mark_token(token_start, lines, kinds, s, end, TokenKind::RegExp, cpu);
+     lanes.push_regex_flags(src.padded(), fs, end, cpu);
+     end
+ }
+--- a/src/pipeline/carve/js.rs	2026-12-25 12:39:35.510232755 +0000
++++ b/src/pipeline/carve/js.rs	2026-12-25 15:00:26.978210937 +0000
+@@ -21,13 +21,13 @@
+ #[cpu_multiversion]
+ pub(super) fn carve_js(lex: Lex, state: &mut LexState, cpu: impl Cpu) {
+     let Lex { src, bitmaps, kinds, options } = lex;
+-    let Bitmaps { token_start, op_char, .. } = *bitmaps;
++    let Bitmaps { token_start, lines, op_char, .. } = *bitmaps;
+     let LexState { lanes, disambiguate, substitutions, .. } = state;
+     let module = options.source_type_module;
+     // Reuse the previous lex's allocation, which matters for small inputs
+     let mut subs = mem::take(substitutions);
+     subs.clear();
+-    let mut i = lex_hashbang(src, token_start, kinds, cpu);
++    let mut i = lex_hashbang(src, token_start, lines, kinds, cpu);
+     loop {
+         // HTML close comments only exist in scripts, so modules needn't stop at closing brackets
+         let s = match (subs.is_empty(), module) {
+@@ -42,10 +42,10 @@
+         let c = src[s];
+         match c {
+             b'"' | b'\'' => {
+-                i = lex_string(src, token_start, kinds, s, c, lanes, cpu);
++                i = lex_string(src, token_start, lines, kinds, s, c, lanes, cpu);
+             }
+             b'`' => {
+-                i = subs.lex_template(src, token_start, kinds, s, lanes, cpu);
++                i = subs.lex_template(src, token_start, lines, kinds, s, lanes, cpu);
+             }
+             b'{' => {
+                 if is_unicode_escape_brace(src, s, cpu) {
+@@ -56,7 +56,7 @@
+                 }
+             }
+             b'}' => {
+-                i = subs.close_brace(src, token_start, kinds, s, lanes, cpu);
++                i = subs.close_brace(src, token_start, lines, kinds, s, lanes, cpu);
+             }
+             b'/' => {
+                 i = lex_slash(lex, s, lanes, disambiguate, cpu);
+@@ -64,7 +64,7 @@
+             b'<' => {
+                 // Annex B B.1.1: `<!--` begins a line comment.
+                 i = if html_open_comment_at(src, s, module, cpu) {
+-                    lex_html_open_comment(src, token_start, kinds, op_char, s, module, lanes)
++                    lex_html_open_comment(src, token_start, lines, kinds, op_char, s, module, lanes)
+                 } else {
+                     s + 1
+                 };
+@@ -72,7 +72,7 @@
+             b'>' => {
+                 // Annex B B.1.3: `-->` begins a line comment, but only at line start.
+                 i = if html_close_comment_at(src, s, module, cpu) {
+-                    lex_html_close_comment(src, token_start, kinds, op_char, s, lanes)
++                    lex_html_close_comment(src, token_start, lines, kinds, op_char, s, lanes)
+                 } else {
+                     s + 1
+                 };
+--- a/src/pipeline/carve/jsx/angle_brackets.rs	2026-12-25 12:39:35.510252396 +0000
++++ b/src/pipeline/carve/jsx/angle_brackets.rs	2026-12-25 15:00:26.978664530 +0000
+@@ -3,7 +3,7 @@
+ use crate::token::TokenKind;
+ 
+ use crate::pipeline::{
+-    bitmap::{Bitmap, Bitmaps},
++    bitmap::{Bitmap, Bitmaps, Lines},
+     bytes::{is_id_start, is_word, line_break_in},
+     disambiguate::DisambiguateState,
+     find::find,
+@@ -53,7 +53,7 @@
+ #[inline(never)]
+ pub(super) fn lex_type_arguments(lex: Lex, s: usize, lanes: &mut Lanes, cpu: impl Cpu) -> usize {
+     let Lex { src, bitmaps, kinds, .. } = lex;
+-    let Bitmaps { token_start, op_char, .. } = *bitmaps;
++    let Bitmaps { token_start, lines, op_char, .. } = *bitmaps;
+     jsx_punct(kinds, op_char, s, TokenKind::Lt, cpu);
+     let mut depth = 1i32;
+     let mut subs = Substitutions::default();
+@@ -82,15 +82,15 @@
+                 }
+                 q + 1
+             }
+-            b'"' | b'\'' => lex_string(src, token_start, kinds, q, src[q], lanes, cpu),
+-            b'`' => subs.lex_template(src, token_start, kinds, q, lanes, cpu),
++            b'"' | b'\'' => lex_string(src, token_start, lines, kinds, q, src[q], lanes, cpu),
++            b'`' => subs.lex_template(src, token_start, lines, kinds, q, lanes, cpu),
+             b'{' if !subs.is_empty() => {
+                 subs.open_brace();
+                 q + 1
+             }
+-            b'}' if !subs.is_empty() => subs.close_brace(src, token_start, kinds, q, lanes, cpu),
++            b'}' if !subs.is_empty() => subs.close_brace(src, token_start, lines, kinds, q, lanes, cpu),
+             // A comment is trivia, and a lone slash cannot start a type.
+-            b'/' => lex_comment_at(src, token_start, kinds, q, lanes, cpu),
++            b'/' => lex_comment_at(src, token_start, lines, kinds, q, lanes, cpu),
+             _ => q + 1,
+         };
+     }
+--- a/src/pipeline/carve/jsx/hyphens.rs	2026-12-25 12:39:35.510265047 +0000
++++ b/src/pipeline/carve/jsx/hyphens.rs	2026-12-25 15:00:26.978492233 +0000
+@@ -86,7 +86,7 @@
+ #[cpu_multiversion]
+ #[inline(always)]
+ fn glue_hyphen_at(n: usize, bitmaps: &Bitmaps, h: usize, last: &mut usize, cpu: impl Cpu) {
+-    let Bitmaps { token_start, word, op_char, .. } = *bitmaps;
++    let Bitmaps { token_start, lines, word, op_char, .. } = *bitmaps;
+     if h == 0 || !(word.get(h - 1, cpu) || *last == h - 1) {
+         return;
+     }
+--- a/src/pipeline/carve/jsx/mod.rs	2026-12-25 12:39:35.510275715 +0000
++++ b/src/pipeline/carve/jsx/mod.rs	2026-12-25 15:02:50.597907163 +0000
+@@ -3,7 +3,7 @@
+ use crate::{error::DiagCode, options::LexOptions, token::TokenKind};
+ 
+ use crate::pipeline::{
+-    bitmap::{Bitmap, Bitmaps},
++    bitmap::{Bitmap, Bitmaps, Lines},
+     bytes::{is_digit, is_id_start, is_word},
+     disambiguate::DisambiguateState,
+     find::find,
+@@ -93,7 +93,7 @@
+         text_start: 0,
+         html_close: false,
+     };
+-    let mut i = lex_hashbang(lex.src, lex.bitmaps.token_start, lex.kinds, cpu);
++    let mut i = lex_hashbang(lex.src, lex.bitmaps.token_start, lex.bitmaps.lines, lex.kinds, cpu);
+     while let Some(next) = carve.step(i, cpu) {
+         i = next;
+     }
+@@ -133,7 +133,7 @@
+     #[inline(always)]
+     fn js(&mut self, i: usize, cpu: impl Cpu) -> Option<usize> {
+         let Lex { src, kinds, .. } = self.lex;
+-        let Bitmaps { token_start, op_char, .. } = self.bitmaps;
++        let Bitmaps { token_start, lines, op_char, .. } = self.bitmaps;
+         let module = self.options.source_type_module;
+         let in_brace = self
+             .stack
+@@ -150,7 +150,7 @@
+         }
+         let c = src[s];
+         Some(match c {
+-            b'"' | b'\'' => lex_string(src, token_start, kinds, s, c, self.lanes, cpu),
++            b'"' | b'\'' => lex_string(src, token_start, lines, kinds, s, c, self.lanes, cpu),
+             b'`' => self.template(s, TokenKind::TemplateHead, TokenKind::TemplateNoSub, cpu),
+             b'{' if is_unicode_escape_brace(src, s, cpu) => skip_unicode_brace_escape(src, s, cpu),
+             b'{' => {
+@@ -164,7 +164,7 @@
+             b'<' => self.js_less_than(s, cpu),
+             // Only a script's finder stops here: Annex B B.1.3 HTML close comments.
+             b'>' if html_close_comment_at(src, s, module, cpu) => {
+-                lex_html_close_comment(src, token_start, kinds, op_char, s, self.lanes)
++                lex_html_close_comment(src, token_start, lines, kinds, op_char, s, self.lanes)
+             }
+             _ => s + 1,
+         })
+@@ -175,13 +175,13 @@
+     #[inline(always)]
+     fn js_less_than(&mut self, s: usize, cpu: impl Cpu) -> usize {
+         let Lex { src, kinds, .. } = self.lex;
+-        let Bitmaps { token_start, op_char, .. } = self.bitmaps;
++        let Bitmaps { token_start, lines, op_char, .. } = self.bitmaps;
+         let module = self.options.source_type_module;
+         let c1 = if s + 1 < src.len() { src[s + 1] } else { 0 };
+         if c1 == b'!' && html_open_comment_at(src, s, module, cpu) {
+             // Annex B B.1.1: the goal, not the JSX setting, decides.
+             self.html_close = !module;
+-            return lex_html_open_comment(src, token_start, kinds, op_char, s, module, self.lanes);
++            return lex_html_open_comment(src, token_start, lines, kinds, op_char, s, module, self.lanes);
+         }
+         if c1 == b'<' {
+             // A shift: skip both, or the second < would read the first as an operand preceder.
+@@ -231,9 +231,9 @@
+     #[inline(always)]
+     fn template(&mut self, s: usize, head: TokenKind, flat: TokenKind, cpu: impl Cpu) -> usize {
+         let Lex { src, kinds, .. } = self.lex;
+-        let token_start = self.bitmaps.token_start;
++        let Bitmaps { token_start, lines, .. } = self.bitmaps;
+         let (end, opened) =
+-            lex_template_segment(src, token_start, kinds, s, head, flat, self.lanes, cpu);
++            lex_template_segment(src, token_start, lines, kinds, s, head, flat, self.lanes, cpu);
+         if opened {
+             self.open(JsxFrameKind::TemplateSub, s, 0);
+         }
+@@ -244,7 +244,7 @@
+     #[inline(always)]
+     fn tag(&mut self, i: usize, cpu: impl Cpu) -> Option<usize> {
+         let Lex { src, bitmaps, kinds, .. } = self.lex;
+-        let Bitmaps { token_start, keyword_initial, op_char, .. } = self.bitmaps;
++        let Bitmaps { token_start, lines, keyword_initial, op_char, .. } = self.bitmaps;
+         let s = find(src, i, JSX_TAG_BYTES, cpu);
+         if s >= src.len() {
+             return None;
+@@ -271,7 +271,7 @@
+         }
+         Some(match c {
+             b'"' | b'\'' => {
+-                lex_jsx_attribute_string(src, token_start, kinds, s, c, self.lanes, cpu)
++                lex_jsx_attribute_string(src, token_start, lines, kinds, s, c, self.lanes, cpu)
+             }
+             b'{' => {
+                 self.open(JsxFrameKind::Container, s, 0);
+@@ -297,10 +297,10 @@
+     #[inline(always)]
+     fn tag_slash(&mut self, s: usize, cpu: impl Cpu) -> usize {
+         let Lex { src, kinds, .. } = self.lex;
+-        let Bitmaps { token_start, op_char, .. } = self.bitmaps;
++        let Bitmaps { token_start, lines, op_char, .. } = self.bitmaps;
+         let d = if s + 1 < src.len() { src[s + 1] } else { 0 };
+         if d == b'*' || d == b'/' {
+-            return lex_comment_at(src, token_start, kinds, s, self.lanes, cpu);
++            return lex_comment_at(src, token_start, lines, kinds, s, self.lanes, cpu);
+         }
+         let gt = if d == b'>' {
+             s + 1
+@@ -322,7 +322,7 @@
+     #[inline(always)]
+     fn text(&mut self, i: usize, cpu: impl Cpu) -> Option<usize> {
+         let Lex { src, kinds, .. } = self.lex;
+-        let Bitmaps { token_start, word, keyword_initial, op_char, digit, dot, .. } = self.bitmaps;
++        let Bitmaps { token_start, lines, word, keyword_initial, op_char, digit, dot, .. } = self.bitmaps;
+         let s = find(src, i, JSX_TEXT_BYTES, cpu);
+         let run_end = if s < src.len() { s } else { src.len() };
+         let start = self.text_start;
+@@ -333,7 +333,7 @@
+             digit.clear(start, cpu);
+             dot.clear(start, cpu);
+             keyword_initial.clear(start, cpu);
+-            mark_token(token_start, kinds, start, run_end, TokenKind::JsxText, cpu);
++            mark_token(token_start, lines, kinds, start, run_end, TokenKind::JsxText, cpu);
+         }
+         if s >= src.len() {
+             return None;
+@@ -341,7 +341,7 @@
+         Some(match src[s] {
+             b'{' => {
+                 if is_unicode_escape_brace(src, s, cpu) {
+-                    restore_escaped_container(src, token_start, word, kinds, s);
++                    restore_escaped_container(src, token_start, lines, word, kinds, s);
+                 }
+                 self.open(JsxFrameKind::Container, s, 0);
+                 s + 1
+@@ -388,7 +388,7 @@
+     #[inline(always)]
+     fn close_tag(&mut self, s: usize, slash: usize, cpu: impl Cpu) -> usize {
+         let Lex { src, bitmaps, kinds, .. } = self.lex;
+-        let Bitmaps { token_start, word, keyword_initial, op_char, .. } = self.bitmaps;
++        let Bitmaps { token_start, lines, word, keyword_initial, op_char, .. } = self.bitmaps;
+         // Carve the comments between the < and the /, since the carve resumes past the >.
+         self.lex_comments(s + 1, slash, cpu);
+         let mut gt = slash + 1;
+@@ -397,7 +397,7 @@
+             if gt >= src.len() || src[gt] == b'>' {
+                 break;
+             }
+-            gt = lex_comment_at(src, token_start, kinds, gt, self.lanes, cpu);
++            gt = lex_comment_at(src, token_start, lines, kinds, gt, self.lanes, cpu);
+         }
+         if gt > slash + 1 {
+             keyword_initial.clear_range(slash + 1, gt - 1, cpu);
+@@ -433,7 +433,7 @@
+         let Lex { src, kinds, .. } = self.lex;
+         let mut q = from;
+         while q < to {
+-            q = lex_comment_at(src, self.bitmaps.token_start, kinds, q, self.lanes, cpu);
++            q = lex_comment_at(src, self.bitmaps.token_start, self.bitmaps.lines, kinds, q, self.lanes, cpu);
+         }
+     }
+ 
+@@ -496,6 +496,7 @@
+ fn restore_escaped_container(
+     src: Source,
+     token_start: Bitmap,
++    lines: Lines,
+     word: Bitmap,
+     kinds: Kinds,
+     s: usize,
+--- a/src/pipeline/carve/jsx/names.rs	2026-12-25 12:39:35.510289113 +0000
++++ b/src/pipeline/carve/jsx/names.rs	2026-12-25 15:00:26.978573690 +0000
+@@ -1,7 +1,7 @@
+ use oxc_simd::{Cpu, cpu_multiversion};
+ 
+ use crate::pipeline::{
+-    bitmap::Bitmap,
++    bitmap::{Bitmap, Lines},
+     bytes::{is_word, is_ws},
+     carve::common::find_line_terminator,
+     scan::scan_block_comment,
+--- a/src/pipeline/classify/avx2.rs	2026-12-25 12:39:35.510358632 +0000
++++ b/src/pipeline/classify/avx2.rs	2026-12-25 15:02:40.213532247 +0000
+@@ -1,4 +1,4 @@
+-use oxc_simd::{Avx2, Vec256, cpu_version};
++use oxc_simd::{Avx2, Vec256, VecData128, cpu_version};
+ 
+ use crate::token::tk;
+ 
+@@ -32,6 +32,7 @@
+         dot,
+         misc,
+         kinds: kind,
++        lines,
+     } = out;
+     let v_punct_lo = Vec256::splat_v128(PUNCT_HASH_LO.read(cpu));
+     let v_punct_hi = Vec256::splat_v128(PUNCT_HASH_HI.read(cpu));
+@@ -42,6 +43,9 @@
+     let v_mhi = Vec256::splat_v128(MERGED_LUTS.hi.read(cpu));
+     let v_wblo = Vec256::splat_v128(WORD_LUTS.lo.read(cpu));
+     let v_wbhi = Vec256::splat_v128(WORD_LUTS.hi.read(cpu));
++    // By the low nibble of a byte: the line terminator with that nibble, or a byte with another one.
++    static NEWLINE: VecData128 = VecData128::from_bytes([10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 13, 10, 10]);
++    let v_nl = Vec256::splat_v128(NEWLINE.read(cpu));
+     for b in 0..nb_ceil {
+         let (h, _) = src[b].as_chunks::<32>();
+         let v0 = Vec256::read_unaligned(&h[0], cpu);
+@@ -91,7 +95,11 @@
+         cw = wordm >> 63;
+         cs = wsm >> 63;
+         // A byte starts a token unless it continues a whitespace or word run
+-        st[b] = !((wsm & sprev) | (wordm & wprev));
++        let start = !((wsm & sprev) | (wordm & wprev));
++        st[b] = start;
++        let nl0 = v_nl.shuffle_u8s(v0).eq_u8(v0).movemask() as u64;
++        let nl1 = v_nl.shuffle_u8s(v1).eq_u8(v1).movemask() as u64;
++        lines[b] = [nl0 | (nl1 << 32), start & wsm];
+         let k0 = punct_kinds(v0, hn0, v_punct_lo, v_punct_hi, v_punct_kinds0, v_punct_kinds1)
+             .blend(tk!(Whitespace), ws0)
+             .blend(tk!(Ident), w0)
+--- a/src/pipeline/classify/generic.rs	2026-12-25 12:39:35.510372237 +0000
++++ b/src/pipeline/classify/generic.rs	2026-12-25 15:00:49.627757700 +0000
+@@ -83,6 +83,7 @@
+         dot,
+         misc,
+         kinds: kind,
++        ..
+     } = out;
+     let mut cw: u64 = 0;
+     let mut cs: u64 = 0;
+--- a/src/pipeline/classify/mod.rs	2026-12-25 12:39:35.510393501 +0000
++++ b/src/pipeline/classify/mod.rs	2026-12-25 15:00:26.977184524 +0000
+@@ -27,13 +27,14 @@
+     pub dot: &'a mut [u64],
+     pub misc: &'a mut [u64],
+     pub kinds: &'a mut [[u8; 64]],
++    pub lines: &'a mut [[u64; 2]],
+ }
+ 
+ impl Planes<'_> {
+     /// The first count blocks of each plane, checked once.
+     #[inline(always)]
+     fn first(self, count: usize) -> Self {
+-        let Self { token_start, word, keyword_initial, op_char, digit, dot, misc, kinds } = self;
++        let Self { token_start, word, keyword_initial, op_char, digit, dot, misc, kinds, lines } = self;
+         Self {
+             token_start: &mut token_start[..count],
+             word: &mut word[..count],
+@@ -43,6 +44,7 @@
+             dot: &mut dot[..count],
+             misc: &mut misc[..count],
+             kinds: &mut kinds[..count],
++            lines: &mut lines[..count],
+         }
+     }
+ 
+--- a/src/pipeline/classify/neon.rs	2026-12-25 12:39:35.510406806 +0000
++++ b/src/pipeline/classify/neon.rs	2026-12-25 15:00:49.627718582 +0000
+@@ -60,6 +60,7 @@
+         dot,
+         misc,
+         kinds: kind,
++        ..
+     } = out;
+     for b in 0..nb_ceil {
+         // The last block reads up to 63 bytes of PAD past n, masked out below.
+--- a/src/pipeline/classify/simd128.rs	2026-12-25 12:39:35.510427185 +0000
++++ b/src/pipeline/classify/simd128.rs	2026-12-25 15:00:49.627600291 +0000
+@@ -73,6 +73,7 @@
+         dot,
+         misc,
+         kinds: kind,
++        ..
+     } = out;
+     for b in 0..nb_ceil {
+         // The last block reads up to 63 bytes of PAD past n, masked out below.
+--- a/src/pipeline/compress/avx2/mod.rs	2026-12-25 12:39:35.510516263 +0000
++++ b/src/pipeline/compress/avx2/mod.rs	2026-12-25 15:00:26.977456478 +0000
+@@ -5,7 +5,7 @@
+ 
+ use crate::token::{TRIVIA_MAX, TRIVIA_MIN, tk};
+ 
+-use crate::pipeline::{bitmap::Bitmap, kinds::Kinds, lanes::Lanes};
++use crate::pipeline::{bitmap::{Bitmap, Lines}, kinds::Kinds, lanes::Lanes};
+ 
+ use super::{
+     common::{BCOMPACT, emit_value, invalid_diags},
+@@ -82,6 +82,47 @@
+     m
+ }
+ 
++/// Everything between two kept tokens is a run of ones in the complement of their starts. Adding the line ends to it
++/// carries out of the run, into the start of the next token, exactly if there is one among them.
++#[cpu_version(Avx2)]
++pub(super) fn line_breaks_avx2(
++    token_start: Bitmap,
++    lines: Lines,
++    blocks: usize,
++    out: &mut Vec<u64>,
++    cpu: Avx2,
++) {
++    use core::arch::x86_64::{_addcarry_u64, _pext_u64};
++    out.clear();
++    // No block has more than 64 tokens; one more for the end of the file.
++    out.reserve(blocks + 2);
++    let room = out.as_mut_ptr();
++    let (token_start, lines) = (token_start.first(blocks), lines.first(blocks));
++    let (mut carry, mut w, mut at, mut pending) = (0u8, 0usize, 0u32, 0u64);
++    for b in 0..blocks {
++        let [newline, trivia] = lines.block(b);
++        let start = token_start.block(b, cpu) & !trivia;
++        let mut sum = 0;
++        // SAFETY: AVX2 machines have BMI2 as far as this crate is concerned, and w <= b < capacity.
++        unsafe {
++            carry = _addcarry_u64(carry, !start, newline, &mut sum);
++            let bits = _pext_u64(sum, start);
++            pending |= bits << at;
++            room.add(w).write(pending);
++            let over = (bits >> 1) >> (63 - at);
++            let next = at + start.count_ones();
++            w += (next >> 6) as usize;
++            pending = if next >= 64 { over } else { pending };
++            at = next & 63;
++        }
++    }
++    // SAFETY: w <= blocks, and there is room for blocks + 2 words.
++    unsafe {
++        room.add(w).write(pending | u64::from(carry) << at);
++        out.set_len(w + 1);
++    }
++}
++
+ /// Compress 16 bits of a block's token-start mask `mword`: bits `16 * p` to `16 * p + 15`.
+ ///
+ /// Writes the positions of the tokens which start at those bits to `starts`,
+--- a/src/pipeline/compress/mod.rs	2026-12-25 12:39:35.510544953 +0000
++++ b/src/pipeline/compress/mod.rs	2026-12-25 15:00:26.977419605 +0000
+@@ -8,7 +8,7 @@
+     token::{SPAN_SENTINELS, TokenKind, debug_assert_kind_bytes, tk},
+ };
+ 
+-use crate::pipeline::{bitmap::Bitmap, kinds::Kinds, lanes::Lanes, lex::Lex};
++use crate::pipeline::{bitmap::{Bitmap, Lines}, kinds::Kinds, lanes::Lanes, lex::Lex};
+ 
+ mod avx2;
+ mod common;
+@@ -85,6 +85,16 @@
+     w
+ }
+ 
++/// Write a bit per kept token, and one for the end of the file: whether a line ends in front of it.
++#[cpu_multiversion]
++#[inline(never)]
++pub fn line_breaks(token_start: Bitmap, lines: Lines, blocks: usize, out: &mut Vec<u64>, cpu: impl Cpu) {
++    match DynCpu::from(cpu) {
++        DynCpu::Avx2(cpu) => avx2::line_breaks_avx2(token_start, lines, blocks, out, cpu),
++        _ => unimplemented!("only written for AVX2, to see what it costs"),
++    }
++}
++
+ /// The kind slots as bytes, for the kernels to fill from the staged kinds.
+ fn kind_slots(slots: &mut [MaybeUninit<TokenKind>]) -> &mut [MaybeUninit<u8>] {
+     // SAFETY: TokenKind is repr(u8), and a MaybeUninit byte may hold any value.
+--- a/src/pipeline/lexer.rs	2026-12-25 12:39:35.511124577 +0000
++++ b/src/pipeline/lexer.rs	2026-12-25 15:00:26.977334982 +0000
+@@ -11,11 +11,11 @@
+ };
+ 
+ use crate::pipeline::{
+-    bitmap::{Bitmap, Bitmaps},
++    bitmap::{Bitmap, Bitmaps, Lines},
+     carve::carve,
+     classify::{Planes, classify},
+     coalesce::{BATCH_SLOTS, coalesce},
+-    compress::{STAGE_CAP, compress, lanes_post},
++    compress::{STAGE_CAP, compress, lanes_post, line_breaks},
+     kinds::Kinds,
+     lex::{Lex, LexState},
+     misc::{misc_post, misc_pre, retain_code_whitespace},
+@@ -31,6 +31,7 @@
+     dot: Vec<u64>,
+     misc: Vec<u64>,
+     kinds: Vec<u8>,
++    lines: Vec<[u64; 2]>,
+     kw_candidates: Vec<u32>,
+     events: Vec<u32>,
+     block_capacity: usize,
+@@ -74,6 +75,7 @@
+             dot: Vec::new(),
+             misc: Vec::new(),
+             kinds: Vec::new(),
++            lines: Vec::new(),
+             kw_candidates: Vec::new(),
+             events: Vec::new(),
+             block_capacity: 0,
+@@ -100,7 +102,7 @@
+         let src = Source::new(src, n);
+         // Lend the caller's lane buffers to the stages, so they fill them in place.
+         self.state.begin(mem::take(&mut tokens.lanes), src.len(), &options, self.cpu);
+-        let count = self.lex_raw(src, &mut tokens.kinds, &mut tokens.spans, options, self.cpu);
++        let count = self.lex_raw(src, &mut tokens.kinds, &mut tokens.spans, &mut tokens.line_breaks, options, self.cpu);
+         tokens.lanes =
+             self.state.finish(src.bytes(), &tokens.kinds[..count], &tokens.spans[..count]);
+     }
+@@ -111,6 +113,7 @@
+         src: Source,
+         out_kinds: &mut Vec<TokenKind>,
+         out_spans: &mut Vec<Span>,
++        out_lines: &mut Vec<u64>,
+         options: LexOptions,
+         cpu: impl Cpu,
+     ) -> usize {
+@@ -124,6 +127,7 @@
+             dot: &mut self.dot,
+             misc: &mut self.misc,
+             kinds: self.kinds.as_chunks_mut().0,
++            lines: &mut self.lines,
+         };
+         // Only TS input gets the TS keyword initials.
+         classify(src, options.ts, planes, cpu);
+@@ -136,11 +140,14 @@
+             digit: Bitmap::new(&mut self.digit),
+             dot: Bitmap::new(&mut self.dot),
+             misc: Bitmap::new(&mut self.misc),
++            lines: Lines::new(&mut self.lines),
+         };
+         // SAFETY: zeroed is Eof, and classify and the stages write only declared kinds.
+         let kinds = unsafe { Kinds::new(&mut self.kinds) };
+         let lex = Lex { src, bitmaps, kinds, options: &options };
+         if src.len() == 0 {
++            out_lines.clear();
++            out_lines.push(0);
+             return compress(
+                 lex,
+                 &mut self.stage_pos,
+@@ -160,6 +167,7 @@
+         }
+         let count =
+             compress(lex, &mut self.stage_pos, &mut self.stage_kind, out_kinds, out_spans, cpu);
++        line_breaks(bitmaps.token_start, bitmaps.lines, src.block_count(), out_lines, cpu);
+         let (values, spans) = (kind_bytes(&out_kinds[..count]), &out_spans[..count]);
+         lanes_post(src.padded(), values, spans, src.len() as u32, &mut self.state.lanes, cpu);
+         count
+@@ -178,6 +186,7 @@
+             self.digit.resize(blocks, 0);
+             self.dot.resize(blocks, 0);
+             self.misc.resize(blocks, 0);
++            self.lines.resize(blocks, [0; 2]);
+             self.kinds.resize(blocks * 64, 0);
+             self.block_capacity = blocks;
+         }
+--- a/src/pipeline/misc/pre.rs	2026-12-25 12:39:35.511168930 +0000
++++ b/src/pipeline/misc/pre.rs	2026-12-25 15:00:26.979126039 +0000
+@@ -42,7 +42,7 @@
+     cpu: impl Cpu,
+ ) -> usize {
+     let Lex { src, bitmaps, kinds, .. } = lex;
+-    let Bitmaps { token_start, word, misc, .. } = *bitmaps;
++    let Bitmaps { token_start, word, misc, lines, .. } = *bitmaps;
+     let LexState { lanes, unicode_leads, .. } = state;
+     let mut escaped_ident_count = 0usize;
+     let block_count = src.block_count();
+@@ -110,6 +110,10 @@
+                     kinds.set(p, TokenKind::Whitespace);
+                     word.clear_range(p, p + len - 1, cpu);
+                     token_start.set(p, cpu);
++                    lines.set_trivia(p);
++                    if c == 0xE2 && src[p + 1] == 0x80 && matches!(src[p + 2], 0xA8 | 0xA9) {
++                        lines.set_newline(p);
++                    }
+                     token_start.clear_range(p + 1, p + len - 1, cpu);
+                     if p + len < src.len() {
+                         token_start.set(p + len, cpu);
+--- a/src/tokens.rs	2026-12-25 12:39:35.511360784 +0000
++++ b/src/tokens.rs	2026-12-25 15:00:26.977387871 +0000
+@@ -12,6 +12,7 @@
+     pub(crate) kinds: Vec<TokenKind>,
+     pub(crate) spans: Vec<Span>,
+     pub(crate) lanes: Lanes,
++    pub(crate) line_breaks: Vec<u64>,
+ }
+ 
+ impl Tokens {
+@@ -33,6 +34,11 @@
+         &self.spans
+     }
+ 
++    /// A bit per token, and one for the end of the file: a line ends between it and the token in front.
++    pub fn line_breaks(&self) -> &[u64] {
++        &self.line_breaks
++    }
++
+     pub fn diagnostics(&self) -> &[Diagnostic] {
+         &self.lanes.diags
+     }

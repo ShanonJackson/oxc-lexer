@@ -1,0 +1,89 @@
+--- a/src/pipeline/disambiguate/type_context/bytes.rs
++++ b/src/pipeline/disambiguate/type_context/bytes.rs
+@@ -43,6 +43,16 @@
+     t
+ };
+ 
++/// [`GT_SCAN_DELIM`] and the bytes that literals and comments start with.
++static LIST_SCAN_STOP: [bool; 256] = {
++    let mut t = GT_SCAN_DELIM;
++    t[b'/' as usize] = true;
++    t[b'"' as usize] = true;
++    t[b'\'' as usize] = true;
++    t[b'`' as usize] = true;
++    t
++};
++
+ /// True when what follows the `<<` at `lt` has the shape of two type-argument/type-parameter
+ /// openers rather than shift-left. The context walk decides whether lists can open there.
+ ///
+@@ -193,20 +203,23 @@
+     stack.clear();
+     stack.push(Open { pos: start as u32, parens: 0, brackets: 0, braces: 0, dead: 0 });
+     let (mut parens, mut brackets, mut braces) = (0i32, 0i32, 0i32);
+-    let mut i = start + 1;
++    // Only token starts matter, and of those the ones that LIST_SCAN_STOP names.
++    let mut i = token_start.next1(start + 1, n, cpu);
+     while i < n {
+-        if token_start.get(i, cpu) {
+-            match past_raw(tokens, n, i, cpu) {
+-                Some(j) if j != i => {
+-                    i = j;
+-                    continue;
+-                }
+-                Some(_) => {}
+-                None => break,
++        let c = src[i];
++        if !LIST_SCAN_STOP[c as usize] {
++            i = token_start.next1(i + 1, n, cpu);
++            continue;
++        }
++        match past_raw(tokens, n, i, cpu) {
++            Some(j) if j != i => {
++                i = token_start.next1(j, n, cpu);
++                continue;
+             }
++            Some(_) => {}
++            None => break,
+         }
+-        let c = src[i];
+-        if GT_SCAN_DELIM[c as usize] && token_start.get(i, cpu) {
++        if GT_SCAN_DELIM[c as usize] {
+             let op = op_char.get(i, cpu);
+             match c {
+                 b'<' => {
+@@ -267,7 +280,7 @@
+                 return None;
+             }
+         }
+-        i += 1;
++        i = token_start.next1(i + 1, n, cpu);
+     }
+     if n > budget {
+         for e in stack.iter().filter(|e| e.dead == 0) {
+--- a/src/pipeline/disambiguate/type_context/type_list.rs
++++ b/src/pipeline/disambiguate/type_context/type_list.rs
+@@ -134,7 +134,8 @@
+         if matches_tk!(k, Ident | IdentEscaped) {
+             // A qualified name's part is a name (z.infer, a.typeof).
+             let dotted = prev != usize::MAX && tokens.member_dot(prev, cpu);
+-            let kk = if dotted {
++            // Keywords are lowercase words.
++            let kk = if dotted || !c.is_ascii_lowercase() {
+                 0
+             } else {
+                 kw_match_at(true, src, w, word_len(src, w, cpu), cpu) as u8
+--- a/src/pipeline/disambiguate/common/walk.rs
++++ b/src/pipeline/disambiguate/common/walk.rs
+@@ -56,7 +56,10 @@
+     #[cpu_multiversion]
+     pub fn begin(&mut self, n: usize, _cpu: impl Cpu) {
+         let nwords = n.div_ceil(64) + 1;
+-        self.bits.resize(nwords, Cell::new(0));
++        // Only grows: `built` says which words are valid, so there is no need to clear any.
++        if self.bits.len() < nwords {
++            self.bits.resize(nwords, Cell::new(0));
++        }
+         self.built.clear();
+         self.built.resize(nwords.div_ceil(64), Cell::new(0));
+         let pairs = self.pairs.get_mut();
