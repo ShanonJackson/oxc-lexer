@@ -59,7 +59,43 @@ larger 1.66x (1.63x).
   passes over the whole file, whose lanes do not fit into L2 (cut 1.0, mostly in files above 2 MB).
 * A vector search for all near right ends saves nothing as long as the result is written to 4-byte links.
 
-## 3. Version 2 (src/pda), in progress
+## 3. Version 2 (src/pda): complete, correct, faster than the skeleton
 
-Kinds as columns of the table (no translation for most tokens), a grammar without "= behind an operator", ends stored as
-one byte per token plus a short list of far ones, chunks that stay in the cache.
+Kinds as columns of the table (no translation for most tokens), exact cutting with reset tables, a grammar that also
+knows what stands behind an operator, ends stored as one byte per token plus a short list of far ones, chunks that stay
+in the cache, an assembly step of 8 instructions. Generated from `src/pda/grammar.txt`: 13,373 nodes, 3,394 states before
+merging, 2,469 after, 62 special roles.
+
+**Correctness (first complete state, copy in `v2a/`).** `cmpall rd,pda`: 3,954 files, 21,030,987 tokens: all the same,
+0 differ, 0 refused, 0 accepted more, all derived links included. Not fuzzed at that point.
+
+**First complete state, project corpus/x** (accepted, host 1.03, 5 rounds; validation and all lanes included, no fallback
+needed; `v4` is the lead's parser from the 07:58 snapshot, measured in the same binary):
+
+| rd    | v3                      | v4                     | pda                    | lexer |
+|-------|-------------------------|------------------------|------------------------|-------|
+| 19.93 | 11.29 (1.75, 1.69-1.84) | 9.22 (2.18, 2.07-2.26) | 8.46 (2.36, 2.28-2.45) | 30.27 |
+
+By size of file and pass (cycles/token):
+
+| files        | rd    | v4    | pda          | classify | settle | cut  | automaton | split | ends | far  | looks |
+|--------------|-------|-------|--------------|----------|--------|------|-----------|-------|------|------|-------|
+| all          | 19.93 | 9.22  | 8.46 (2.36x) | 1.03     | 1.46   | 0.95 | 2.56      | 0.63  | 0.69 | 0.93 | 0.21  |
+| up to 6 KB   | 18.51 | 13.63 | 12.97 (1.42x)| 1.87     | 1.51   | 2.79 | 5.12      | 1.09  | 1.09 | 1.49 | 0.50  |
+| 60 to 600 KB | 21.54 | 8.31  | 7.67 (2.79x) | 0.92     | 1.03   | 0.88 | 2.53      | 0.55  | 0.64 | 0.87 | 0.18  |
+| above 2 MB   | 20.38 | 9.67  | 8.97 (2.27x) | 1.09     | 1.87   | 0.83 | 2.27      | 0.64  | 0.64 | 0.94 | 0.08  |
+
+**Where the time goes against my estimate (5.5)**
+* settle 1.46 instead of 0.2: 19 events per 1,000 tokens, about 75 cycles each, growing with the size of the file.
+* cut 0.95: about 2,290 cycles per cut; 4.2 open frames, 27.7 blocks looked at, 43.5 table steps per cut; 1.5 of the 4.2
+  frames have no token that fixes the state. Worst 1,363 steps (long `var a, b, c` lists).
+* automaton 2.56 instead of 2.0. Simulated (`cachesim`, six big files, 48 KB/12 ways): 30 table misses per 1,000 tokens
+  with 2,469 states, 22 without the `tight` contexts, 21 without `Cases` too; 63 per 1,000 from the windows, which cannot be
+  avoided. 1,040 table entries (548 cache lines) cover 99% of all steps; only 497 states ever occur.
+
+**Step loop alone, real chunks** (`kernbench`, 201 chunks of corpus/js and corpus/min, stacks ready, 0 wrong roles;
+accepted, host 1.03; cycles/token): one token per stream and round 2.13, two 2.04, two with a joint store 2.06, four 2.37,
+with prefetching 2.05-2.07, four streams and then the other four 2.70.
+
+**Instructions per token** (antd.js / antd.min.js): pda 21.4 / 21.4 (kernel 8.0, far 3.1, classify 2.9, ends 1.8,
+settle 1.8, split 1.6, cuts 0.7-1.1, colons 0.7), v4 23.7 / 23.3, v3 25.6 (from the ledger).

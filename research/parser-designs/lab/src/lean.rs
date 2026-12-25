@@ -100,6 +100,7 @@ pub trait Nodes {
         j = match self.role(j) {
             NEW => self.new_end(j),
             FN_EXPR | CLASS_EXPR => self.stmt_end(j),
+            ASYNC if self.role(j + 1) == FN_EXPR => self.stmt_end(j + 1),
             _ if self.is_opener(j) => self.link(j) + 1,
             _ => j + 1,
         };

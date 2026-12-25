@@ -90,3 +90,21 @@ openers and keywords visited 132.2; operators 113.4 (4.9 of them end more than 3
 label .26, throw .34); declarations with commas 1.74; line break checks 1.75; patches .41; every other rare result < .4.
 Leaf brackets 83.1 pairs, of these 23.5 with another bracket directly before or behind; pairs with something inside 41.7.
 Far right sides (4.9 per 1000): 1.36 are one bracket, .81 begin otherwise, .46 are a function, .21 `x (...)`.
+
+## Third part: what the planes taught about the leading design, in bytes (08:30-09:20 UTC)
+
+`auto/` is my copy of the lab as of 08:19 with two variants of the automaton parser `v4`:
+- `v4k`: the automaton's columns are the lexer's kinds, renumbered by `code(kind) = kind - OFF[kind >> 4]` to 120 columns, so that the
+  kind -> class lookup (table of 256 bytes) disappears; and the line breaks are taken from a bit per token "a line ends in front of it"
+  that the lexer would have to deliver. In the experiment the bits are made outside the clock.
+- `v4j`: the same, but line breaks are read from the text as in `v4`.
+Both give the same trees as rd on corpus/x (3,920 files), js, min, small: 0 differ, 0 refused, 0 accept more.
+
+project corpus/x, host 1.03: rd 20.41, v4 9.04 (2.28x, 2.20-2.34), v4k 7.84 (2.58x, 2.54-2.70), v4j 8.76 (2.37x, 2.26-2.38).
+An earlier run, host 1.03: rd 19.47, v4 8.99 (2.17x), v4k 7.89 (2.45x), v4j 8.79 (2.21x).
+  scan: v4 2.83, v4k 1.69, v4j 2.53; automaton 3.48/3.43/3.45, marks .49, ends 1.00, far .90, looks .33 are the same in all three.
+  split of the scan (two time stamps per 1024 tokens): classify 1.51 (v4k), 1.46 (v4j); settle .45 (v4k), 1.25 (v4j); lab's v4 1.89 and 1.42.
+
+The class pass alone (`bin/kern4`, least time over many runs): 1.00-1.10 c/t on pdf.mjs, vue, jquery, d3; antd.js 1.33 (many computed
+keys `[x]: v`), about 80 vector ALU operations and 110 instructions per 32 tokens. llvm-mca puts the ports at 26.9 cycles per 32 tokens
+(sapphirerapids) and 26.2 (znver3), i.e. .84 c/t.
