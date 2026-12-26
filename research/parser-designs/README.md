@@ -2,8 +2,8 @@
 
 Research on the token tape of `oxc_lexer`. Written, measured and checked by AI agents (Claude Code). No person has reviewed it yet.
 
-**Yes for JavaScript: a table automaton that works on eight places of the file at once** (`automaton/`, `joined/`). Its parse stage takes 9.0 to 10.3 cycles per token. The fastest
-recursive descent parser of the usual shape that I got to takes 16.2, so the automaton is 1.6 to 1.8 times as fast, and precedence costs it nothing extra.
+**Yes for JavaScript: a table automaton that works on eight places of the file at once** (`automaton/`, `joined/`). Its parse stage takes 9.0 to 10.2 cycles per token. The fastest
+recursive descent parser of the usual shape that I got to takes 16.1, so the automaton is 1.6 to 1.8 times as fast, and precedence costs it nothing extra.
 
 Three things put this into proportion:
 
@@ -18,12 +18,12 @@ By the budget in your `LEDGER.md` this would be 4.1 to 4.7 times `oxc_parser` on
 
 | parse stage alone, every file seen once: cycles per token | JavaScript | minified | TypeScript | TSX | `.d.ts` |
 |---|---|---|---|---|---|
-| recursive descent, token by token (`descent`, `descent-ts`) | 21.2 = 0.76x | 20.7 = 0.71x | 22.8 = 0.89x | 20.7 = 0.93x | 14.7 = 1.09x |
-| **the reference:** the same on token classes made with SIMD, a loop per bracket (`descent-simd`, `descent-simd-ts`) | 16.2 = 1 | 14.7 = 1 | 20.6 = 1 | 19.0 = 1 | 16.0 = 1 |
-| recursive descent in steps that jump to each other (`threaded-ts`) | 12.1 = 1.34x | 10.9 = 1.33x | **16.0 = 1.29x** | **15.6 = 1.23x** | **13.3 = 1.19x** |
-| automaton, one table for all languages (`automaton`) | 10.3 = 1.57x | 9.0 = 1.60x | 18.6 = 1.10x | 18.2 = 1.04x | 21.8 = 0.73x |
-| automaton for JavaScript only (`single`) | **9.0 = 1.79x** | **7.9 = 1.82x** | | | |
-| *your lexer on the same files* | *32.6* | *19.3* | *36.1* | *35.1* | *45.6* |
+| recursive descent, token by token (`descent`, `descent-ts`) | 21.2 = 0.76x | 20.7 = 0.71x | 22.6 = 0.91x | 20.7 = 0.93x | 14.9 = 1.09x |
+| **the reference:** the same on token classes made with SIMD, a loop per bracket (`descent-simd`, `descent-simd-ts`) | 16.1 = 1 | 14.7 = 1 | 20.5 = 1 | 19.0 = 1 | 16.0 = 1 |
+| recursive descent in steps that jump to each other (`threaded-ts`) | 12.1 = 1.34x | 10.9 = 1.33x | **15.8 = 1.29x** | **15.6 = 1.22x** | **13.3 = 1.19x** |
+| automaton, one table for all languages (`automaton`) | 10.2 = 1.58x | 9.0 = 1.60x | 18.4 = 1.12x | 18.2 = 1.06x | 21.8 = 0.73x |
+| automaton for JavaScript only (`single`) | **9.0 = 1.80x** | **7.9 = 1.82x** | | | |
+| *your lexer on the same files* | *32.6* | *19.3* | *33.4* | *35.1* | *41.9* |
 
 3,869 JavaScript files with 10.2 million tokens, 51 minified ones with 6.3 million, 5,782 TypeScript files with 4.4 million, 1,248 of TSX and 6,301 `.d.ts`, all from npm packages. The trees
 mean the same in every file. The numbers are medians over nine builds with the functions in different random orders. On 17,429 other files that were kept aside until the parsers were
@@ -39,7 +39,7 @@ makes a parser 3.1 times as fast as `oxc_parser`, 32 makes it 2.6 and 40 makes i
 | your parser, today's AST (your notes) | 38 to 40 | 2.2 |
 | `descent`, flat tree | 23.5 | 3.1 |
 | `descent-simd` | 18.5 | 3.5 |
-| `threaded-ts` | 13.3 | 4.1 |
+| `threaded-ts` | 13.4 | 4.1 |
 | `automaton` | 8.7 | 4.7 |
 | `single` | 9.0 | 4.7 |
 
@@ -54,10 +54,10 @@ about building `oxc_ast`, mine about the flat tree. For `react-dom.production.mi
 
 1. **The flat tree, written by conventional recursive descent on SIMD classes** (`descent/src/rs.rs`, for all languages `automaton/src/rst.rs`). The largest single step, on stable Rust, and
    still an ordinary parser. You need one in any case, for error messages and for what a table does not know.
-2. **The same grammar as steps** (`threaded-ts/`). 1.3 times as fast on JavaScript and 1.3 on TypeScript, one parser for every language. The price is 8,500 lines instead of 4,200 and two unstable
+2. **The same grammar as steps** (`threaded-ts/`). 1.3 times as fast on JavaScript and 1.3 on TypeScript, one parser for every language. The price is 9,000 lines instead of 4,200 and two unstable
    features of Rust; `threaded/` does the same for JavaScript on stable Rust, at 0.93 times that speed.
-3. **For JavaScript the automaton in front of it** (`automaton/`, or `single` in `joined/` if JSX may take the slower way). Another 1.18 to 1.34 times for the parse stage, and with the lexer
-   1.05 to 1.07. It pays for projects and bundles, not for single small files, see the next section.
+3. **For JavaScript the automaton in front of it** (`automaton/`, or `single` in `joined/` if JSX may take the slower way). Another 1.19 to 1.34 times for the parse stage, and with the lexer
+   1.04 to 1.07. It pays for projects and bundles, not for single small files, see the next section.
 4. **Then the lexer again.** It is three quarters of the time behind such a parser. `lexer-patches/` has five small patches that make it 8 to 16 % faster on code that is seen
    once, with the same output: more than step 3 brings.
 
@@ -78,7 +78,7 @@ It needs its tables in the cache, and small files give it no time to warm up. Sp
 | a new process for antd (1,742 files, 1,190 tokens each) | 1.19x | 1.34x | 1.52x |
 
 The last three rows include creating the parser, 321 µs for `automaton`. **Batches help**: the lexer can write several files on one tape. With tapes of 32,768 tokens and nothing in
-between, `automaton` gets 1.75x on JavaScript and 1.35x on TypeScript (`threaded-ts` 1.36x and 1.30x), and on JavaScript files up to 6 KB 2.00x instead of 0.95x.
+between, `automaton` gets 1.75x on JavaScript and 1.35x on TypeScript (`threaded-ts` 1.36x and 1.30x), and on JavaScript files up to 6 KB 2.00x instead of 0.96x.
 
 **Files with a syntax error** take `automaton` 28 to 35 cycles per token where `descent-simd` takes 9 to 12: once the automaton has given up, recursive descent starts again at the beginning.
 
@@ -245,7 +245,7 @@ What "refuses" means: all parsers here refuse the same programs. They do not rep
 
 ## The lexer
 
-* On code that is seen once it needs 33 to 37 cycles per token (JavaScript), 19 to 28 (minified), 36 to 41 (TypeScript) and 46 to 73 (`.d.ts`). In a
+* On code that is seen once it needs 33 to 37 cycles per token (JavaScript), 19 to 28 (minified), 33 to 41 (TypeScript) and 42 to 73 (`.d.ts`). In a
   loop over one file it takes 10 to 24 on most files and 34 to 42 on those with many comments (`react-dom.development.js`, `angular.js`); loops hide mispredicted branches and unread memory. `reports/coldlex.md` has the details.
 * **Patches**, not applied: `lexer-patches/`. With `all.patch` JavaScript is lexed 1.11 to 1.16 times as fast, minified code 1.14 to 1.20, TypeScript 1.12 to 1.16, TSX 1.08 and `.d.ts` 1.14 to 1.16, with the same
   tokens for 17,251 files, and the crate's own tests pass. Files under 1 KB lose 2 to 5 % if they are lexed in a loop.
@@ -296,16 +296,16 @@ Microsoft's toolchain everything compiles, but there was no linker here to finis
 
 * A virtual machine on a Xeon (Granite Rapids, about 4 GHz, 4 virtual cores), built for `x86-64-v3`. No hardware counters; instructions come from callgrind, mispredictions from a simulator.
 * One benchmark at a time, behind a lock that all agents had to use, with a test of core and memory speed before and after (`tools/perf`). The lexer does the same work in every round, so its time shows how quiet the machine
-  was: the quietest rounds of each design count, and what was measured while the lexer took more than 10 % longer than at best was repeated.
-* Still, this last series ran on an afternoon when others used the memory of the host heavily: on JavaScript the lexer took 32.6 cycles per token, where it had taken 29.0 in the quiet hours before. In those, with nearly
-  the same code, `automaton` was at 1.61x and `single` at 1.86x.
+  was: the quietest rounds of each design count.
+* The last series ran on an afternoon when others used the memory of the host heavily: on JavaScript the lexer took 32.6 cycles per token, where it had taken 29.0 in the quiet hours before. In those, with nearly
+  the same code and in one build, `automaton` was at 1.61x and `single` at 1.86x; on TypeScript `threaded-ts` was at 1.33x and `automaton` at 1.16x.
 * All designs parse all files, one design after the other, starting with another one in each round. What counts is the ratio within the round. Everything that a design needs beyond the lexer's output is on its clock.
 * Another agent repeated the tables with a timing program of its own, without seeing how these numbers came about, and got the same picture.
 
 Traps, for whoever repeats this:
 
-* **Small loops lie.** The branch predictor learns a small file by heart: files of 6 to 45 KB cost `descent` 12 to 15 cycles per token in a loop and 20.66 to 23.96 when they are seen once.
-* **A busy neighbour costs the automatons more**, since they read more memory: in the loudest hour, with the lexer 30 % slower than usual, `automaton` was at 1.47x and `single` at 1.70x on JavaScript. Between single runs `automaton` moved from 1.52 to 1.59x. The layout of the binary moves everything by up to 5 %.
+* **Small loops lie.** The branch predictor learns a small file by heart: files of 6 to 45 KB cost `descent` 12 to 15 cycles per token in a loop and 21 to 24 when they are seen once.
+* **A busy neighbour costs the automatons more**, since they read more memory: in the loudest hour, with the lexer 30 % slower than usual, `automaton` was at 1.47x and `single` at 1.70x on JavaScript. Between single runs `automaton` moved from 1.54 to 1.59x. The layout of the binary moves everything by up to 5 %.
 * **Large files weigh most.** Files over 600 KB are 0.4 % of the JavaScript files above and two thirds of their tokens.
 * **Real files do not find the bugs.** 40,000 files and 60 million damaged ones showed no difference while there still were some 25 wrong trees in TypeScript. Programs written
   from the grammar, pieces of one program put into another, and agents told to break the parsers found them. The last ones, `a > <|a>(a)` accepted in TSX and `a<await>(b)` accepted in a module by
