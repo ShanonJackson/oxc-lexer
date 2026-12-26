@@ -26,6 +26,11 @@ const AMBIENT: u32 = 512;
 /// No context: with it `vain` keeps attempts to read a generic arrow function apart from those to read type arguments, since behind `async`
 /// both begin at the same `<`.
 const GENERIC: u32 = 1 << 16;
+/// The same for the constraint in `infer a extends b`, at `extends`, where the type may be that of a condition.
+const INFERRED: u32 = 1 << 17;
+/// Not a failure but what came of a look: `({a}) => b` in a type is one of a function, or it is not.
+const PATTERN: u32 = 1 << 18;
+const NO_PATTERN: u32 = 1 << 19;
 
 #[inline(always)]
 const fn fresh(ctx: u32) -> u32 {
@@ -171,6 +176,8 @@ pub struct Rd<'a> {
     marked: usize,
     /// Tokens where an attempt has failed, with its context, in order.
     vain: Vec<(u32, u32)>,
+    /// How far the last attempt to read an arrow function got that failed.
+    reached: usize,
     /// With `MARKS`, the address the stack must not grow beyond.
     floor: usize,
     _m: std::marker::PhantomData<&'a ()>,
@@ -211,6 +218,7 @@ pub unsafe fn parse_marking(t: &Tape, out: &mut Out, marks: *mut u8) -> Result<(
         marks,
         marked: 0,
         vain: Vec::new(),
+        reached: 0,
         floor: address().saturating_sub(STACK),
         _m: std::marker::PhantomData,
     };
@@ -258,6 +266,7 @@ pub fn patch(t: &Tape, out: &mut Out, i: usize) -> Result<(), usize> {
         marks: std::ptr::null_mut(),
         marked: 0,
         vain: Vec::new(),
+        reached: 0,
         floor: address().saturating_sub(STACK),
         _m: std::marker::PhantomData,
     };
@@ -1615,7 +1624,7 @@ impl Rd<'_> {
             }
             // Read once more as what it was.
             self.give_up(p, (covers, known));
-            self.failed(p, q, ctx);
+            self.failed(p, q.max(self.reached), ctx);
             set!(self, p, GROUP);
             let q = self.expr(p + 1, 0, fresh(ctx));
             self.close(p, q, RParen);
@@ -1716,6 +1725,7 @@ impl Rd<'_> {
                     // `async (a: T) =>`, `async (a): T =>`
                     let at = self.err;
                     self.err = NO;
+                    self.reached = q;
                     self.known = if at != NO { at as usize } else { q };
                     if ctx & AWAIT_CTX != 0 || !self.has_await(p + 1, self.known) {
                         set!(self, p, ASYNC);
@@ -1725,10 +1735,11 @@ impl Rd<'_> {
                         }
                     }
                     if at != NO {
+                        self.failed(p, self.reached.max(at as usize), ctx);
                         return self.fail(at as usize);
                     }
                     self.give_up(p, (covers, known));
-                    self.failed(p, q, ctx);
+                    self.failed(p, q.max(self.reached), ctx);
                     set!(self, p, REF);
                     set!(self, p + 1, CALL);
                     q = self.args(p + 1, ctx);
@@ -2730,9 +2741,9 @@ impl Rd<'_> {
             }
         }
         let mut k = k!(self, q);
-        // `import source a from "m"`, `import defer * as a from "m"`
+        // `import source a from "m"`, `import defer * as a from "m"`; not behind `type`
         let star = k!(self, q + 1) == Star;
-        if k == Ident && (star || is_name(k!(self, q + 1), ctx)) && self.is_word(q, if star { b"defer" } else { b"source" }) && (k!(self, q + 1) != KwFrom || k!(self, q + 2) == KwFrom) {
+        if k == Ident && q == p + 1 && (star || is_name(k!(self, q + 1), ctx)) && self.is_word(q, if star { b"defer" } else { b"source" }) && (k!(self, q + 1) != KwFrom || k!(self, q + 2) == KwFrom) {
             set!(self, q, MOD);
             q += 1;
             k = k!(self, q);

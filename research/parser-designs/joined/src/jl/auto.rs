@@ -376,17 +376,19 @@ impl Jl {
             while rest != 0 {
                 let colon = i + rest.trailing_zeros() as usize;
                 rest &= rest - 1;
-                if matches!(at!(own, colon - 2), EOF | REGEXP..) && at!(own, colon - 1) < 128 {
+                // In front of the first token stands padding.
+                let (before, last) = (at!(own.add(colon).sub(2), 0), at!(own.add(colon).sub(1), 0));
+                if matches!(before, EOF | REGEXP..) && last < 128 {
                     // The second token of a file, or behind a template or a regular expression that ends a statement.
                     first[colon - i] = 0xFF;
                     odd &= !(1 << (colon - i));
                     continue;
                 }
-                if at!(own, colon - 1) == CASE {
+                if last == CASE {
                     // `{ case: 1 }`
                     self.cases[self.cased] = colon as u32 - 1;
                     self.cased += 1;
-                    if at!(own, colon - 2) != main::COLC {
+                    if before != main::COLC {
                         odd &= !(1 << (colon - i));
                     }
                 }
@@ -406,8 +408,8 @@ impl Jl {
             let list = self.list.as_mut_ptr();
             let gaps = self.gaps.as_mut_ptr();
             let words = self.words.as_mut_ptr();
-            // End of one token and start of the next.
-            let gap = |i: usize, x: u8| t.spans.as_ptr().add(i - (x >= 128) as usize).cast::<u8>().add(4).cast::<u64>();
+            // End of one token and start of the next. Nothing stands in front of the first token, whose line break is none.
+            let gap = |i: usize, x: u8| t.spans.as_ptr().add(i - ((x >= 128) & (i != 0)) as usize).cast::<u8>().add(4).cast::<u64>();
             let all = flatten_pairs(&self.events[..2 * blocks], list);
             let mut count = 0;
             let mut w = s.words;
@@ -421,12 +423,12 @@ impl Jl {
                 count += !(done | word) as usize;
                 *words.add(w) = i as u32;
                 w += word as usize;
-                _mm_prefetch::<_MM_HINT_T0>(gap(i.max(1), x).cast());
+                _mm_prefetch::<_MM_HINT_T0>(gap(i, x).cast());
             }
             s.words = w;
             for e in 0..count {
                 let i = at!(list, e) as usize;
-                let p = gap(i.max(1), at!(own, i)).read_unaligned();
+                let p = gap(i, at!(own, i)).read_unaligned();
                 *gaps.add(e) = p;
                 _mm_prefetch::<_MM_HINT_T0>(t.src.as_ptr().wrapping_add(p as u32 as usize).cast());
             }
@@ -434,7 +436,7 @@ impl Jl {
             for e in 0..count {
                 let i = at!(list, e) as usize;
                 let x = at!(own, i);
-                let nl = breaks_in(t, at!(gaps, e), i) && i != 0;
+                let nl = breaks_in(t, at!(gaps, e), i) & ((i != 0) | (x < 128));
                 let y = BROKEN[x as usize][nl as usize];
                 let p = q.add(i - from);
                 *p = if y != 255 { y } else { *p };

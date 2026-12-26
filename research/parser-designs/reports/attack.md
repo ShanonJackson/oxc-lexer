@@ -1,17 +1,32 @@
 # attack: breaking v5
 
-State: work in progress, last change 2026-12-25 20:35 UTC. New since 19:37: **47** (wrong tree of a valid program, v5 and fallback), **L2**, **44** to **46** (exponential time, stack overflow and a panic of the fallback), 48 to 50, three kinds in 15, a list of what is still wrong in lab7.
+State: final, 2026-12-25 22:42 UTC.
+**Short**: v5 without its fallback builds wrong trees for valid TypeScript, among it ordinary code (35), and so with the fallback too. For JavaScript and JSX no wrong tree was found. One read outside of its input (27) can
+crash it on a valid program, statements nested without braces overflow its stack (52), and some valid files make it slow without a limit (51).
 Copies: `base/` is lab-ts a56e6dd untouched, `lab/` the same with my repairs, `fixes.patch` the difference. Every bug was confirmed on `base/` unless it says otherwise.
 "rdt" is the strict recursive descent; v5's fallback is the same source (`rdtm`), so its bugs are v5's bugs too. Numbers are those of `cases/known.tsv`;
 `known.sh <verdict binary>` shows all of them.
+`fixes.patch` repairs 1 to 4, 7 to 9, 13 in part, 17 to 21 (20 without the line breaks U+2028 and U+2029), 27, 28, 29 with 43, 30 to 35, 41 and 49, and was tested as the table below says. Not repaired there: 5, 6, 47 (wrong trees
+of valid programs, they need a change of the grammar), 24 to 26, 27b, 27c, 36 to 40, 42, 44 to 46, 48, 50 to 52, most of 12, the lexer.
 
-## What is still wrong in lab7 (73a9320 with the uncommitted changes of 20:08 UTC)
+## What is still wrong in lab7
 
-Wrong trees: **35** (`declare module "m" { import x, { a } from "m" }`, engine and fallback; lean.rs:169 still asks for `frame(i) == 0`), **L1** (`a?(b):c=>d?(e):f=>g:h`), **L2** (9 nested constraints of `infer`,
-now the engine too, as it accepts them), **43** (`declare module"m"<newline>with<newline>(a);`, only the fallback). All other wrong trees of this report are gone there.
-Valid programs refused, with the fallback too: 37, 38, 40, 42, 50 and the lexer's (15). Invalid programs accepted by the engine and refused by rdt: `type x=declare new()=>a`,
-``a?.b<c><newline>`d` ``, `function f(@a<b>{})`, `declare import a=b.if`, `{declare import a=b}`, and L1's.
-The table is `known.sh <verdict binary>` through `known.py`; 32 million programs from `states` (every step of the engine's table) in 7 languages found nothing else there.
+My last runs were made on lab7's working copy of 22:16 UTC: 9d3184b with the changes in `lean.rs`, `looks.rs` and `scan.rs` that went into 14edcc1. No wrong tree was found there. 14edcc1 itself I have not run; the lead runs the whole suite on it.
+
+- **Accepted by the engine, refused by `rdt`, its fallback and oxc** (invalid programs, 53): `class a{@a<b>[c:d]}` and `type a=()=>asserts b<newline>is:c`. Both are
+  in 14edcc1 too, as far as I can see without running it: its rule `Decorator` is word for word the one of my copy, in which `states` found the first, and nothing in it touches `asserts`.
+- Valid programs refused by engine and fallback: those of the lexer (15), and eight or more constraints of `infer` in each other (L2), a limit like the depth of 200.
+- In 25 engine and `rdt` still agree against oxc in three programs.
+- `rdt` itself overflows the stack at 200,000 `if(a)` or `for(;;)` without braces; the engine no longer does (52). 51: nested `else` and labels are now refused early (and go to the recursive descent), `case` is linear; the other
+  families of 51 were not measured again.
+
+Everything else in `cases/known.tsv` has the right tree or is refused by the engine and read right by the fallback. Two wrong trees were found in 2233e41 and are gone in 9d3184b (308 + 11 programs around them):
+- **L2** (engine and fallback): `a as infer b extends infer c extends .. infer h extends m;n`: the last `extends` ended one token too late. The check against it looked at two tokens whose depth never changes.
+- **L3** (`rdt` and the fallback, not the engine; came with the list of failed attempts in 1abd8b3): `async<b,c,d,e,f,g,h,i>(n)`, eight or more names: comparisons instead of a call with type arguments, since the attempt at a generic arrow
+  function and the one at type arguments begin at the same `<` and shared an entry.
+
+After a change of the grammar `bin/order` has to run again: the grammar has more states (6,168 at 9d3184b) than the table has rows (3,855), and `order.txt`, which says which of them get one, counts only if the number of states is the same, and without it other rare programs
+have no row and go to the fallback (seen in my copy: 6 and 47 refused, 43 accepted, all trees right).
 
 ## Memory
 
@@ -21,7 +36,7 @@ The table is `known.sh <verdict binary>` through `known.py`; 32 million programs
     anywhere within 4 GB. AddressSanitizer reports it as soon as the spans lie in a box of their own. Without it: parse a file whose tokens lie far apart
     (220 MB of blanks between 110 `;`), then this one with the same token buffer: segmentation fault, every time (`after ts big.ts small.ts`).
     With small sources the read mostly stays inside mapped memory, so no fuzzer without AddressSanitizer sees it, and the result is not used: no wrong tree follows.
-    Fix: `breaks(t, if short { j } else { i })`. `lab7/src/scan.rs` line 763 has the same expression.
+    Fix: `breaks(t, if short { j } else { i })`. lab7 had the same expression; in 2233e41 it is written so that this cannot happen (scan.rs:781, read, not run under AddressSanitizer by me).
 3. **rdt crashes (segmentation fault: follows links that were never written)**, 11 tokens: TSX `e <{[a in{[([])=>`; 25 tokens: `cases/crash1.ts`. The link is whatever
    an earlier file left there, so results can depend on earlier files as well. Causes: (a) as in 2; (b) `async_expr` tries the arguments
    as parameters after an error inside them, and `default` / `computed_key` take the end from a link nobody wrote.
@@ -59,6 +74,9 @@ automaton at 4096, a stack of 448 bytes for each of 8 streams. Token n is the en
 | `Ast::accessor`, `one`, `opener` | end only at the zero depths behind n | `close`, `fall_back` |
 | `looks::before` | 33 bytes in front in the depth lane, 32 in class and key lane; `class(i + 2)`, `role(i - 1)` | FRONT; the patterns begin behind token 0 |
 | `Auto::fall_back` | 256 entries behind n in D and SPAN; `asks` has 202 entries by depth | BACK; checked, refuses at 200 |
+
+How much of this room is needed (`room.sh`, bisection with AddressSanitizer in steps of 8 bytes): in front 40 of the 64 bytes, 32 are too few (looks.rs:204 reads 33 in front). For the lanes only single tries were made: 160 bytes behind
+the class lane are too few (`close`, scan.rs:833), 192 behind the depth lane too (the fallback clears 256), so BACK = 256 must not become smaller. The bisection for the other lanes was not run (`q/held/40-room.job`).
 
 ## Wrong trees in valid programs (smallest input, effect, cause, fix)
 
@@ -141,7 +159,7 @@ automaton at 4096, a stack of 448 bytes for each of 8 streams. Token n is the en
    Fix: before trying parameters, see whether what follows the type behind the `:` is `=>` (the scan of a type is cheap), or keep a list of the places where it failed, as TypeScript does (`notParenthesizedArrow`).
    The same growth: `a?(a?b: .. ):c`, `a?(b):c=> ..`, `a?(b, .. ):d`, `a?((b)=> .. ):d`, `a?((b):c=> .. ):e`, `a?async( .. ):c`. And `a<{[a<{[ .. ]:c}>()]:c}>(d)` from about 20 levels on.
    v5 **with** its fallback is exponential on `a?(b,a?(b,a?(b,c):d):d):d`, a valid program that v5 alone refuses from 4 levels on.
-45. **Stack overflow (the process ends with signal 11) instead of a refusal**: `parse_all` gives everything that `parse` refuses to the fallback, and `fall_back` runs the recursive `rdtm::parse_marking`
+45. **Stack overflow (the process ends with signal 11) instead of a refusal, in the fallback** (for v5 itself see 52): `parse_all` gives everything that `parse` refuses to the fallback, and `fall_back` runs the recursive `rdtm::parse_marking`
    before it looks at the depth. A file nested deeper than 200 is always refused, but only after the recursive descent went all the way down. With a stack of 8 MB the process dies between these depths
    (accepted / dies): `(` 57,440 / 59,488; `[` 43,105 / 45,153; `{` 102,493 / 106,589; `a(` 39,000 / 41,057; `` `${ `` 43,105 / 45,153; `x=class{b=` 36,119 / 37,756; `x={a:` 36,933 / 38,979; `<a>` as an element 126,460 / 131,140.
    A file of 60 kB of `[` is enough. The threads of a pool usually have 2 MB, there a quarter of it. rdt dies there as well, which a recursive parser may.
@@ -149,15 +167,48 @@ automaton at 4096, a stack of 448 bytes for each of 8 streams. Token n is the en
    (Type arguments nested deeper than 64 are refused by all three, as the lexer no longer splits `>>` there.)
 46. **A panic instead of a refusal** for files of 2^23 = 8,388,608 tokens or more (`assert!(t.n < MAX_TOKENS)`, auto.rs:742). A file of 8 MB of `;` does it.
 
+## Time and stack of v5 itself
+
+51. **Hostile input makes v5 slow without a limit.** Instructions per token (callgrind) for n, 2n, 4n pieces, all 139 families of `cost.sh`, repaired v5. The linear ones
+    lie around 60, half of them between 34 and 90. All of these are valid programs:
+
+    | program | tokens at 4n | n / 2n / 4n | cause |
+    |---|---|---|---|
+    | `if(a)if(a)..z;else b;else b;..` (no braces) | 1,122 | 5,436 / 20,949 / 82,384: **the whole is cubic** | looks.rs `second`: every `else` goes back over all `if` of its frame and calls `stmt_end` for each, which walks through everything inside |
+    | `a1:a2:a3: .. ;` (labels) | 4,001 at 2n | 13,291 / 26,541 / not measured, too slow | scan.rs `colons`: from every `: name :` back, token by token, over all labels in front (99.6 % of the instructions) |
+    | `do do .. z;while(a);while(a);..` | 962 | 334 / 595 / 1,123 | looks.rs `do_while`: `stmt_end` of everything inside, for every `do` |
+    | `[a=1,a=1,..]=x` | 16,004 | 1,201 / 2,262 / 4,388 | not looked for |
+    | `x=await a+await a+..`; `await await ..`; `yield a,yield a,..` | 12,003; 4,003; 12,011 | 323 / 572 / 1,072; 404 / 655 / 1,155; 288 / 428 / 709 | looks.rs `inside`: from every `await` back to the start of the function or file, 32 tokens at a time |
+    | `switch(a){case b:case b:..}` | 12,006 | 210 / 365 / 677 | the same for every `case`, back to the `{` |
+    | `[a as b,a as b,..]`; `import{type a as b,..}`; `constructor(private a:b,..)` | 16,005 to 20,009 | 360 / 551 / 925; 274 / 461 / 859; 205 / 360 / 673 | not looked for |
+
+    lab7 had the same loops up to 9d3184b; 14edcc1 remembers the bracket around a token and stops after a limit of work. On the working copy of 22:16 UTC `cases with bodies` costs 172 / 172 / 171, labels and nested `else` are refused early.
+    There only the growth counts: `build_for.sh` compiles without `-C target-cpu=x86-64-v3`, so that every AVX2 intrinsic becomes a call. That does not change what the parser computes, so the comparisons of trees made
+    with these builds stand. `gen`, from which the numbers above come, is compiled right.
+    Which function it is was measured only for the labels, and for `case` in lab7 (`enclosing`, half of the instructions); the other causes are read from the source.
+    By these numbers 40 kB of nested `else` cost about 8 * 10^11 instructions and 1 MB of labels 6 * 10^11, a minute or more each (estimated; measured: 200,000 labels did not end within 20 s). For **real code only `case` can matter**: 1,000 cases with a short body each cost 193 instructions
+    per token, 4,000 cost 690 (`cases with bodies`), so a large generated `switch` runs at a fraction of the usual speed.
+    Slow but linear: `x=a<a<a<..` 8,291 instructions per token, `x=[a<b,a<b,..]` 6,434 (every `<` looks ahead as far as 64 levels go). Limited by the depth of 200: nested patterns with defaults `[a=[a=..]=b]=b` 20,358 at 160 levels,
+    nested conditionals 2,210.
+    Some families jump at the largest size (`typed arrows` 47 / 47 / 117, `interfaces` 43 / 43 / 74). That is the parser growing its lists for a file larger than all before, not the program: run alone, so that every size is
+    the largest so far, `interfaces` costs 108 / 106 / 105 at 18,000 tokens and 103 / 102 / 102 at 72,000.
+    Fix: for `else`, `case`, `await`, `yield` keep the innermost open `if`, `switch` body and function in a stack while `looks` goes through its list in order (`default` does that already with `switches`); for labels stop
+    after some thousand tokens and refuse.
+52. **v5 alone dies of a stack overflow on a valid program that `rdt` accepts** (the process ends, "fatal runtime error: stack overflow"): `do`, 100,000 times `if(a)`, `b;while(c)`, a file of 500 kB, with the 8 MB stack of the main
+    thread; with 2 MB, as threads of a pool usually have, at 50,000 (20,000 pass). `rdt` accepts 100,000 and dies at 200,000; on 200,000 times `for(;;)` it dies and v5 does not. Seen in the build for x86-64-v3; the untouched
+    version and lab7 2233e41, built without that flag, die at 200,000 and pass 100,000.
+    Cause: `Nodes::stmt_end` (lean.rs) calls itself for every nested statement; `if`, `for`, `while`, `do` and labels without braces add no depth, so the limit of 200 does not apply.
+    No memory is damaged, there is a guard page. Right in lab7 14edcc1 (tested on its working copy: 200,000 are accepted). Fix: a loop for `if`, `for`, `while`, `with`, `else` and labels, which only step on, or a limit for nested statements.
+
 ## Only in lab7 (v6; the state of 19:03 UTC, 0c40ac9 with uncommitted changes); v5 in lab-ts is right here
 
-L1. **Wrong tree, valid and not even strange** (TS): `a?(b):c=>d?(e):f=>g:h`: the first `?` takes the last `:` (rdt, oxc and TypeScript: `a ? (b) : (c => d ? ((e): f => g) : h)`).
+L1. (right in 2233e41) **Wrong tree, valid and not even strange** (TS): `a?(b):c=>d?(e):f=>g:h`: the first `?` takes the last `:` (rdt, oxc and TypeScript: `a ? (b) : (c => d ? ((e): f => g) : h)`).
     And three `?` with two `:` are accepted: `a?b?a?({b}):c=>d:c:d`, `a?(b:c)=>a?({b}):c=>d:d`.
     Cause: v5 raises the depth between a `?` and its `:` at once, so the search for an outer `?` does not see what is inside. lab7 only notes it in `delta`; `ask` and `behind_function`
     then find the `:` of the return type inside of an inner conditional (class RTO at depth d + 1) and take it for theirs. Fix: both have to jump from an inner `?` (QUES at depth d)
     to its `:` (COLC, already marked, since the questions are answered from the right). Found by `cross ts 2`; `cases/known.tsv` has them as L1.
 
-L2. **v6 and its fallback: wrong link** (TS, valid, but nobody writes it): 9 constraints of `infer` in each other: `type a=b extends infer c extends infer d extends .. extends l?m:n`: the innermost
+L2. (wrong up to 2233e41, refused since 9d3184b) **v6 and its fallback: wrong link** (TS, valid, but nobody writes it): 9 constraints of `infer` in each other: `type a=b extends infer c extends infer d extends .. extends l?m:n`: the innermost
    `extends` ends behind the `?` (34 instead of 33). Cause: `ends` (engine.rs) compares four bits of the depth. Its comment only thinks of a depth that rises by 8 within the window, but nine brackets that
    no closer ends (BOUND) can end at one token, so that the depth falls by 9 there. Until 0c40ac9 the automaton refused two of them in each other, so that only the fallback was wrong; now both are.
    Fix: refuse, or call `steep`, where the depth falls by more than 7 at one token (a vector comparison next to `rise`), or let the grammar refuse a constraint in a constraint.
@@ -198,9 +249,20 @@ L2. **v6 and its fallback: wrong link** (TS, valid, but nobody writes it): 9 con
 42. rdt and v5 refuse, oxc and TypeScript accept: `@a!.b class a{}`, `@a()! class a{}`: `!` in a decorator. Also in lab7 0c40ac9.
 48. rdt and v5 refuse, oxc and TypeScript accept (JavaScript with decorators as well): `class a{set<newline>@b c}`, `class a{get<newline>@b c}`: a field named `set` and a decorated member in the next line.
     (`static` there: 25; all other modifiers are right.)
+53. **v5 accepts, `rdt`, its fallback and oxc refuse** (TS, invalid programs, no wrong tree). In lab-ts and in lab7 9d3184b:
+    - `class x{@a<b><newline><c>d}`, also behind `@a.b`, `@a()`, in front of a class, on a parameter, in a type (`let x:{(@a<b><newline><c>d):e}`); without the line break all refuse. Cause: rule `Decorator` in `grammar.txt` lets a second list
+      of type arguments follow the first; the rules for expressions have `lt:ERROR` there. With it all these are refused (tested in a copy). Fixed in lab7 14edcc1.
+    - `class a extends b<c><newline><d>{}`: the same in rule `Heritage`. Fixed in 14edcc1.
+    - `class a{@a<b>[c:d]}`, `class a{@a<b>[c:d]:e}`: a list of type arguments and then an index signature in the same line. In lab-ts also in front of any other member in brackets, `class a{@a<b>[c]}`; lab7 has `sq:ERROR` for that, but the
+      bracket of an index signature is a class of its own, `LBI`. **Not fixed in 14edcc1.** Fix: `LBI:ERROR` as well (not tested).
+    - `type a=()=>asserts b<newline>is:c`, `class x{a():asserts b<newline>is:c}`: `is:` is taken for a label or a member, though `is` belongs to `asserts b`. **Only in lab7**, not fixed in 14edcc1; in lab-ts `rdt` accepts it as well (30).
+      Fix: behind `asserts <name>` the word `is` is always IS, whatever follows (not tested).
+    TypeScript's parser refuses all four forms.
 50. rdt and v5 refuse, oxc accepts, TypeScript parses it and complains in the checker (2784): a parameter `this` of an accessor in a class or an object literal: `class a{get b(this:c){}}`, `x={set b(this:c,d){}}`.
     In interfaces and object types rdt accepts it. Also in lab7.
 30. rdt and v5 refuse, oxc and TypeScript accept: `function f(x):asserts x<newline>is T`: behind `asserts x` a line may end in front of `is` (only the plain `x is T` forbids it).
+    Where the rest can stand alone, **both accept it with a wrong tree**: `declare function f(b):asserts b<newline>is<newline>c` (oxc and
+    TypeScript: one type, `asserts b is c`; rdt and v5: three statements), the same in `type a=(b)=>..` and as a member of a class or an interface. Right in lab7.
 14. Both refuse, oxc accepts: `import.defer(a)`, `import source a from 'm'`, `import defer * as a from 'm'`; in JavaScript scripts `using`, in all of JavaScript `accessor`;
     decorated class expressions behind `new`, `++`, `--` and in patterns; `new <C/>.Ctor` (JSX), `typeof super.a` in types; `declare module "x" with {type:"css";"format":"m"}`.
     Both accept, oxc refuses: a spread as the value of an attribute, `<a b={...c}/>`; `type a=object<b>`.
@@ -266,13 +328,18 @@ A "gap" (v5 alone refuses, its fallback accepts) is allowed by the claim and not
 | `place` INSIDE=1: up to 100 more items in the brackets of every construct, long chains of names, so that all a pass looks for lies far away; against `rdt` only: tsm 8.5 M texts, tsxm 7.6 M, jsm 9.3 M, jsxm 7.4 M, from the grammar 2.4 M; 5,770 M tokens | 5 and its consequence for `??`, 6, 47; no gap that depends on the distance (looked for in tsm and tsxm) |
 | `batch`, 2 to 6 generated files on one tape against the same files alone: 1.4 M batches (TS), 0.97 M (JS) | 32; JavaScript: one refusal, `export@a class a{}` (13) |
 | all kinds of line breaks (LF, U+2028, U+2029, in comments) behind type lists and behind keywords as members: 2,588 programs | more of 18 and 20: `angles::newline` does not know U+2028 and U+2029 |
+| **lab7, working copy of 22:16 UTC** (9d3184b with most of 14edcc1): `known.sh`, twice, the same output byte for byte | no wrong tree |
+| the same, `states`: tsm 2.7 M, tsxm 3.0 M, jsm 4.5 M, jsxm 4.4 M programs, 220 M tokens | no wrong tree; 53 |
+| the same, `place` INSIDE=1: 324,894 programs at 1,644,291 places, 331 M tokens | nothing |
+| the same, `cross`, one construct in another at random: tsm 2.8 M, tsxm 2.7 M, jsm 3.3 M programs, 94 M tokens | no wrong tree; 53 |
 | largest files: 8,388,607 tokens of `a;`, one array, `a<b>(c);`, 6,990,508 of `let a:b;` | right, clean under AddressSanitizer; one token more: a panic (46) |
 | `mem`, random texts: 402,065, 134.8 M tokens; 108 tiny texts of 0 to 5 tokens (byte order mark, `#!`, unterminated) in 7 languages | 27, then clean |
 | `mem` on every known bug and every one-deep program of `cross`: 4.3 M texts in 5 languages, 46.8 M tokens | clean |
 | `after`: files one after the other in the same memory; `mem` compares every run with one in clean memory | 27 (crash), 3; no other dependence on an earlier file |
 | `flatten` for avx512vbmi2 against the one for AVX2: 2 M random masks | same lists, no write beyond 64 entries |
 | `deep`: nesting until it dies or takes 3 s | 44, 45 |
-| `cost.sh` (callgrind) for long lists of statements and nested conditionals: instructions per token at n, 2n, 4n | v5 51 / 50 / 49, `rdt` 65 / 64 / 65, the fallback 214 / 213 / 213: linear. v5 on nested conditionals 366 / 698 / 1341 at 24 / 48 / 96 levels: quadratic in the depth, which is limited to 200 |
+| `cost.sh` (callgrind): instructions per token at n, 2n, 4n for 139 families of programs, repaired v5 | 100 of them linear. Of the other 39, 14 grow without a limit (51), 9 are limited by the depth of 200, 14 jump only at the largest size, 2 grow a little. The plain list of statements: v5 51 / 50 / 49, `rdt` 65 / 64 / 65, the fallback 214 / 213 / 213 |
+| `t/deepstmt.sh`: 1,000 to 200,000 `if(a)`, `for(;;)`, labels without braces inside of `do` | 52 |
 
 ## What is covered and what is not
 
@@ -294,10 +361,12 @@ Not covered:
 - **Processors without AVX2 or BMI2**: there is no such path in v5; the one for avx512vbmi2 was compared only in `flatten`, on random masks, not in whole files.
 - Several `Auto` in several threads at once.
 
-Not finished when the lead asked for the end (21:42 UTC): the jobs in `q/held/`; `queue.sh` runs them when they lie in `q/`.
+Not finished: the jobs in `q/held/`; `queue.sh` runs them when they lie in `q/`. **On lab7's last versions I did not run** `files`, `pairs`, `gram`, `splice`, `window`, `walk`, `place` at the places of the table above, `batch`, two
+constructs around a third, and AddressSanitizer; some of these ran on older states of lab7 (0c40ac9, 73a9320), as the table says. The lead runs the whole suite on 14edcc1.
 
 **A mistake of mine that concerns the lead's validation**: at 21:48:29 UTC I edited `again.sh` while `tools/all7.sh` was running it. That run died right after its build; `$S/t/again.v6.txt` says "again v6 end" all the
-same, but **not one of its steps ran**. At 21:49:42 I also deleted its folder `for/last`, which I took for one of mine. It has to be run again (`SEED=<n> PER=4 again.sh last $S/lab7 v6`, about an hour).
+same, but **not one of its steps ran**. At 21:49:42 I also deleted its folder `for/last`, which I took for one of mine. The lead knows; nothing of that run may be counted. I also overlooked his notes of 21:53
+and 22:06 in `LEAD_FINDINGS.md` (run the whole suite, then `known`, `states`, `gram` and `cross` on 9d3184b) until 22:37: `gram` and the rest of the suite were therefore not run on it.
 
 ## Tools (everything in this folder; nothing outside of it was changed)
 
@@ -315,8 +384,10 @@ batch cross2 mem` (each alone by its name; together about an hour) and prints pe
 | `splice` | real files cut into the parts of their tree and put together anew |
 | `window`, `walk` | every sequence of n words in every context; sequences that can still become valid |
 | `place`, `batch`, `after` | places relative to 32, 1024 and the cuts between streams; several files on one tape; files one after the other in the same memory |
+| `place` with INSIDE=1 | up to 100 more items in every bracket of a program and long chains of names, so that whatever a pass looks for lies far away (step `inside` of `again.sh`); DUMP=1 prints the programs |
 | `mem` (built by `mem.sh`), `room.sh` | AddressSanitizer, each input in a box of its exact size, a fence around what a file of n tokens may touch in every lane, random bytes everywhere before each run; `room.sh`: how much room each lane needs |
-| `deep`, `cost.sh`, `twice` | stack overflow and exponential time by depth; instructions per token for n, 2n, 4n (callgrind); how much rdt reads twice |
+| `deep`, `cost.sh`, `twice` | stack overflow and exponential time by depth; instructions per token for n, 2n, 4n (callgrind); how much rdt reads twice. **Only with a build for `x86-64-v3`, as in `gen/`; `build_for.sh` does not take over `gen/.cargo/config.toml`**, so counts made with `for/<name>` are far too high (trees and verdicts are not affected) |
+| `t/why.sh <bin> <family>`, `t/deepstmt.sh` | in which functions a family of `cost` spends its instructions; statements nested without braces, for `for/base` and `for/lab7` |
 | `cov.sh` | which regions of the parser's source the tools run through, and the text of those they do not |
 | `js/tsc.mjs`, `js/judge.mjs`, `js/agree.mjs` | TypeScript 6 and V8 as further judges: of one text, of the verdicts in an output of the tools, of the trees |
 

@@ -7,14 +7,15 @@ publish = false
 [workspace]
 
 [features]
-# Adds `ra`, the fastest recursive descent. Needs a nightly compiler or RUSTC_BOOTSTRAP=1.
-unstable = ["descent/unstable"]
+# Adds the threaded parsers that need guaranteed tail calls: a nightly compiler or RUSTC_BOOTSTRAP=1.
+unstable = ["descent/unstable", "dep:threaded-ts"]
 
 [dependencies]
 automaton = { path = "../automaton" }
 descent = { path = "../descent" }
 joined = { path = "../joined" }
 threaded = { path = "../threaded" }
+threaded-ts = { path = "../threaded-ts", optional = true }
 oxc_lexer = { path = "../../../crates/oxc_lexer" }
 oxc_span = { path = "../../../crates/oxc_span" }
 

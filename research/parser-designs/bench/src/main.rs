@@ -1,8 +1,8 @@
 //! All designs in one program. Each round lexes every file and parses it once, the way a tool reads a project; the designs take turns, and each is
 //! compared with the first one round by round, so that a machine that gets slower or faster does so for all of them.
 //!
-//! Do not measure a parser by parsing one small file in a loop: the branch predictor learns the file by heart, which flatters recursive descent
-//! by up to a factor of two.
+//! Do not measure a parser by parsing one small file in a loop: the branch predictor learns the file by heart, and recursive descent then looks up to
+//! 1.7 times as fast as it is.
 mod clock;
 mod designs;
 mod input;

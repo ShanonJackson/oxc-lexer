@@ -1,5 +1,17 @@
 //! Shared pieces of the fuzzers: programs as lists of token texts, a harness that lexes and runs every
 //! parser on a text, seeds cut from the corpus, and a minimiser.
+#[cfg(feature = "others")]
+pub mod others;
+
+/// Every parser there is.
+pub fn parsers() -> Vec<Box<dyn Parser>> {
+    #[allow(unused_mut)]
+    let mut v = automaton::parsers::all();
+    #[cfg(feature = "others")]
+    v.extend(others::others());
+    v
+}
+
 use std::collections::HashMap;
 
 use automaton::auto::Auto;
@@ -201,6 +213,10 @@ impl Harness {
         self.bytes.extend_from_slice(text);
         self.len = text.len();
         self.bytes.resize(self.len + PAD, 0);
+        if cfg!(debug_assertions) {
+            // For AddressSanitizer: nothing behind the end.
+            self.bytes.shrink_to_fit();
+        }
         self.module = module;
         let opts = LexOptions { source_type_module: module, ts: self.mode.ts, jsx: self.mode.jsx, ..Default::default() };
         self.lexer.lex(&self.bytes, self.len, opts, &mut self.tokens);
@@ -217,6 +233,9 @@ impl Harness {
         self.pad.resize(64, TokenKind::Semi as u8);
         self.pad.extend(kinds[..n].iter().map(|&k| k as u8));
         self.pad.resize(n + 64 + 128, TokenKind::Eof as u8);
+        if cfg!(debug_assertions) {
+            self.pad.shrink_to_fit();
+        }
         true
     }
 
@@ -250,6 +269,19 @@ impl Harness {
     pub fn run(&mut self, p: &mut dyn Parser) -> bool {
         let mut b = std::mem::replace(&mut self.b, Out { role: Vec::new(), link: Vec::new() });
         Self::clear(&mut b, self.n);
+        note(&self.bytes[..self.len], 1);
+        let r = p.parse(&self.tape(), &mut b);
+        self.b = b;
+        r
+    }
+
+    /// Fills the output with rubbish, so that whoever reads what the parser has not written is found out, and runs `p`.
+    pub fn run_on_garbage(&mut self, p: &mut dyn Parser, x: u64) -> bool {
+        let mut b = std::mem::replace(&mut self.b, Out { role: Vec::new(), link: Vec::new() });
+        for i in 0..self.n + 64 {
+            b.role[i] = (x >> (i & 31)) as u8 & 0x7F;
+            b.link[i] = ((x >> (i % 23)) as u32).wrapping_mul(i as u32 | 1) % (self.n as u32 + 64);
+        }
         note(&self.bytes[..self.len], 1);
         let r = p.parse(&self.tape(), &mut b);
         self.b = b;
@@ -453,6 +485,60 @@ pub fn mutate(p: &Prog, donor: &Prog, pool: &[u32], rng: &mut Rng) -> Prog {
             }
         }
     }
+    q
+}
+
+/// What the texts are for `recombine`: 1 opens a bracket, 2 closes one, 3 both (`}m${`), 4 separates, 0 the others.
+pub fn classes(texts: &Texts) -> Vec<u8> {
+    texts
+        .list
+        .iter()
+        .map(|t| match &**t {
+            "(" | "[" | "{" | "${" => 1,
+            ")" | "]" | "}" => 2,
+            t if t.starts_with('`') && t.ends_with("${") => 1,
+            t if t.len() > 1 && t.starts_with('}') && t.ends_with("${") => 3,
+            t if t.len() > 1 && t.starts_with('}') && t.ends_with('`') => 2,
+            "," | ";" | "=" | "=>" | "?" | ":" | "&&" | "||" | "??" | "<" | ">" | "|" | "&" | "in" | "of" | "as" | "extends" | "return" | "+" | "!" | "..." | "await" | "yield" | "new" | "async"
+            | "case" | "default" | "export" | "else" | "do" | "satisfies" | "is" | "typeof" | "implements" | "static" | "public" => 4,
+            _ => 0,
+        })
+        .collect()
+}
+/// A piece of `p` between two separators or brackets, balanced: an expression, a type, a parameter, a statement and so on.
+fn piece(p: &Prog, class: &[u8], rng: &mut Rng) -> (usize, usize) {
+    let of = |i: usize| class[p[i].text as usize];
+    let mut i = 0;
+    for _ in 0..12 {
+        i = rng.below(p.len() + 1);
+        if i == 0 || matches!(of(i - 1), 1 | 3 | 4) {
+            break;
+        }
+    }
+    let mut depth = 0;
+    let mut j = i;
+    let further = rng.below(100);
+    while j < p.len() {
+        match of(j) {
+            1 => depth += 1,
+            2 | 3 if depth == 0 => break,
+            2 => depth -= 1,
+            4 if depth == 0 && j > i && !rng.chance(further) => break,
+            _ => {}
+        }
+        j += 1;
+    }
+    (i, j)
+}
+/// Puts a piece of `donor` in the place of a piece of `p`, or around it.
+pub fn recombine(p: &Prog, donor: &Prog, class: &[u8], rng: &mut Rng) -> Prog {
+    let mut q = p.clone();
+    if p.is_empty() || donor.is_empty() {
+        return q;
+    }
+    let (i, j) = piece(p, class, rng);
+    let (k, l) = piece(donor, class, rng);
+    q.splice(i..j, donor[k..l].iter().copied());
     q
 }
 

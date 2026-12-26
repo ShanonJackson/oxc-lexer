@@ -67,20 +67,41 @@ pub trait Nodes {
         }
     }
 
-    /// One past the statement starting at `i`.
-    fn stmt_end(&self, i: usize) -> usize {
+    /// One past the statement starting at `i`. Statements inside of statements take no stack, except in `do`.
+    fn stmt_end(&self, mut i: usize) -> usize {
+        // Of the `if`s around token `i`, those whose `else` has not come yet.
+        let mut ifs = 0;
+        loop {
+            i = match self.role(i) {
+                IF => {
+                    ifs += 1;
+                    self.link(i + 1) + 1
+                }
+                FOR => self.link(i + 1 + (self.role(i + 1) == FOR_AWAIT) as usize) + 1,
+                WHILE => self.link(i + 1) + 1,
+                WITH if self.role(i + 1) == HEAD => self.link(i + 1) + 1,
+                // `declare`, `abstract`, and `const` in front of `enum`
+                ELSE | MOD => i + 1,
+                ASYNC if self.role(i + 1) == FN_DECL => i + 1,
+                LABEL => i + 2,
+                DECORATOR => self.decorator_end(i),
+                DO => self.stmt_end(i + 1),
+                _ => {
+                    let e = self.last_end(i);
+                    if ifs == 0 || self.role(e) != ELSE {
+                        return e;
+                    }
+                    ifs -= 1;
+                    e + 1
+                }
+            }
+        }
+    }
+    /// The same for one that ends with something else than a statement.
+    fn last_end(&self, i: usize) -> usize {
         match self.role(i) {
             BLOCK => self.link(i) + 1,
             SEMI | EMPTY | HASHBANG => i + 1,
-            IF => {
-                let e = self.stmt_end(self.link(i + 1) + 1);
-                if self.role(e) == ELSE { self.stmt_end(e + 1) } else { e }
-            }
-            FOR => self.stmt_end(self.link(i + 1 + (self.role(i + 1) == FOR_AWAIT) as usize) + 1),
-            WHILE => self.stmt_end(self.link(i + 1) + 1),
-            WITH if self.role(i + 1) == HEAD => self.stmt_end(self.link(i + 1) + 1),
-            ELSE => self.stmt_end(i + 1),
-            DO => self.stmt_end(self.stmt_end(i + 1)),
             DO_WHILE => {
                 let e = self.link(i + 1) + 1;
                 e + self.is_semi(e) as usize
@@ -122,11 +143,6 @@ pub trait Nodes {
                 }
                 if self.role(j) == FNBODY { self.link(j) + 1 } else { j + self.is_semi(j) as usize }
             }
-            ASYNC if self.role(i + 1) == FN_DECL => self.stmt_end(i + 1),
-            // `declare`, `abstract`, and `const` in front of `enum`
-            MOD => self.stmt_end(i + 1),
-            DECORATOR => self.stmt_end(self.decorator_end(i)),
-            LABEL => self.stmt_end(i + 2),
             RETURN | BREAK | CONTINUE if self.newline(i + 1) && !self.is_semi(i + 1) => i + 1,
             EXPORT => {
                 let j = i + 1 + (self.role(i + 1) == EXPORT_DEFAULT) as usize;

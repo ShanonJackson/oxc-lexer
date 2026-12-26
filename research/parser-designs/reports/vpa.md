@@ -224,7 +224,7 @@ a literal in front of `name:`, a template in front of `:`, and `export {a as in}
 
 ## 10. How to run it
 
-    cd /tmp/claude-0/s/869047970030/scratchpad/swarm/vpa
+    cd $S/swarm/vpa
     ../../tools/heavy cargo build --release
     ../../tools/cmpall $PWD rd,pda                            # corpus against rd
     TAG=vpa ONLY=rd,v3,v4,pda PASSES=pda ../../tools/perf target/release/project ../../corpus/x

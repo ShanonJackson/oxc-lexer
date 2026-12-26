@@ -10,6 +10,9 @@ publish = false
 # `ra`, which needs a nightly compiler or RUSTC_BOOTSTRAP=1
 unstable = []
 
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = [] }
+
 [dependencies]
 oxc_lexer = { path = "../../../crates/oxc_lexer" }
 oxc_span = { path = "../../../crates/oxc_span" }

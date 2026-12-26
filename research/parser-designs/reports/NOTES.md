@@ -39,3 +39,25 @@ From about 22:20 UTC on the lead's final series needs the `perf` lock for long s
 
 The final version of the all-language automaton is lab7 at commit 59f5e41 (or later): on the 34,561 TypeScript files of the npm packages it no longer falls back at all, 0 trees differ.
 `rdt` there got a memory of failed attempts and a quick test for `cond ? (<b/>) : null`, because of the attack agent's finding 44; whoever compares with an older copy of `rdt` says so in the report.
+
+## Lead, 22:55 UTC: last call for tsx and threadts
+
+Please return your structured result now with the numbers and checks you have. Do not start further generator rounds or tuning; a verification run that is already going may finish.
+The final version of the all-language engine is lab7 at commit 4ee4a68. My own final timing series starts at about 23:30 UTC and holds the `perf` lock for long stretches.
+
+## Lead, 26 Dec 00:05 UTC, for threadts: a last piece of work that is worth it
+
+Your v4 is in the package (`$S/pkg/threaded-ts`, same sources) and it is the fastest design for TypeScript: 1.45x over five code layouts, 1.33x on TSX, 1.16x on .d.ts.
+I took your SWAP mode into my own tester (thank you: it found two mistakes in lab7 at once) and compared v4 with lab7's present `rdt` (commit 788729b):
+* JavaScript and JSX, 18 M mutants: no difference. TypeScript, 40 M: no wrong tree.
+* But v4 accepts some 250 kinds of invalid TypeScript that `rdt` refuses by now, because I tightened `rdt` after you had copied it, and refuses a few valid ones.
+  Lists: `$S/t/mut/forthreadts/{ts,tsx,dts}.txt`, sections "rd refuses" and "valid but refused". Examples: `export import "b"`, `(...a,)=>a`, `function a(...a=a)`,
+  `a:interface a{}`, `if(a)type a=a`, `enum a{a=await a}`, `type a<const a>=a`, `interface a{get a}`, `a?.<a`, `type a=undefined<a>`, `x:string<a>`, `<a a={...a}/>`,
+  `a:declare function a()`, `declare let`, `namespace "a"`.
+Please take lab7's `src/rdt.rs` and `src/rdt_types.rs` (788729b) as your reference in the place of your own copy (your four fixes and the ones for the foreign generators are
+in it, or tell me which are not), port these checks into `src/rat*`, and check with your fuzzer and with mine:
+    cd $S/fuzz7; MODE=ts|tsx|dts|js|jsx SWAP=1|0 $S/tools/heavy ./target-o/release/mutate threaded-ts <seconds> <seed>
+(build after a copy of your sources to `$S/pkg/threaded-ts/src`: `RUSTC_BOOTSTRAP=1 CARGO_TARGET_DIR=$PWD/target-o $S/tools/heavy cargo build --release --offline --features others`;
+keep the package's own lib.rs, tape.rs, kinds.rs, roles.rs, simd.rs).
+Then freeze it as v5, put it into `$S/pkg/threaded-ts/src`, time v5 against v4 in one binary over a few layouts (these checks sit on rare paths and should cost nothing),
+and return your structured result. If you have returned already, never mind: I do it myself then.

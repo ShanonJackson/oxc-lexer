@@ -31,7 +31,6 @@ enum Gap {
     Same,
     /// At least one
     Line,
-    Glue,
     /// White space only, as in the children of an element
     White,
 }
@@ -189,7 +188,6 @@ impl Gen {
         }
         let script = !self.lang.module;
         let g: &str = match (want, kind) {
-            (Gap::Glue, _) => "",
             (Gap::White, 0) => "",
             (Gap::White, 1) => " ",
             (Gap::White, _) => *self.r.pick(&["\n", "\n  ", "\t", "\r\n"]),
@@ -209,7 +207,7 @@ impl Gen {
 
     fn put(&mut self, text: &str, want: Gap) {
         let mut want = match (want, self.next) {
-            (Gap::Glue, _) | (_, Gap::Any) => want,
+            (_, Gap::Any) => want,
             (Gap::Same, _) | (_, Gap::Same) => Gap::Same,
             (_, x) => x,
         };

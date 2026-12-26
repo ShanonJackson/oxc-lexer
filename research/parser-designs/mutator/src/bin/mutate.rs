@@ -1,11 +1,11 @@
 //! `mutate <parser> <seconds> <seed> <file or directory>...`: mutants of statements cut from these files and of the cases in
 //! cases/*.txt; compares the parser's verdict and tree with recursive descent and with oxc_parser. MODE=js|jsx|ts|tsx|dts.
 //! WALK=1 continues from accepted mutants (a random walk through the accepted set).
+//! SWAP=1: most mutants are programs with a balanced piece of another one in them (`mutate` alone rarely combines whole constructs).
 //! Environment: MAX (tokens per seed, 60), PER_FILE (6), FILES (400), SHOW (40), REF=rd|oxc|both, NOOXC=1.
 use std::collections::HashMap;
 use std::time::Instant;
 
-use automaton::parsers::all;
 use mutator::*;
 
 fn env(name: &str, default: usize) -> usize {
@@ -16,7 +16,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let secs: f64 = a[2].parse().unwrap();
     let mut rng = Rng(a.get(3).and_then(|s| s.parse::<u64>().ok()).unwrap_or(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let mut p = all().into_iter().find(|p| p.name() == a[1]).expect("unknown parser");
+    let mut p = parsers().into_iter().find(|p| p.name() == a[1]).expect("unknown parser");
     p.reserve(SIZE);
     let mut h = Harness::default();
     let mut texts = Texts::default();
@@ -62,6 +62,8 @@ fn main() {
 
     let use_oxc = env("NOOXC", 0) == 0;
     let walk = env("WALK", 0) != 0;
+    let swap = env("SWAP", 0) != 0;
+    let class = classes(&texts);
     let (mut tried, mut lexed, mut rd_bad, mut oxc_bad, mut both_ok, mut took, mut refused_valid) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let mut false_accepts = [0usize; 4];
     let mut found: HashMap<(usize, String), (usize, String, String)> = HashMap::new();
@@ -75,7 +77,12 @@ fn main() {
                 break 'outer;
             }
             let donor = rng.below(current.len());
-            let q = mutate(&current[at].0, &current[donor].0, &pool, &mut rng);
+            let q = if swap && rng.chance(80) {
+                let q = recombine(&current[at].0, &current[donor].0, &class, &mut rng);
+                if rng.chance(15) { mutate(&q, &current[at].0, &pool, &mut rng) } else { q }
+            } else {
+                mutate(&current[at].0, &current[donor].0, &pool, &mut rng)
+            };
             let module = current[at].1;
             tried += 1;
             if q.is_empty() || q.len() > 400 {
@@ -88,7 +95,7 @@ fn main() {
             lexed += 1;
             let rd = h.rd().is_ok();
             rd_bad += !rd as usize;
-            let v = h.run(p.as_mut());
+            let v = h.run_on_garbage(p.as_mut(), rng.next());
             took += v as usize;
             let oxc = if use_oxc { h.oxc().is_none() } else { rd };
             oxc_bad += !oxc as usize;
@@ -101,7 +108,7 @@ fn main() {
             if !v && !(rd && oxc && tried % 16 == 0) {
                 continue;
             }
-            let class = if !v {
+            let kind = if !v {
                 3
             } else if !rd {
                 0
@@ -112,15 +119,15 @@ fn main() {
             } else {
                 continue;
             };
-            false_accepts[class] += 1;
+            false_accepts[kind] += 1;
             if found.len() < 3000 {
                 let mut bad = |q: &Prog| {
                     render(q, &texts, &mut bytes);
-                    if !h.lex(&bytes, module) || h.run(p.as_mut()) == (class == 3) {
+                    if !h.lex(&bytes, module) || h.run_on_garbage(p.as_mut(), 0x5DEE_CE66_D1CE_4E5B) == (kind == 3) {
                         return false;
                     }
                     let rd = h.rd().is_ok();
-                    match class {
+                    match kind {
                         0 => !rd,
                         1 => rd && h.oxc().is_some(),
                         3 => rd && h.oxc().is_none(),
@@ -132,7 +139,7 @@ fn main() {
                 render(&m, &texts, &mut bytes);
                 h.lex(&bytes, module);
                 let why = h.oxc().unwrap_or_else(|| "accepted by oxc".into());
-                let e = found.entry((class, text)).or_insert((0, why, if module { "module".into() } else { "script".into() }));
+                let e = found.entry((kind, text)).or_insert((0, why, if module { "module".into() } else { "script".into() }));
                 e.0 += 1;
             }
         }

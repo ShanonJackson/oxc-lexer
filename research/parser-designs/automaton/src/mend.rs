@@ -5,6 +5,19 @@ use crate::roles::*;
 use crate::tape::{Out, Tape};
 use crate::vpa::classes as c;
 
+/// Whether the brackets alone go deeper than the lanes can say. Recursive descent would need its stack to find out.
+pub fn too_deep(t: &Tape) -> bool {
+    let mut depth = 0i32;
+    t.kinds[..t.n].iter().any(|&x| {
+        depth += match x {
+            k::LParen | k::LBracket | k::LBrace | k::TemplateHead | k::TemplateHeadCooked => 1,
+            k::RParen | k::RBracket | k::RBrace | k::TemplateTail | k::TemplateTailCooked => -1,
+            _ => 0,
+        };
+        depth > MAX_DEPTH as i32
+    })
+}
+
 /// Parses a file and writes the final roles to `out`, the depths behind the tokens to `depths` (one more in front) and what the
 /// automaton would say of each token's level and limit to `levels`; the end of file has an entry, too. The error is the token
 /// it stopped at.

@@ -256,7 +256,7 @@ If each file is parsed twice and the second time counts: rd 18.43, pda 6.85, jl 
 
 ## 7. Reproduce
 ```
-S=/tmp/claude-0/s/869047970030/scratchpad; cd $S/swarm/theory/m
+S=$S; cd $S/swarm/theory/m
 $S/tools/heavy cargo build --release --bin group --bin cmp --bin fuzz --bin project
 ONLY=rd,pda,jk,jn,jl,jm $S/tools/heavy target/release/cmp $S/corpus/x
 TAG=theory ROUNDS=7 ONLY=rd,pda,jk,jn $S/tools/perf target/release/project $S/corpus/x

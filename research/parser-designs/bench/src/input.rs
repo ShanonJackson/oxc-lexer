@@ -37,7 +37,7 @@ pub struct File {
     pub len: usize,
     pub lang: Lang,
     pub module: bool,
-    /// Lines of more than 200 bytes on average.
+    /// JavaScript with lines of more than 200 bytes on average. In the other languages these are a few files full of data.
     pub minified: bool,
 }
 impl File {
@@ -47,7 +47,7 @@ impl File {
         let len = bytes.len();
         bytes.resize(len + PAD, 0);
         let module = !matches!(lang, Lang::Js | Lang::Jsx) || path.ends_with(".mjs");
-        let minified = len > 200 * (1 + bytes.iter().filter(|&&b| b == b'\n').count());
+        let minified = matches!(lang, Lang::Js) && len > 200 * (1 + bytes.iter().filter(|&&b| b == b'\n').count());
         let mut file = File { path: path.to_string(), bytes, len, lang, module, minified };
         file.module = file.module || file.has_module_syntax();
         Some(file)

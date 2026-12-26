@@ -314,7 +314,7 @@ So under memory pressure (lexer above 35 cycles) most of the lead over `rd` can 
 
 ## 12. Files, and how to repeat it
 
-All in /tmp/claude-0/s/869047970030/scratchpad/swarm/validate.
+All in $S/swarm/validate.
 
 * `src/skelv.rs` the parser, `src/vt.rs` classes, states, frames and the rules, `src/vtw.rs` the entries with witnesses (generated), `src/vtc.rs` the boxes (generated), `src/bin/boxes.rs` the solver,
   `src/bin/boxcheck.rs` the exhaustive check of the tables. `old/v*/src` earlier versions.

@@ -10,10 +10,10 @@ use crate::auto::{MAX_DEPTH, Stop, breaks};
 use crate::kinds as k;
 use crate::kinds::{IDENT, OPERAND, STRINGS, TYPE_START, modifier};
 use crate::read::{behind, opener};
-
 use crate::simd::*;
 use crate::tape::Tape;
 use crate::vpa::classes as c;
+use std::cell::Cell;
 
 /// Tokens handled at a time where a pass reads what it wrote: small enough for the first cache, large enough that
 /// stores have left the store buffer when they are read again.
@@ -325,7 +325,11 @@ struct Run {
     depth: V,
     deepest: V,
     before: V,
+    /// How many tokens `colons` has gone back over.
+    steps: usize,
 }
+/// It may do that for every token of the file this often.
+const MOST: usize = 8;
 
 /// The list a token goes to.
 static SORT: [u8; 256] = {
@@ -466,6 +470,17 @@ struct On<'a> {
     kinds: *const u8,
     cl: *mut u8,
     dl: *mut u8,
+    near: &'a Cell<Near>,
+}
+
+/// The last answer of `On::around`, and how much all of them have cost. Long lists ask for their opener once per entry.
+#[derive(Clone, Copy, Default)]
+struct Near {
+    /// `opener` is the last token before `last` that stands less deep than `depth`.
+    depth: u8,
+    opener: u32,
+    last: u32,
+    steps: usize,
 }
 
 impl Scan {
@@ -474,7 +489,8 @@ impl Scan {
     pub unsafe fn run(&mut self, t: &Tape, cl: *mut u8, dl: *mut u8) -> Result<(), Stop> {
         unsafe {
             let n = t.n;
-            let on = On { t, kinds: t.padded_kinds(), cl, dl };
+            let near = Cell::new(Near::default());
+            let on = On { t, kinds: t.padded_kinds(), cl, dl, near: &near };
             *cl.sub(1) = c::SEMI;
             *cl.sub(2) = c::SEMI;
             *dl.sub(1) = 0;
@@ -485,7 +501,7 @@ impl Scan {
             }
             self.lines.clear(CHUNK + 128);
             self.more.clear(CHUNK + 128);
-            let mut s = Run { depth: zero(), deepest: zero(), before: b(c::SEMI) };
+            let mut s = Run { depth: zero(), deepest: zero(), before: b(c::SEMI), steps: 0 };
             if t.ts {
                 for list in &mut self.sorted {
                     list.clear(room);
@@ -503,6 +519,9 @@ impl Scan {
                 self.javascript(on, &mut s);
                 for e in 0..self.later.len() {
                     on.word(self.later.get(e));
+                }
+                if s.steps > MOST * n + 4096 {
+                    return Err(Stop(0, "too many labels"));
                 }
             }
             let open = |&e: &u32| at!(dl, e as usize) != 0;
@@ -590,6 +609,7 @@ impl Scan {
                 on.ask(self.sorted[ASKS].get(e), self.delta.as_mut_ptr())?;
             }
             self.lift(on, s);
+            on.near.update(|x| Near { depth: 0, ..x });
             for e in 0..self.sorted[RETS].len() {
                 let i = self.sorted[RETS].get(e);
                 if at!(on.cl, i) != c::COLON {
@@ -640,7 +660,7 @@ impl Scan {
                 let i = self.later.get(e);
                 if unlikely(at!(on.cl, i) == c::INFER) { on.constraint(i, s)? } else { on.word(i) }
             }
-            Ok(())
+            if on.near.get().steps > MOST * n + 4096 { Err(Stop(0, "too many searches")) } else { Ok(()) }
         }
     }
 
@@ -886,7 +906,7 @@ impl On<'_> {
                 let mut free = and(colon, or(free, eq(p, b(c::DEFAULT))));
                 let odd = mask(and(colon, or(eq(p, b(c::RB)), and(key, eq(pp, b(c::COLC))))));
                 if unlikely(odd != 0) {
-                    free = Self::colons(kinds, i, free, odd);
+                    free = Self::colons(kinds, i, free, odd, &mut s.steps);
                 }
                 v = sel(v, b(c::COLON), free);
 
@@ -979,7 +999,7 @@ impl On<'_> {
     /// nothing to `free`.
     #[cold]
     #[inline(never)]
-    unsafe fn colons(kinds: *const u8, i: usize, free: V, mut m: u32) -> V {
+    unsafe fn colons(kinds: *const u8, i: usize, free: V, mut m: u32, steps: &mut usize) -> V {
         unsafe {
             let mut lane = [0u8; 32];
             sv(lane.as_mut_ptr(), free);
@@ -993,9 +1013,15 @@ impl On<'_> {
                 m &= m - 1;
                 let colon = i + at;
                 let mut open = 0;
+                if *steps > MOST * colon + 4096 {
+                    // Enough, the file will be refused.
+                    *steps = usize::MAX / 2;
+                    break;
+                }
                 if at!(kinds, colon - 1) == k::RBracket {
                     let mut j = colon - 1;
                     loop {
+                        *steps += 1;
                         open += nest(j);
                         if open == 0 || j == 0 {
                             break;
@@ -1013,6 +1039,7 @@ impl On<'_> {
                 let mut j = colon - 2;
                 while j > 0 {
                     j -= 1;
+                    *steps += 1;
                     open += nest(j);
                     if open < 0 {
                         break;
@@ -1157,12 +1184,34 @@ impl On<'_> {
     unsafe fn past(self, i: usize) -> usize {
         unsafe { behind(self.dl, i + 1, at!(self.dl, i).wrapping_sub(1)).min(self.t.n) }
     }
-    /// The opener of the bracket around token `i`.
-    #[inline(always)]
+    /// The opener of the bracket around token `i`. The depths must not have changed since the last call. Some programs would take the
+    /// square of their length; once the work is too much the answers are wrong, and the scan ends in an error.
+    #[inline(never)]
     unsafe fn around(self, i: usize) -> Option<usize> {
         unsafe {
             let d = at!(self.dl.add(i).sub(1), 0);
-            if d == 0 { None } else { opener(self.dl, i, d - 1) }
+            let near = self.near.get();
+            if d == 0 || near.steps > MOST * self.t.n + 4096 {
+                return None;
+            }
+            let (known, o, last) = (near.depth == d, near.opener as usize, near.last as usize);
+            if known && o < i && i <= last {
+                return Some(o);
+            }
+            let mut end = i;
+            let o = loop {
+                let v = ld(self.dl.add(end).sub(33));
+                let m = mask(eq(min(v, b(d - 1)), v));
+                if m != 0 {
+                    break end.checked_sub(m.leading_zeros() as usize + 1)?;
+                }
+                end = end.checked_sub(32)?;
+                if known && end <= last && last < i {
+                    break o;
+                }
+            };
+            self.near.set(Near { depth: d, opener: o as u32, last: i as u32, steps: near.steps + (i - end) / 32 + 1 });
+            Some(o)
         }
     }
 
@@ -1473,6 +1522,7 @@ impl On<'_> {
                 return Err(Stop(i, "too many constraints"));
             }
             self.raise(from, to - 1, s);
+            self.near.update(|x| Near { depth: 0, ..x });
             Ok(())
         }
     }
@@ -1680,7 +1730,9 @@ impl On<'_> {
                 }
                 k::KwAsserts => {
                     let ok = matches!(p, k::Colon | k::Arrow) && (ident && n != k::KwIs || n == k::KwThis) && same();
-                    if ok { c::ASSERTS } else { 0 }
+                    // `is` belongs to it even where it looks like a label or a key.
+                    let odd = n2 == k::KwIs && !TYPE_START[at!(kinds, i + 3) as usize];
+                    if !ok { 0 } else if odd { c::BAD } else { c::ASSERTS }
                 }
                 // `if (a) using as b`, `declare using as {}`
                 k::KwUsing if matches!(n, k::KwAs | k::KwSatisfies) && matches!(p, k::Colon | k::RParen | k::KwElse | k::KwDo | k::KwDeclare | k::KwExport) && same() => {

@@ -311,7 +311,7 @@ needs about 46 KB of lanes, more than the 32 KB L1 cache of Zen 3; 2,048 tokens 
 ## Reproduce
 
 ```
-S=/tmp/claude-0/s/869047970030/scratchpad; D=$S/swarm/skeleton; cd $D; export TAG=skeleton HEAVY_MAX=100
+S=$S; D=$S/swarm/skeleton; cd $D; export TAG=skeleton HEAVY_MAX=100
 $S/tools/heavy cargo build --release
 $S/tools/cmpall $D rd,v7; $S/tools/cmpheld $D rd,v7 2          # comparison; ./verify.sh runs all checks (25 to 40 minutes)
 ONLY=rd,v3,v7 $S/tools/perf $D/target/release/project $S/corpus/x

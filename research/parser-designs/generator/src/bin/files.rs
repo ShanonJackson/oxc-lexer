@@ -20,6 +20,8 @@ fn main() {
         let x = automaton::input::load(&path);
         let lang = Lang { ts: x.ts, jsx: x.jsx, dts: x.dts, module: x.module };
         let c = checks.entry(lang.name()).or_insert_with(|| Check::new(lang));
+        // Real files are nested deeper than damaged ones may be.
+        c.limit = 10_000;
         for f in c.all(&x.bytes[..x.len]) {
             let e = found.entry(f.key).or_default();
             e.0 += 1;
@@ -31,6 +33,13 @@ fn main() {
         tokens += c.text.n;
         valid += c.last.0 as usize;
         both += (c.last.0 && c.last.2) as usize;
+        if c.last.0 && !c.last.2 {
+            let e = found.entry("only oxc refuses".to_string()).or_default();
+            e.0 += 1;
+            if e.1.len() < show {
+                e.1.push(format!("{path}: {}", c.ask_oxc().err().unwrap_or_default()));
+            }
+        }
     }
     println!("{files} files, {tokens} tokens; rdt accepts {valid}, rdt and oxc {both}; {left} files left out for time");
     for (k, (n, list)) in found {

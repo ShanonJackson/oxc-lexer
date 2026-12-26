@@ -1,6 +1,6 @@
 # stable: how much of `ra` survives on stable Rust
 
-Paths are below `/tmp/claude-0/s/869047970030/scratchpad/swarm/stable/` unless they start with `/`. Every timing is an accepted run of
+Paths are below `$S/swarm/stable/` unless they start with `/`. Every timing is an accepted run of
 `tools/perf`: core cycles per token of the parse stage (first pass and engine; lexer not included), `project <corpus>`, corpus/x (3,776 npm
 files, 16,483,277 tokens) unless said otherwise. The machine is a virtual Sapphire Rapids; nothing here was measured on Zen 3 or on Arm.
 
@@ -221,9 +221,9 @@ tested once more at 20:44 (`asm/final_last.log`).
 
 ## How to reproduce
 
-    cd /tmp/claude-0/s/869047970030/scratchpad/swarm/stable
+    cd $S/swarm/stable
     tools/b.sh                                      # lab with all variants
-    ONLY=rd,ra,tj TAG=stable ROUNDS=7 /tmp/claude-0/s/869047970030/scratchpad/tools/perf target/release/project /tmp/claude-0/s/869047970030/scratchpad/corpus/x
+    ONLY=rd,ra,tj TAG=stable ROUNDS=7 $S/tools/perf target/release/project $S/corpus/x
     tools/series.sh                                 # all timings of this report; output of 19:01: asm/time3.log
     tools/table.py '2026-12-25 19:01' corpus/x 'project\.[1-8] '   # averages from the ledger; tools/pairs.py: single changes
     tools/count.sh <file> <parser>...               # instructions per token

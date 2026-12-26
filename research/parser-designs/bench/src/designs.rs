@@ -32,6 +32,8 @@ pub fn all() -> Vec<Box<dyn Design>> {
         Box::<Threaded>::default(),
         #[cfg(feature = "unstable")]
         Box::<ThreadedNightly>::default(),
+        #[cfg(feature = "unstable")]
+        Box::<ThreadedTs>::default(),
         Box::<Pda>::default(),
         Box::new(Joined::new("joined", false)),
         Box::new(Joined::new("joined-lazy", true)),
@@ -149,6 +151,10 @@ impl Design for Threaded {
         self.0.reserve(n);
     }
     fn run(&mut self, v: View) -> (u64, bool) {
+        // Its lanes have a fixed size.
+        if v.n > self.1.room() {
+            return (0, false);
+        }
         let t = threaded::tape::Tape::new(v.src, v.tokens.unwrap(), v.module);
         clocked(|| self.0.parse(&t, &mut self.1).is_ok())
     }
@@ -193,6 +199,41 @@ impl Design for ThreadedNightly {
     }
     fn tree(&mut self, v: View) -> Vec<Node> {
         descent_tree(v.n, &self.1.role, &self.1.link)
+    }
+}
+
+#[cfg(feature = "unstable")]
+#[derive(Default)]
+pub struct ThreadedTs(threaded_ts::rat::Rat, threaded_ts::tape::Out);
+#[cfg(feature = "unstable")]
+impl Design for ThreadedTs {
+    fn name(&self) -> &'static str {
+        "threaded-ts"
+    }
+    fn about(&self) -> &'static str {
+        "the same for JavaScript, JSX and TypeScript, nightly Rust"
+    }
+    fn takes(&self, _: Lang) -> bool {
+        true
+    }
+    fn reserve(&mut self, n: usize) {
+        self.0.reserve(n);
+        self.1 = threaded_ts::tape::Out::with_len(n);
+    }
+    fn run(&mut self, v: View) -> (u64, bool) {
+        let a = automaton_tape(&v);
+        let t = threaded_ts::tape::Tape { kinds: a.kinds, spans: a.spans, src: a.src, n: a.n, module: a.module, ts: a.ts, jsx: a.jsx, pad: a.pad };
+        clocked(|| self.0.parse(&t, &mut self.1).is_ok())
+    }
+    fn tree(&mut self, v: View) -> Vec<Node> {
+        use threaded_ts::roles::{ATTRS, HAS_LINK, NAMES, WITH, norm};
+        let (role, link) = (&self.1.role, &self.1.link);
+        (0..v.n)
+            .map(|i| {
+                let r = norm(role[i]);
+                (NAMES[r as usize], (HAS_LINK[r as usize] && !(r == WITH && role[i + 1] == ATTRS)).then(|| link[i] as usize))
+            })
+            .collect()
     }
 }
 

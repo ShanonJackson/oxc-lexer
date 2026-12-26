@@ -75,6 +75,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "417bef24afe1460300965a25ff4a24b8b45ad011948302ec221e8a0a81eb2c79"
 
 [[package]]
+name = "descent"
+version = "0.0.0"
+dependencies = [
+ "oxc_lexer",
+ "oxc_span",
+]
+
+[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -195,6 +203,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "joined"
+version = "0.0.0"
+dependencies = [
+ "oxc_lexer",
+ "oxc_span",
+]
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -211,10 +227,14 @@ name = "mutator"
 version = "0.0.0"
 dependencies = [
  "automaton",
+ "descent",
+ "joined",
  "oxc_allocator",
  "oxc_lexer",
  "oxc_parser",
  "oxc_span",
+ "threaded",
+ "threaded-ts",
 ]
 
 [[package]]
@@ -664,6 +684,22 @@ dependencies = [
  "icu_segmenter",
  "smawk",
  "unicode-width",
+]
+
+[[package]]
+name = "threaded"
+version = "0.0.0"
+dependencies = [
+ "oxc_lexer",
+ "oxc_span",
+]
+
+[[package]]
+name = "threaded-ts"
+version = "0.0.0"
+dependencies = [
+ "oxc_lexer",
+ "oxc_span",
 ]
 
 [[package]]

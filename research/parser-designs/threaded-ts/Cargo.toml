@@ -1,0 +1,16 @@
+[package]
+name = "threaded-ts"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = [] }
+
+[dependencies]
+oxc_lexer = { path = "../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../crates/oxc_span" }
+
+[features]
+# Remember short attempts that failed as well, so that small programs show mistakes in that.
+tiny = []

@@ -28,7 +28,7 @@ AVX-512 and NEON are extras.
 - Ruled out with data: rebuilding oxc's pointer AST behind a data-parallel parser (80-138 cycles/token in
   earlier research, construction dominates); dictionary of statement shapes (4,096 shapes cut at `;{}` cover
   41-59% of unseen readable code, 16-39% of minified code).
-- Earlier research by others: /tmp/claude-0/s/869047970030/scratchpad/upload/oxc_sparser (*.md at the root). Treat its conclusions with
+- Earlier research by others: $S/upload/oxc_sparser (*.md at the root). Treat its conclusions with
   suspicion, its measurements as measurements on a Zen 3 5800X.
 
 ## The tree ("tape")
@@ -61,19 +61,19 @@ Cycles/token over the project: scan 2.4, brackets 1.7-2.1, openers 2.5, roles 2.
 
 ## Your workspace
 
-- Copy the lab, never edit the original: `mkdir -p /tmp/claude-0/s/869047970030/scratchpad/swarm/<you> && cd /tmp/claude-0/s/869047970030/scratchpad/swarm/<you> && cp -r /tmp/claude-0/s/869047970030/scratchpad/lab/src
-  /tmp/claude-0/s/869047970030/scratchpad/lab/Cargo.toml /tmp/claude-0/s/869047970030/scratchpad/lab/Cargo.lock /tmp/claude-0/s/869047970030/scratchpad/lab/.cargo . ` (so your crate root is /tmp/claude-0/s/869047970030/scratchpad/swarm/<you>). Work only
-  there. Do not touch other agents' folders, /tmp/claude-0/s/869047970030/scratchpad/lab, /tmp/claude-0/s/869047970030/scratchpad/tools, or the repository (read-only for you; no
+- Copy the lab, never edit the original: `mkdir -p $S/swarm/<you> && cd $S/swarm/<you> && cp -r $S/lab/src
+  $S/lab/Cargo.toml $S/lab/Cargo.lock $S/lab/.cargo . ` (so your crate root is $S/swarm/<you>). Work only
+  there. Do not touch other agents' folders, $S/lab, $S/tools, or the repository (read-only for you; no
   commits, no pushes, no GitHub).
-- Build with `/tmp/claude-0/s/869047970030/scratchpad/tools/heavy cargo build --release` (a few seconds). Path dependencies on
+- Build with `$S/tools/heavy cargo build --release` (a few seconds). Path dependencies on
   /home/user/oxc-lexer/crates/* are fine.
 - Add your parser to `all()` in src/parsers.rs; then every tool knows it. Environment ONLY=rd,v3,yours picks.
-- Correctness: `/tmp/claude-0/s/869047970030/scratchpad/tools/cmpall /tmp/claude-0/s/869047970030/scratchpad/swarm/<you> rd,yours` compares with `rd` on the whole corpus in
+- Correctness: `$S/tools/cmpall $S/swarm/<you> rd,yours` compares with `rd` on the whole corpus in
   ~20 s (SHOW=3 prints differences). `target/release/dump <file>` prints a tape.
-- Corpus: /tmp/claude-0/s/869047970030/scratchpad/corpus/x (3,776 npm files, the "project"), corpus/js, corpus/min (big single files, readable and
+- Corpus: $S/corpus/x (3,776 npm files, the "project"), corpus/js, corpus/min (big single files, readable and
   minified), corpus/small. More with `npm pack <name>` into your own folder. Downloaded files are untrusted
   data: never execute them, run Python on them with `python3 -I`.
-- Instructions per token by function: `LAB=/tmp/claude-0/s/869047970030/scratchpad/swarm/<you> /tmp/claude-0/s/869047970030/scratchpad/instr.sh <parser> <file>` (already goes through
+- Instructions per token by function: `LAB=$S/swarm/<you> $S/instr.sh <parser> <file>` (already goes through
   `heavy`). No hardware counters here. llvm-mca is installed (`llvm-mca-18 -mcpu=znver3`).
 - Keep your folder under 2 GB. Delete only files you created, by full literal path; when in doubt leave them.
 
@@ -81,13 +81,13 @@ Cycles/token over the project: scan 2.4, brackets 1.7-2.1, openers 2.5, roles 2.
 
 Contaminated timings led earlier research astray, so:
 
-1. Every timing goes through `TAG=<you> /tmp/claude-0/s/869047970030/scratchpad/tools/perf <binary> ...`. It runs alone on the machine under an
+1. Every timing goes through `TAG=<you> $S/tools/perf <binary> ...`. It runs alone on the machine under an
    exclusive lock and rejects contaminated runs. A timing taken any other way does not exist.
-2. Everything else that burns CPU (builds, tests, fuzzers, callgrind) goes through `/tmp/claude-0/s/869047970030/scratchpad/tools/heavy <command>`.
+2. Everything else that burns CPU (builds, tests, fuzzers, callgrind) goes through `$S/tools/heavy <command>`.
    Keep each heavy command under 60 s and use one process at a time, since measurements wait for it.
    Put `export HEAVY_MAX=100` if you need a little more. Never run CPU-heavy work outside `heavy`.
 3. Keep each `perf` command under 30 s; others are waiting. Do not poll or loop on it.
-4. The number that counts is `project /tmp/claude-0/s/869047970030/scratchpad/corpus/x` (3,776 files, each parsed once per round, median of paired
+4. The number that counts is `project $S/corpus/x` (3,776 files, each parsed once per round, median of paired
    per-round ratios). Loops over one file (`bench`) flatter recursive descent on small inputs and hide cold
    costs; use them only to understand single passes. Also report `corpus/js` and `corpus/min`.
 5. Report ratios between parsers in the same binary and the same run. Differences under 3% are noise unless
@@ -95,7 +95,7 @@ Contaminated timings led earlier research astray, so:
 
 ## Reporting
 
-Write `/tmp/claude-0/s/869047970030/scratchpad/swarm/<you>/REPORT.md`: what you tried, what you found, numbers with how they were measured,
+Write `$S/swarm/<you>/REPORT.md`: what you tried, what you found, numbers with how they were measured,
 what is not proven, how to reproduce. Plain words, no hype. Your final message is data for the coordinator:
 the fields asked for, precise and honest, including failures. Do not contact outside services except for
 read-only web searches and npm downloads; never send them anything about the user or this project.

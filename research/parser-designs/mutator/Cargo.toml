@@ -8,9 +8,15 @@ publish = false
 
 [features]
 tiny = ["automaton/tiny"]
+# The other designs; needs RUSTC_BOOTSTRAP=1.
+others = ["dep:joined", "dep:threaded", "dep:threaded-ts", "dep:descent"]
 
 [dependencies]
 automaton = { path = "../automaton" }
+joined = { path = "../joined", optional = true }
+threaded = { path = "../threaded", optional = true }
+threaded-ts = { path = "../threaded-ts", optional = true }
+descent = { path = "../descent", features = ["unstable"], optional = true }
 oxc_lexer = { path = "../../../crates/oxc_lexer" }
 oxc_span = { path = "../../../crates/oxc_span" }
 oxc_parser = { path = "../../../crates/oxc_parser" }

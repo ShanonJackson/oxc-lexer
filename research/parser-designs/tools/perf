@@ -19,6 +19,8 @@ HZ = os.sysconf('SC_CLK_TCK')
 LOAD = float(os.environ.get('PERF_LOAD', '0.35'))
 # From this slowdown of the core on, a run is repeated and finally flagged.
 SLOW = 1.07
+# The same for memory, which neighbours on the host slow down as well: far more than the core (twofold here), and for minutes.
+SLOW_MEMORY = float(os.environ.get('PERF_MEMORY', '1.2'))
 
 
 def stat():
@@ -73,6 +75,27 @@ def host():
     return mean / best
 
 
+def memory():
+    """Slowdown of memory against the best ever seen: single far accesses, and reading in a row."""
+    core = os.environ.get('CORE', '3')
+    try:
+        if not os.path.exists(L + '/memcal'):
+            subprocess.run(['cc', '-O2', '-o', L + '/memcal', HERE + '/memcal.c'], check=True)
+        seen = [float(x) for x in subprocess.run([L + '/memcal', core], capture_output=True, text=True).stdout.split()]
+        assert len(seen) == 2
+    except (OSError, AssertionError, ValueError, subprocess.CalledProcessError):
+        return 1.0, ''
+    path = L + '/memcal.best'
+    try:
+        best = [float(x) for x in open(path).read().split()]
+    except (OSError, ValueError):
+        best = [1e9, 1e9]
+    if any(a < b for a, b in zip(seen, best)):
+        best = [min(a, b) for a, b in zip(seen, best)]
+        open(path, 'w').write(' '.join(map(str, best)))
+    return max(a / b for a, b in zip(seen, best)), f'{seen[0]:.0f}ns/{seen[1]:.2f}ns'
+
+
 def quiet(limit):
     end = time.time() + limit
     calm = 0
@@ -109,11 +132,13 @@ def main():
     for attempt in range(1, 4):
         calm = quiet(float(os.environ.get('CALM', '20')))
         slow = host()
-        for _ in range(8):
-            if slow < SLOW:
+        (mem, first) = memory()
+        for _ in range(12):
+            if slow < SLOW and mem < SLOW_MEMORY:
                 break
-            time.sleep(1)
+            time.sleep(2)
             slow = host()
+            (mem, first) = memory()
         seen = procs()
         busy0, steal0 = stat()
         t0 = time.time()
@@ -127,12 +152,14 @@ def main():
         wall = time.time() - t0
         timer.cancel()
         slow = max(slow, host())
+        (mem2, last) = memory()
+        mem = max(mem, mem2)
         other = max(0.0, busy1 - busy0 - ru.ru_utime - ru.ru_stime) / wall
         steal = (steal1 - steal0) / wall
         alone = calm and other < LOAD and steal < 0.02
-        note = (f'[perf] alone={alone} other={other:.3f} cpu steal={steal:.3f} host={slow:.2f} wall={wall:.1f}s '
+        note = (f'[perf] alone={alone} other={other:.3f} cpu steal={steal:.3f} host={slow:.2f} memory={mem:.2f} ({first} {last}) wall={wall:.1f}s '
                 f'waited={waited:.0f}s preempted={ru.ru_nivcsw} attempt={attempt}')
-        if alone and slow < SLOW or p.returncode != 0:
+        if alone and slow < SLOW and mem < SLOW_MEMORY or p.returncode != 0:
             break
         with open(L + '/rejected.txt', 'a') as f:
             f.write(f"{time.strftime('%F %T')} {os.environ.get('TAG', '')} {note} {culprits(seen, procs(), p.pid)}\n")
@@ -144,6 +171,8 @@ def main():
     if not alone:
         print('[perf] REJECTED: the machine was not quiet; run it again')
         sys.exit(3)
+    if mem >= SLOW_MEMORY:
+        print(f'[perf] SLOW MEMORY: {mem:.2f}x slower than at its best; do not use the numbers, repeat later')
     if slow >= SLOW:
         print(f'[perf] SLOW HOST: the core ran {slow:.2f}x slower than at its best; do not use the absolute numbers, repeat later')
     try:
@@ -153,7 +182,7 @@ def main():
     keys = ('TAG', 'ROUNDS', 'REPS', 'CORE', 'MAX_BYTES', 'ONLY', 'PASSES')
     row = dict(time=time.strftime('%F %T'), tag=os.environ.get('TAG', ''), cwd=os.getcwd(), cmd=cmd, sha=sha,
                env={k: os.environ[k] for k in keys if k in os.environ},
-               other=round(other, 3), steal=round(steal, 3), host=round(slow, 3), wall=round(wall, 1), out=out)
+               other=round(other, 3), steal=round(steal, 3), host=round(slow, 3), memory=round(mem, 3), wall=round(wall, 1), out=out)
     with open(L + '/ledger.jsonl', 'a') as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.write(json.dumps(row) + '\n')

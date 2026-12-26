@@ -330,13 +330,14 @@ impl Engine {
                     *role.add(i) = HASHBANG;
                 }
             }
+            // Before the looks, which read patterns again and may then see an operator where the automaton saw type arguments.
+            crate::looks::alone(&self.scan.words, &self.ast(t, role))?;
             if s.later != 0 {
                 let mut later = std::mem::take(&mut self.later);
                 let r = crate::looks::looks(&self.ast(t, role), self.class(), out, &mut later[..s.later]);
                 self.later = later;
                 r?;
             }
-            crate::looks::alone(&self.scan.words, &self.ast(t, out.role.as_ptr()))?;
             mark(7);
         }
         Ok(())
@@ -796,7 +797,7 @@ impl Engine {
     #[cold]
     #[inline(never)]
     pub fn fall_back(&mut self, t: &Tape, out: &mut Out) -> Result<(), usize> {
-        if !t.eofs.is_empty() || t.n >= MAX_TOKENS {
+        if !t.eofs.is_empty() || t.n >= MAX_TOKENS || crate::mend::too_deep(t) {
             return Err(0); // one file at a time
         }
         self.reserve(t.n);

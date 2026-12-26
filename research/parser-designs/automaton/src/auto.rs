@@ -258,7 +258,7 @@ impl Auto {
     #[inline(never)]
     pub fn fall_back(&mut self, t: &Tape, out: &mut Out) -> Result<(), usize> {
         assert!(t.kinds.len() >= t.n + 8 && t.spans.len() >= t.n + 8 && out.role.len() >= t.n + 64);
-        if !t.eofs.is_empty() || t.n >= MAX_TOKENS {
+        if !t.eofs.is_empty() || t.n >= MAX_TOKENS || crate::mend::too_deep(t) {
             return Err(0); // one file at a time
         }
         self.reserve(t.n);
@@ -708,8 +708,9 @@ impl Auto {
                 self.long(t.n);
             }
             mark(5);
-            self.looks(t, out, count)?;
+            // Before the looks, which read patterns again and may then see an operator where the automaton saw type arguments.
             crate::looks::alone(&self.scan.words, &self.ast(t, out.role.as_ptr()))?;
+            self.looks(t, out, count)?;
             mark(6);
         }
         Ok(())
@@ -757,6 +758,21 @@ pub unsafe fn accessor(t: &Tape, depth: *const u8, role: *mut u8, i: usize) -> O
 unsafe fn one(t: &Tape, depth: *const u8, mut p: usize) -> bool {
     unsafe {
         let d = at!(depth.add(p).sub(1), 0);
+        // Behind decorators: names, calls, groups and type arguments.
+        while t.kinds[p] == k::At {
+            p += 1;
+            loop {
+                while at!(depth, p) > d {
+                    p += 1;
+                }
+                p += 1;
+                match t.kinds[p] {
+                    k::Dot => p += 1,
+                    k::LParen | k::Lt => {}
+                    _ => break,
+                }
+            }
+        }
         let modifier = matches!(t.kinds[p], k::KwPublic | k::KwPrivate | k::KwProtected | k::KwReadonly | k::KwOverride)
             && !matches!(t.kinds[p + 1], k::RParen | k::Comma | k::Colon | k::Eq);
         if matches!(t.kinds[p], k::RParen | k::Ellipsis | k::KwThis) || modifier {

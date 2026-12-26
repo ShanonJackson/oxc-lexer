@@ -1,6 +1,6 @@
 # Is the tree that `rd` writes really the JavaScript syntax tree?
 
-Agent "oracle". Folder: /tmp/claude-0/s/869047970030/scratchpad/swarm/oracle (paths below are relative to it).
+Agent "oracle". Folder: $S/swarm/oracle (paths below are relative to it).
 
 ## Answer
 

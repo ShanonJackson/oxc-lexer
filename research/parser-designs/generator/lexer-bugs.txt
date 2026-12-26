@@ -1,0 +1,68 @@
+# Valid programs that oxc_lexer (at the commit this folder was made on) takes apart wrongly; oxc_parser with its own lexer accepts all of them.
+# `cargo run --release --bin tokens lexer-bugs.txt` prints what the lexer makes of them. None of these occurs in 90 million tokens of JavaScript
+# from npm packages, and one (the third) in one of 34,561 TypeScript files.
+
+# 1. `>>`, `>>>`, `<<` and `>=` stay one token where type lists begin or end.
+#    Behind a dot, words such as `number`, `string`, `object`, `any` are ordinary names: `type_word` in
+#    src/pipeline/disambiguate/context/words.rs sets `no_type_args` without asking for `!dotted`.
+tsm type a=b.number<c<d>>
+tsm a as b.any<c<d>>
+#    A `const` type parameter at the start of a line is taken for a declaration (context/anchor.rs).
+tsm class a{b<\nconst T extends c<d<e>>>(){}}
+#    Behind an import type
+tsm let a:import('b')<c<d>>
+tsm let a:import('b')<<c>()=>d>
+#    A blank in front of the `>=` of a type alias
+tsm type x<a >=y
+#    `>=>` behind the return type of an async arrow function in a conditional or a case
+tsm a?async():b<c>=>d:e
+tsm switch(a){case async():b<c>=>d:}
+
+# 2. The same are split where they are operators: in defaults of object patterns, and in expressions inside of types.
+tsm let{a=b<c>>d}=e
+tsm ({a=b<c>=d}=e)
+tsm function f({a=b<c>>d}){}
+tsm let a:b<{[c<d<e>>f]:g}>
+
+# 3. TSX: `of`, `await` and `yield` as names of types, type arguments behind them are taken for an element.
+tsxm let a:of<b>
+tsxm let a:typeof of<b>
+tsxm type a=yield<b>
+#    JSX: a comparison behind `--` in the default of an object pattern is taken for an element
+jsxs ({a=(a)--<b}=c)
+
+# 4. A division is taken for a regular expression: behind the `}` of a class or function
+jss for(;class a{}/1;)b
+jsxs <a>{function b(){}/c}</a>
+jsxs <a b={class a{}/a/ a}/>
+jsm export default[class{}/a]
+jsm export default(class{}/a)
+jsm export default a?function(){}/a/.5:a
+#    at the start of a line in defaults of object patterns, behind some operands
+jss ({a=a()?a\n/a:a}=a)
+jss ({a=(a)**b\n/c}=d)
+#    behind `++` in a pattern inside of a type
+tsm let a:([b=c++/d/ e])=>f
+#    behind an enum member with a reserved word as its name
+tsm enum a{var=b\n/c}
+#    behind `let` as a name
+jss let in a\n/ b / c
+jss let instanceof a\n/ b / c
+jss let\nvoid a\n/ b / c
+jss let\nnull\n/r/g
+#    behind type arguments that begin with a number, in TSX
+tsxm a<1E-3>/a
+#    behind type arguments whose last name has an escape that is not at its start
+tsm const a=b<c\u{62}>\n/d/e
+
+# 5. A regular expression is taken for a division.
+jsm for await(async of/r/)a
+jss for(\nvar a\nof/a/)a
+jsm ({a=(await/ /)}=a)
+tsm import type\nfrom'm'\n/r/
+tsm a++\n<b>/c/
+tsm let x:abstract\n/r/g
+
+# 6. Deep nesting. More than 65 lists of type arguments within each other, `let a: b<b<..c>>`, and the `>>>` at the end stay whole. Their
+#    time grows with the square of the depth (`Walk::step_word`, src/pipeline/disambiguate/context/walker.rs): 262,000 levels, 0.8 MB, take 18
+#    seconds. Only somebody who wants to slow you down writes that.

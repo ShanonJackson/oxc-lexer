@@ -167,16 +167,18 @@ impl Rd<'_> {
             KwInfer => {
                 set!(self, p, TINFER);
                 let q = self.named(p + 1, BIND);
-                if k!(self, q) == KwExtends && self.err == NO {
+                if k!(self, q) == KwExtends && self.err == NO && !(cond && self.in_vain(q, ctx | INFERRED)) {
                     // A constraint, unless `?` shows that this is the condition around it.
                     let before = (self.covers, self.known);
                     set!(self, q, TBOUND);
                     let e = self.ty_full(q + 1, ctx, false);
-                    if self.err == NO && (!cond || k!(self, e) != Question) {
+                    if !cond || self.err == NO && k!(self, e) != Question {
                         link!(self, q, e);
                         return e;
                     }
+                    let end = if self.err == NO { e } else { self.err as usize };
                     self.give_up(q, before);
+                    self.failed(q, end, ctx | INFERRED);
                 }
                 q
             }
@@ -210,10 +212,14 @@ impl Rd<'_> {
             RParen if k!(self, q + 1) == Arrow => {
                 // `(a): ({ b: c; d: e }) => f`: the braces have to be a pattern.
                 if q > p + 2 && self.err == NO {
+                    if self.in_vain(p, ctx | PATTERN) || self.in_vain(p, ctx | NO_PATTERN) {
+                        return self.in_vain(p, ctx | PATTERN);
+                    }
                     let before = (self.covers, self.known);
                     let e = self.binding(p + 1, fresh(ctx));
                     let fine = self.err == NO && e == q;
                     self.give_up(p + 1, before);
+                    self.failed(p, q, ctx | if fine { PATTERN } else { NO_PATTERN });
                     return fine;
                 }
                 true
@@ -759,7 +765,8 @@ impl Rd<'_> {
             }
             set!(self, q, TREF);
             q = self.qualified(q + 1, ctx);
-            if k!(self, q) == Lt {
+            // Unlike in types they may begin a line.
+            if k!(self, q) == Lt && get!(self, q - 1) != CLOSE {
                 q = self.targs(q, ctx);
             }
             if sep != 0 {
@@ -857,6 +864,7 @@ impl Rd<'_> {
         if self.err == NO && (ctx & TERN == 0 || k!(self, e & !ARROW_BIT) == Colon) {
             return e;
         }
+        self.reached = if self.err == NO { e & !ARROW_BIT } else { self.err as usize };
         self.err = NO;
         0
     }
@@ -873,12 +881,13 @@ impl Rd<'_> {
         }
         let (covers, known) = (self.covers, self.known);
         let q = self.tparams(p, ctx, T_CONST);
-        let end = if self.err == NO { q } else { self.err as usize };
+        let mut end = if self.err == NO { q } else { self.err as usize };
         if self.err == NO && k!(self, q) == LParen {
             let e = self.try_returns(q, ctx, asy, if anchor == p { q } else { anchor });
             if e != 0 {
                 return e;
             }
+            end = self.reached;
         }
         self.give_up(p, (covers, known));
         self.failed(p, end, ctx | GENERIC);

@@ -72,6 +72,13 @@ js ok class a{@b.#c d}
 js fb import.defer(a)
 jsm fb import source a from 'm'
 jsm fb import defer * as a from 'm'
+jsm fb import source from from 'm'
+tsm fb import source from from 'm'
+tsm no import type source from from 'm'
+tsm no import type source a from 'm'
+tsm no import type defer * as a from 'm'
+tsm ok import type source from 'm'
+tsm ok import type from from 'm'
 jsm fb {using a=b}
 jsm fb class a{accessor b=c}
 js fb new @a class{}
@@ -748,3 +755,91 @@ ts ok function f(){return{d:e<f>>g}}
 ts ok let a={d:e<f>>g}
 ts ok function c(){[(c={d:c**e<f>=g})]}
 ts ok function c(){(c={d:e<f>=g})}
+ts ok async<b,c,d,e,f,g,h,i>(n)
+ts ok async<b,c,d,e,f,g,h,i>()
+ts ok a?async<b,c,d,e,f,g,h,i>(n):o
+ts ok async<b,c,d,e,f,g,h,i>(n)=>o
+ts ok a=async<b,c,d,e,f,g,h,i>(n)
+ts ok a=async<b,c,d,e,f,g,h,i,j,k,l>`n`
+ts ok async<b,c,d,e,f,g,h,i>(n,o,p)
+ts ok (async<b,c,d,e,f,g,h,i>(n),o)
+ts ? a as infer b extends infer c extends infer d extends infer e extends infer f extends infer g extends infer h extends m;n
+ts ? a as infer b extends infer c extends infer d extends infer e extends infer f extends infer g extends infer h extends infer i extends m;n
+ts ok a as infer b extends infer c extends m;n
+ts ? type a=b extends infer c extends infer d extends infer e extends infer f extends infer g extends infer h extends infer i extends infer j extends infer k ?c:d
+ts ? type a=b extends infer c extends infer d extends infer e extends infer f extends infer g extends infer h extends infer i extends infer j?c:d
+ts no class x{@a<b>\n<c>d}
+ts no @a<b>\n<c>class d{}
+ts no class x{f(@a<b>\n<c>d){}}
+ts no let x:{(@a<b>\n<c>d):e}
+ts no class a extends b<c>\n<d>{}
+ts no class a extends b<c><d>{}
+ts fb a<b>\n<c>d
+ts fb new a<b>\n<c>d
+ts ok class x{@a<b>\nd}
+ts ok class x{@a<b>\n@c d}
+ts fb class x{@a<b>\n[d]=e}
+ts no class x{@a<b>[d]=e}
+ts ok class x{@a\n[d]=e}
+ts ok @a<b>\nclass d{}
+ts no interface a extends b<c>\n<d>{}
+ts no class a implements b<c>\n<d>{}
+ts ok class a implements b\n<c>{}
+ts ok interface a extends b\n<c>{}
+ts ok class a implements b\n<c>,d\n<e>{}
+ts ok interface a extends b.c\n<d>{}
+ts ok class a extends b\n<c>{}
+ts no let a:b<c>\n<d>
+ts no class a{@a<b>[c:d]}
+ts no class a{@a<b>[c:d]:e}
+ts ok class a{@a[c]:d}
+ts no type a=()=>asserts b\nis:c
+ts no class x{a():asserts b\nis:c}
+ts ok type a=()=>asserts b\nis c
+ts ok type a=()=>asserts b is c
+ts ok type a=()=>b\nis:c
+ts ok type a=()=>asserts\nis:c
+ts ok function f(a):asserts a\nis b
+ts no function f(a):asserts a\nis:b
+ts ok let a:()=>asserts b\n;is:c
+ts no let a:()=>asserts this\nis:c
+ts fb ({a= symbol as\nboolean <a> [a] }=y)
+ts fb ({a= symbol as boolean <a> [a] }=y)
+ts fb ({a= b as boolean <a> [a] }=y)
+ts fb ({a= b as boolean <a> c }=y)
+ts fb ({a= b as boolean < c }=y)
+ts ok ({a= b as boolean }=y)
+ts ok ({a= b as c<a> }=y)
+ts no ({a= b as boolean <a> [a] })
+ts fb [a= b as boolean <a> [a] ]=y
+ts fb x= b as boolean <a> [a]
+ts fb (b as boolean <a> [a])
+ts fb ({a: b as boolean <a> [a] })
+ts fb ({a= b as boolean < a > c, d }=y)
+ts fb ({a= b as string < a > c, d }=y)
+ts fb ({a= symbol as string < a > [c] }=y)
+ts fb ({a= b as any < a > [c] }=y)
+ts ok ({a= b as c < a > [c] }=y)
+ts ok ({a= b as\nc < a > [c] }=y)
+ts ok ({a= b as boolean + c }=y)
+ts ok ({a= b as boolean + <a> [c] }=y)
+ts fb ({a= b as\nboolean < a > [c] }=y)
+ts fb ({a= b as\nany < a > [c] }=y)
+ts fb ({a= b as\nboolean < a }=y)
+ts ok ({a= b as\nboolean + a }=y)
+ts no ({a= b as\nboolean < a > [c] })
+ts fb x= b as\nboolean < a > [c]
+ts no class a{set a(@a()...a)}
+ts no class a{set a(@a()...a){}}
+ts no class a{set a(@b ...a){}}
+ts no class a{set a(...a){}}
+ts ok class a{set a(@b a){}}
+ts ok class a{set a(@b a,){}}
+ts no class a{set a(@b a,c){}}
+ts ok class a{set a(@b [c]){}}
+ts no class a{set a(@b public c){}}
+ts no class a{set a(@b){}}
+ts no class a{get a(@b c){}}
+ts ok class a{a(@b ...c){}}
+ts no class a{a(@b ...c,d){}}
+ts ok class a{constructor(@b ...c){}}

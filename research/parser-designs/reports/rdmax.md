@@ -219,7 +219,7 @@ mean more hot code (misses in a 16 KB instruction cache per 1000 tokens: ra 29, 
 
 ## 9. Reproduce
 
-All in this folder; S=/tmp/claude-0/s/869047970030/scratchpad.
+All in this folder; S=$S.
 
 ```
 export RUSTC_BOOTSTRAP=1 HEAVY_MAX=100 CARGO_PROFILE_RELEASE_DEBUG=0

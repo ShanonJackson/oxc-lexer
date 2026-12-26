@@ -7,7 +7,7 @@ A first group of agents and the coordinating session have got far. You close one
 Think for yourself. Everything below is evidence, not doctrine: if something here is wrong, say so and show it. A clean
 negative result with evidence is as useful as a win. Never report a hoped-for number.
 
-S = /tmp/claude-0/s/869047970030/scratchpad in all paths below (write it out in commands, or define it in the same command).
+S = $S in all paths below (write it out in commands, or define it in the same command).
 
 ## Where things stand
 

@@ -388,7 +388,7 @@ The engine's new roles for TypeScript, JSX and the proposals are unknown to my c
 ## How to reproduce
 
 ```
-cd /tmp/claude-0/s/869047970030/scratchpad/swarm/consume
+cd $S/swarm/consume
 ./b.sh nodes trees counts builds scopes lints prints parts access consume count_task long demo wrong  # links, and consumers of both formats
 ./b4.sh nodes trees counts builds scopes lints prints parts wrong                                      # the checkers for spans
 ./check.sh                     # all checkers, all corpora; or ./check.sh spans:builds ...; results in t/check.log

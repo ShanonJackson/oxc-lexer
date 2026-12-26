@@ -125,6 +125,26 @@ impl Look<'_> {
         Some(a.role(open + 1) != REST && (end == close || end + 1 == close))
     }
 
+    /// Labels in front of a function may not themselves stand where only a statement may: `for (;;) a: function b() {}`.
+    fn may_label(&self, i: usize) -> bool {
+        let a = self.a;
+        let mut j = i;
+        while j > 1 && a.role(j - 1) == LABEL_COLON {
+            j -= 2;
+        }
+        if j == i || j == 0 {
+            return true;
+        }
+        match a.role(j - 1) {
+            DO => false,
+            CLOSE => {
+                let o = a.open(j - 1);
+                o == 0 || !matches!(a.role(o - 1), WHILE | FOR | FOR_AWAIT | WITH)
+            }
+            _ => true,
+        }
+    }
+
     fn first(&self, i: usize, out: &mut Out) -> Result<(), Stop> {
         let a = self.a;
         let refuse = |why| Err(Stop(i, why));
@@ -184,7 +204,7 @@ impl Look<'_> {
                 j -= (j > 0 && a.role(j - 1) == ASYNC) as usize;
                 ok(j > 0 && a.role(j - 1) == EXPORT_DEFAULT, "declaration without a name")
             }
-            FN_DECL => ok(self.kind(i + 1) != k::Star, "generator as a body"),
+            FN_DECL => ok(self.kind(i + 1) != k::Star && self.may_label(i), "generator as a body, or a label in front of a function that is one"),
             CALL => {
                 self.set(i - 1, IMPORT_CALL);
                 Ok(())

@@ -135,13 +135,13 @@ Body     = '{':FNBODY< Stmts%fn >'}' ;
 
 Deco     = AT:DECORATOR Decorator ;
 ParamDeco = AT:DECORATOR! Decorator ;                                  # not of every function
-Decorator = ( name:REF | '(':GROUP< XG >')' ) ( '.' ( name:NAME | word:NAME | PRIV:NAME ) | '(':CALL< Args >')' | TArgs ( sq:ERROR | '{':ERROR | () ) )* ;
+Decorator = ( name:REF | '(':GROUP< XG >')' ) ( '.' ( name:NAME | word:NAME | PRIV:NAME ) | '(':CALL< Args >')' | TArgs ( sq:ERROR | LBI:ERROR | lt:ERROR | '{':ERROR | () ) )* ;
 
 Class    = TParams? ( EXTENDS Heritage )? ( IMPLS:IMPLEMENTS TNames )? '{':CLASS_BODY< Members >'}' ;
 Heritage = ( name:REF | THIS | LIT | REGEX | sn:LIT | TPL:LIT | '(':GROUP< XG >')' | FN:FN_EXPR Function
            | CLASS:CLASS_EXPR ( name:BIND )? '{':CLASS_BODY< Members >'}'       # with an `extends` of its own it would nest without a bracket
            | '{':OBJECT< Object >'}' | sq:ARRAY< List >']' )
-           ( '.' ( name:NAME | PRIV:NAME ) | sq:INDEX!< XG >']' | '(':CALL< Args >')' | TArgs )* ;
+           ( '.' ( name:NAME | PRIV:NAME ) | sq:INDEX!< XG >']' | '(':CALL< Args >')' | TArgs ( lt:ERROR | () ) )* ;
 Members  = ( ';':EMPTY | Deco* mod:MOD* ( STATIC mod:MOD* )? ( Member | IndexSig Annot? End ) | STATIC '{':STATIC_BLOCK< Stmts%-fn >'}'
            | STATIC TParams? '(':PARAMS!< Params >')' Returns? ( Body | End ) )* ;
 Member   = ( ASYNC | STAR:METHOD_STAR | ASYNC STAR:METHOD_STAR ) MemberKey OPT? Signed
