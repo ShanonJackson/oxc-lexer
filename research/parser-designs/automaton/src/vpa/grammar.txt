@@ -1,5 +1,8 @@
 # TypeScript 5 and JSX for the token automaton.
 #
+# After a change run tools/renumber.sh: order.txt numbers the states of this very grammar, and the build stops if they are others. The same rule stands
+# a second time in rdt.rs, the recursive descent that reads what this table refuses. Change both, and run tools/make_rst.py for rst.rs.
+#
 # A rule is a regular expression over token classes. `CLASS:ROLE` writes ROLE for the token; without a role the
 # class has a role of its own. `open:ROLE< body >close` is a bracket: the opener pushes what follows the closer,
 # the body is an automaton of its own. Brackets are the only recursion; a rule may refer to itself only at its end.
@@ -112,7 +115,7 @@ EnumMember = ( name:KEY | word:KEY | SN:LIT | sq:COMPUTED< ( SN:LIT | TPL:LIT ) 
 
 # Declarations, parameters, patterns
 Decls    = Decl ( ',':DSEP Decl )* ;
-Decl     = name:BIND BANG:DEFINITE? ( ':':ANNOT Typed | '=':INIT X )? | Destruct ( ':':ANNOT! Typed | '=':INIT X ) ;
+Decl     = name:BIND ( BANG:DEFINITE? ':':ANNOT Typed | '=':INIT X )? | Destruct ( ':':ANNOT! Typed | '=':INIT X ) ;
 Typed    = Ty ( '=':INIT X )? ;                                       # a pattern needs a value even so
 Bind     = name:BIND | Destruct ;
 Destruct = sq:ARRAY_BIND< BindList >']' | '{':OBJECT_BIND< BindProps >'}' ;
@@ -135,17 +138,17 @@ Body     = '{':FNBODY< Stmts%fn >'}' ;
 
 Deco     = AT:DECORATOR Decorator ;
 ParamDeco = AT:DECORATOR! Decorator ;                                  # not of every function
-Decorator = ( name:REF | '(':GROUP< XG >')' ) ( '.' ( name:NAME | word:NAME | PRIV:NAME ) | '(':CALL< Args >')' | TArgs ( sq:ERROR | LBI:ERROR | lt:ERROR | '{':ERROR | () ) )* ;
+Decorator = ( name:REF | '(':GROUP< XG >')' ) ( '.' ( name:NAME | word:NAME | PRIV:NAME ) | '(':CALL< Args >')' | TArgs ( sq:ERROR | LBI:ERROR | lt:ERROR | '{':ERROR | '.':ERROR | () ) )* ;
 
 Class    = TParams? ( EXTENDS Heritage )? ( IMPLS:IMPLEMENTS TNames )? '{':CLASS_BODY< Members >'}' ;
 Heritage = ( name:REF | THIS | LIT | REGEX | sn:LIT | TPL:LIT | '(':GROUP< XG >')' | FN:FN_EXPR Function
            | CLASS:CLASS_EXPR ( name:BIND )? '{':CLASS_BODY< Members >'}'       # with an `extends` of its own it would nest without a bracket
            | '{':OBJECT< Object >'}' | sq:ARRAY< List >']' )
-           ( '.' ( name:NAME | PRIV:NAME ) | sq:INDEX!< XG >']' | '(':CALL< Args >')' | TArgs ( lt:ERROR | () ) )* ;
+           ( '.' ( name:NAME | PRIV:NAME ) | sq:INDEX!< XG >']' | '(':CALL< Args >')' | TArgs ( lt:ERROR | '.':ERROR | () ) )* ;
 Members  = ( ';':EMPTY | Deco* mod:MOD* ( STATIC mod:MOD* )? ( Member | IndexSig Annot? End ) | STATIC '{':STATIC_BLOCK< Stmts%-fn >'}'
            | STATIC TParams? '(':PARAMS!< Params >')' Returns? ( Body | End ) )* ;
 Member   = ( ASYNC | STAR:METHOD_STAR | ASYNC STAR:METHOD_STAR ) MemberKey OPT? Signed
-         | MemberKey ( OPT | BANG:DEFINITE )? ( Signed | Annot? ( '=':FIELD X )? End ) ;    # `get x` is a name and a marked one behind it
+         | MemberKey ( OPT? ( Signed | Annot? ( '=':FIELD X )? End ) | BANG:DEFINITE Annot ( '=':FIELD X )? End ) ;    # `get x` is a name and a marked one behind it
 Signed   = TParams? '(':PARAMS< Params >')' Returns? ( Body | End ) ;                       # overloads have no body
 MemberKey = name:KEY | sn:KEY | PRIV:KEY | word1:KEY | ENUM:KEY! | sq:COMPUTED< X >']' ;
 IndexSig  = LBI:INDEXSIG< IDC:BIND Annot >']' ;
@@ -170,7 +173,7 @@ TyPrim = ( tname:TREF | CONST:TREF ) TyName
        | ImportTy
        | TH:TPL_HEAD< Ty ( TM Ty )* >TT TyPost ;
 ImportTy = IMPORT:TIMPORT '(':CALL< SN:LIT ( ',':SEP ( '{':OBJECT< Object >'}' ( ',':SEP )? )? )? >')' TyName ;
-TyName  = ( '.' ( tname:NAME | word:NAME | PRIV:NAME ) )* ( LT:TARGS< TyList >GTC )? TyPost ;
+TyName  = ( '.' ( tname:NAME | word:NAME ) )* ( LT:TARGS< TyList >GTC )? TyPost ;
 TyPost  = ( LB:TINDEX< Ty? >']' )* TyInfix ;
 TyInfix = BOR:TUNION TyI | BAND:TINTER TyO | %!nc EXTENDS:TEXTENDS^ Ty%nc%x ( %!x QUES:TCOND_Q< Ty >COLC:TCOND_C | %+x QUES:TCOND_Q< Ty >COLC:TCOND_C_X ) Ty | () ;
 TyList  = Ty ( ',':SEP Ty )* ;

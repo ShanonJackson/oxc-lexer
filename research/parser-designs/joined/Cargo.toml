@@ -10,9 +10,16 @@ publish = false
 oxc_lexer = { path = "../../../crates/oxc_lexer" }
 oxc_span = { path = "../../../crates/oxc_span" }
 
+[build-dependencies]
+oxc_lexer = { path = "../../../crates/oxc_lexer" }
+
 [profile.release]
 opt-level = 3
 lto = false
 codegen-units = 1
 debug = 1
 panic = "abort"
+
+# Named, because the profile of build scripts would otherwise hold for `build.rs`, which would not be optimised.
+[profile.release.package.joined]
+opt-level = 3

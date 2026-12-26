@@ -2,3 +2,4 @@
 pub mod classes;
 pub mod cut;
 pub mod r#gen;
+pub mod table;

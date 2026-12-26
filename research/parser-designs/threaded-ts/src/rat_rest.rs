@@ -31,8 +31,10 @@ impl Rat {
     /// here again: without this list the work would double with every level of `a ? (b, a ? (b, a ? (b, c) : d) : d) : d`.
     #[cold]
     fn in_vain_now(&mut self, p: usize, end: usize, ctx: u32) {
+        // What attempts inside of this one have read counts as well, although they were given up.
+        self.read = self.read.max(end);
         // Tests keep short attempts too, so that small programs show what gets mixed up.
-        if end > p + if cfg!(feature = "tiny") { 0 } else { 16 }
+        if self.read > p + if cfg!(feature = "tiny") { 0 } else { 16 }
             && let Err(at) = self.vain.binary_search(&(p as u32, ctx))
         {
             self.vain.insert(at, (p as u32, ctx));
@@ -190,6 +192,9 @@ impl Rat {
                         return e;
                     }
                 }
+                if self.jsx {
+                    return self.fail(p);
+                }
                 set!(self, p, TASSERT);
                 let q = self.ty(p + 1, ctx);
                 let q = self.close(p, q, Gt);
@@ -213,8 +218,11 @@ impl Rat {
                 p + 1
             }
             At => {
-                let q = self.decorator(p, ctx);
-                if matches!(k!(self, q), At | KwClass) { self.operand(q, ctx) | TAIL } else { self.fail(q) }
+                let mut q = p;
+                while k!(self, q) == At {
+                    q = self.decorator(q, ctx);
+                }
+                if k!(self, q) == KwClass { self.class(q, CLASS_EXPR, ctx) } else { self.fail(q) }
             }
             _ if is_name(k0, ctx) => {
                 set!(self, p, REF);
@@ -319,7 +327,8 @@ impl Rat {
             p = self.annot(p + 2, ctx);
         } else {
             p = self.ty(p, ctx);
-            if k!(self, p) == Question && !self.nl(p) {
+            // `infer a?` is no type.
+            if k!(self, p) == Question && !self.nl(p) && get!(self, p - 2) != TINFER {
                 set!(self, p, OPT);
                 p += 1;
             }
@@ -393,17 +402,26 @@ impl Rat {
                 if self.ts && err == NO && (self.err != NO || k!(self, q) == Colon) && !self.in_vain(p, ctx) {
                     // `async (a: T) =>`, `async (a): T =>`
                     let at = self.err;
-                    if at != NO {
-                        self.cut_short(base);
-                    }
                     let mut far = self.how_far(q);
-                    self.err = NO;
-                    self.known = if at != NO { at as usize } else { q };
-                    if ctx & AWAIT_CTX != 0 || !self.has_await(p + 1, self.known) {
+                    let afresh = at != NO && self.low;
+                    if afresh {
+                        // Nothing of it counts as read.
+                        self.give_up(p + 2, far, (covers, known.min(p)));
+                    } else {
+                        if at != NO {
+                            self.cut_short(base);
+                        }
+                        self.err = NO;
+                        self.known = if at != NO { at as usize } else { q };
+                    }
+                    if ctx & AWAIT_CTX != 0 || afresh || !self.has_await(p + 1, self.known) {
                         set!(self, p, ASYNC);
                         let e = self.try_returns(p + 1, ctx, AWAIT_CTX, p);
                         if e != 0 {
-                            return e;
+                            if ctx & AWAIT_CTX != 0 || !afresh || !self.has_await(p + 1, self.linked(p + 1)) {
+                                return e;
+                            }
+                            self.far = e & !ARROW_BIT;
                         }
                         far = far.max(self.far);
                     }
@@ -738,7 +756,7 @@ impl Rat {
         // A pattern needs a value.
         let bare = q != start + 1 && k!(self, q) != Colon;
         if self.ts {
-            if k!(self, q) == Bang && !self.nl(q) {
+            if k!(self, q) == Bang && k!(self, q + 1) == Colon && q == start + 1 && !self.nl(q) {
                 set!(self, q, DEFINITE);
                 q += 1;
             }

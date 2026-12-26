@@ -739,7 +739,7 @@ ts no function*f(){function g(a,yield:b){}yield:c}
 ts no module a = function * ( a , yield : a ) : a < a > { }
 ts no function f(a,this:b){}
 ts no let a,if:b
-ts ok declare function f(a,yield:b)
+ts fb declare function f(a,yield:b)
 ts ok (c={d:e<f>=g})
 ts ok (c={d:e**e<f>=g})
 ts ok (c={d:e<f>=g,h})
@@ -843,3 +843,193 @@ ts no class a{get a(@b c){}}
 ts ok class a{a(@b ...c){}}
 ts no class a{a(@b ...c,d){}}
 ts ok class a{constructor(@b ...c){}}
+# Where there are elements, no type stands in front of an operand
+tsx no a><|a>(a)
+tsx ok a!<|a>(a)
+tsx no !<|a>(a)
+tsx no a=!<|a>(a)
+tsx no if(a)<|a>(a)
+tsx no if(a)<{}>(a)
+tsx no while(a)<[a]>(a)
+tsx no {}<|a>(a)
+tsx no {}\n<|a>(a)
+tsx no {}<|a>a
+tsx no if(a);else <|a>(a)
+tsx no ++<|a>(a)
+tsx no a\n++<|a>(a)
+tsx no a=++<{}>(a)
+tsx fb yield <|a>(a)
+tsx no function*f(){yield <|a>(a)}
+tsx no function*f(){yield* <|a>(a)}
+tsx no async()=>{await <|a>(a)}
+tsx no await <|a>(a)
+tsx no for(a of <|a>(a));
+tsx no for(let a of <|a>(a));
+tsx no for(a in <|a>(a));
+tsx no a in <|a>(a)
+tsx no a instanceof <|a>(a)
+tsx no typeof <|a>(a)
+tsx no delete <|a>(a)
+tsx no void <|a>(a)
+tsx no throw <|a>(a)
+tsx no return <|a>(a)
+tsx no function f(){return <|a>(a)}
+tsx no export default <|a>(a)
+tsx no export default <{}>(a)
+tsx ok export default async <|a>(a)
+tsx no do <|a>(a);while(a)
+tsx no switch(a){case <|a>(a):}
+tsx no switch(a){case a:<|a>(a)}
+tsx no switch(a){default:<|a>(a)}
+tsx no b:<|a>(a)
+tsx no a?<|a>(a):b
+tsx no a?b:<|a>(a)
+tsx no a=>a><|a>(a)
+tsx no a=><|a>(a)
+tsx no `${<|a>(a)}`
+tsx no <a>{<|a>(a)}</a>
+tsx no <a b={<|a>(a)}/>
+tsx no new <|a>(a)
+tsx no new <{}>(a)
+tsx no a as b\n<|a>(a)
+tsx no type a=b\n<|a>(a)
+tsx no type a=b<c>\n<|a>(a)
+tsx no type a=b[]\n<|a>(a)
+tsx no type a={}\n<|a>(a)
+tsx no declare function f():a\n<|a>(a)
+tsx no enum A{}<|a>(a)
+tsx no interface A{}<|a>(a)
+tsx no class A{}<|a>(a)
+tsx no class A{}\n<|a>(a)
+tsx no class A{a=!<|a>(a)}
+tsx ok class A{a:b=c\n<|a>(a)}
+tsx no function f(){}<|a>(a)
+tsx no function f(){}\n<{}>(a)
+tsx no import "a"\n<{}>(a)
+tsx no debugger\n<{}>(a)
+tsx ok a;b\n<{}>(a);
+tsx ok a<{}>(a)
+tsx ok a.b<|a>(a)
+tsx ok a()<|a>(a)
+tsx ok a[0]<|a>(a)
+tsx ok (a)<|a>(a)
+tsx ok a!<{}>(a)
+tsx ok a<{}>`b`
+tsx ok new a<{}>(b)
+tsx ok class A extends b<{}>{}
+tsx ok super.a<{}>(b)
+tsx ok ({a<const T>(){}})
+tsx ok class A{a<const T>(){}}
+tsx ok class A<const T>{}
+tsx ok type a={b:c<d>\n<e>(f:g):h}
+tsx ok type a={b:c\n<e>(f:g):h}
+tsx ok type a={<e>(f:g):h}
+tsx ok type a={b?:{}\n<e>(f:g):h}
+tsx ok a=<b,>(c)=>d
+tsx ok a=<const b,>(c)=>d
+tsx ok a=<b extends c>(d)=>e
+tsx no a=<b>(d)=>e
+ts ok a><|a>(a)
+ts ok !<|a>(a)
+ts ok if(a)<|a>(a)
+ts ok {}<|a>(a)
+ts fb async function f(){a<await[b]>(c)}
+ts fb async function f(){a<b,await[c]>(d)}
+ts fb async function f(){new a<await[b]>(c)}
+ts fb async function f(){a<(await)>(c)}
+ts fb async function f(){let a:await}
+ts no async function f(){a?.<await>(c)}
+ts fb function f(){a<await[b]>(c)}
+ts no function* f(){a<yield[b]>(c)}
+ts fb class A{static{a<await[b]>(c)}}
+ts fb class x{#b;z(){a<b.#b>(c)}}
+ts fb class x{#b;z(){a<this.#b,c>(d)}}
+ts no let a:b.#c
+ts no type a=typeof b.#c
+ts no let a:import("b").#c
+ts no a<b>.c
+ts no a<b>?.c
+ts fb a<b>?.(c)
+ts fb a<b>?.[c]
+ts fb a<b>?.<c>(d)
+ts no a<b>.#c
+ts no a<b>\n.c
+ts no new a<b>.c
+ts ok new a<b>().c
+ts no a?.b<c>.d
+ts ok (a<b>).c
+ts no a<b,c>.d
+ts no @a<b>.c class d{}
+ts ok @a<b>().c class d{}
+ts no @a.b<c>.d class e{}
+ts no class a extends b<c>.d{}
+ts ok class a extends b<c>().d{}
+ts ok class a extends b.c<d>{}
+ts no x=class extends b<c>.d{}
+tsx no a<b>.c
+tsx no class a extends b<c>.d{}
+jss no x=-class extends class{}{}**b
+jss ok x=class extends class{}{}**b
+jss no x=-class{}**b
+jss no x=-class extends a{}**b
+jss ok x=class extends a{}**b
+jss no x=await class{}**b
+jsm no x=await class{}**b
+jsm no x=await class extends class extends class{}{}{}**b
+jss ok class a{}\na**b
+jss ok void class{};class a{}\na**b
+jss ok class a extends class{}{}\na**b
+jss ok -a\nclass b{}\na**b
+jss ok {-a}\na**b
+jss ok -a\n{}\na**b
+jss no x=-function(){}**b
+jss no x=-(class{})**b
+jss ok x=(-class{})**b
+jss no x=-class{[class{}]=1}**b
+jss ok x=class{[-class{}]=1}**b
+jss no x=-class{static{class a{}}}**b
+tsm no x=-class a<b> extends c<d> implements e,f{}**b
+tsm ok x=class a<b> extends c<d> implements e,f{}**b
+tsm ok @a class b{}\na**b
+tsm ok export default class{}\na**b
+tsm ok export default abstract class{}\na**b
+tsm fb x=@a class{}**b
+tsm no x=-@a class{}**b
+tsm no x=-@a() class extends class{}{}**b
+jss ok -a\nif(b){}\na**b
+jss ok -a\nif(b){}else{}\na**b
+jss ok {}a**b
+jss no -{}**b
+jss no x=-{}**b
+jss ok -a\nfor(;;){}\na**b
+jss ok -a\ntry{}catch{}\na**b
+jss ok -a\ntry{}finally{}\na**b
+tsm ok -a\nnamespace b{}\na**b
+tsm ok -a\nenum b{}\na**b
+tsm ok -a\ninterface b{}\na**b
+ts ok a><d>e;
+ts ok a>b<c;a><d>e;
+ts ok if(a><b>c){}
+ts ok a>\n<b>c
+ts ok x=<a<b>><c<d>>e;
+ts ok x=<a><b><c>d;
+ts ok a><b<c>><d>e
+ts no a><T>(b)=>c
+ts no a><T>(b:T):c=>d
+ts no a><b
+ts no a><b>
+ts no a><>b
+ts no a<b><c
+ts ok a<b><c>d
+ts ok const f=a?(b):c=>d\nconst g=a?(b):c=>d
+ts ok const f=a?(b):c=>d\nreturn_=1
+ts ok const f=a?(b):c=>d as const:e
+ts ok const f=a?(b):c=>d as const\nconst g=1
+ts ok const f=a?(b):c=>d\nif(a)b
+ts ok const f=a?(b):c=>d\nf=a?(b):c=>d:e
+ts ok const f=a?(b):c=>{return d}:e
+ts ok const f=a?(b):c=>d\nexport{f}
+ts ok const f=a?(b):c=>d\nlet g=1
+ts ok const f=a?(b):c=>class{const:d}\nlet g=1
+ts ok const f=a?(b):c=>d.const:e
+ts ok const f=a?(b):c=>d?.if:e

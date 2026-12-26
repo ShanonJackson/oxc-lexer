@@ -16,6 +16,8 @@ pub mod rdt;
 /// The same once more, marking where statements without a `;` end, for `Auto::fall_back`.
 #[path = "rdt.rs"]
 pub mod rdtm;
+/// Conventional recursive descent on classes from a pass with SIMD, written by tools/make_rst.py from `rdt`.
+pub mod rst;
 pub mod read;
 pub mod roles;
 pub mod simd;

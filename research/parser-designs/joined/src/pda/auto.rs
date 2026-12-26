@@ -6,25 +6,26 @@
 //!    of brackets, `? :` and `case :` counted as such. SIMD.
 //! 2. `settle`: the few tokens that depend on line breaks, and the `(` of arrow functions.
 //! 3. `run`: the automaton. The chunk is cut into eight streams of equal length that take turns, so that the waiting of
-//!    one is the work of the others. `resolve` finds the states in front of each cut exactly; nothing is guessed.
+//!    one is the work of the others. `resolve` finds the state in front of each cut from the last token that fixes
+//!    it. One case is a guess, see `cut`: the end of the stream in front checks it, and a stream that began wrongly is run again.
 //! 4. `split`: roles and keys. `ends`: where the right side of everything ends. SIMD.
 //! 5. `far`: the closers of long brackets.
 //!
 //! What the grammar marks as needing more than a finite memory per bracket is looked at in the end, see `looks.rs`.
 //! Whatever is refused here has to be parsed again by recursive descent, which knows better or has the error message.
-use super::classes::{CLASS_OF, COLUMNS, EOF, LAST, bound, col, level};
-use super::cut::{ALWAYS, HIGH, ROWS, Resets};
-use super::r#gen::{ASI, Automaton, CHECK, GRAMMAR, LOOSE, SPECIAL, automaton};
+use super::classes::{LAST, col};
+use super::cut::{ALWAYS, HIGH, ROWS, Reset};
+use super::r#gen::{ASI, CHECK, LOOSE, SPECIAL};
 use super::kernels;
+use super::made::ROW;
 use crate::kinds as k;
 use crate::lean::breaks as breaks_slow;
 use crate::read::{Ast, opener};
 use crate::roles::*;
 use crate::simd::*;
 use crate::spans::Far;
-use crate::tape::{Out, Tape};
+use crate::tape::{Out, Tape, room};
 use oxc_span::Span;
-use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Stop(pub usize, pub &'static str);
@@ -55,8 +56,8 @@ pub const R: usize = (D + ROOM + 64 * 5) & !63;
 const L: usize = R + 2 * ROOM + 64 * 5;
 /// Column and depth in front, side by side. Its lines never lie in the same set as those of `R` for the same tokens.
 pub const P: usize = ((L + ROOM + 64 * 5) & !127) + (R + 64) % 128;
-pub const TABLE: usize = (P + 2 * ROOM + 4095) & !4095;
-const HUGE: usize = 1 << 21;
+const HOT: usize = P + 2 * ROOM;
+const PAGE: usize = 4096;
 
 const MAX_DEPTH: u8 = 120;
 /// So few tokens are read one by one without looking for one that fixes the state.
@@ -67,73 +68,36 @@ const STRIDE: usize = MAX_TOKENS + 64 * 37;
 const FRONT: usize = 64;
 const BACK: usize = 256;
 
-/// A state is kept as the distance of its row in cache lines.
-pub const ROW: usize = COLUMNS / 8;
-
-pub struct Machine {
-    pub a: Automaton,
-    /// By state and column: state of this frame, state of the frame a bracket opens, role and level.
-    pub table: Vec<u64>,
-    /// Role and reasons of the raw roles from `SPECIAL` on.
-    pub special: [(u8, u8); 96],
-    pub resets: Resets,
+// What `build.rs` made of the grammar, see `made`: `START`, `SPECIALS`, `RESETS_OF`, the table and the resets.
+include!(concat!(env!("OUT_DIR"), "/pda.rs"));
+#[repr(C, align(4096))]
+pub struct Pages<B: ?Sized>(pub B);
+static STEPS: &Pages<[u8]> = &Pages(*include_bytes!(concat!(env!("OUT_DIR"), "/pda.steps")));
+static RESETS: &Pages<[u8]> = &Pages(*include_bytes!(concat!(env!("OUT_DIR"), "/pda.resets")));
+/// By state and column: state of this frame, state of the frame a bracket opens, role and level.
+#[inline(always)]
+pub fn steps() -> *const u64 {
+    STEPS.0.as_ptr().cast()
 }
 
-pub fn machine() -> &'static Machine {
-    static M: OnceLock<Machine> = OnceLock::new();
-    M.get_or_init(|| {
-        let mut a = automaton(GRAMMAR);
-        // Behind the end of a file another one may follow.
-        for row in &mut a.steps {
-            let e = &mut row[EOF as usize];
-            if e.role != ERROR {
-                e.next = a.start;
-            }
-        }
-        let a = a;
-        assert!(a.steps.len() * ROW <= 1 << 16, "{} states", a.steps.len());
-        let mut special = [(ERROR, 0); 96];
-        special[..a.special.len()].copy_from_slice(&a.special);
-        let mut table = vec![0u64; a.steps.len() * COLUMNS];
-        for (s, row) in a.steps.iter().enumerate() {
-            for x in 0..COLUMNS {
-                let class = CLASS_OF[x];
-                let e = row[class as usize];
-                let (here, below) = if e.opens { (e.cont, e.next) } else { (e.next, 0) };
-                let (role, why) = if e.role >= SPECIAL { special[(e.role - SPECIAL) as usize] } else { (e.role, 0) };
-                let level = |r| if why & ASI != 0 { 1 } else { level(class, r) };
-                let x4 = if role == ERROR { 0 } else { level(role) | (14 - bound(class, role)) << 4 };
-                table[s * COLUMNS + x] =
-                    here as u64 * ROW as u64 | (below as u64 * ROW as u64) << 16 | (e.role as u64) << 32 | (x4 as u64) << 40;
-            }
-        }
-        let resets = Resets::new(&a, ROW as u16);
-        Machine { special, resets, table, a }
-    })
-}
-
-unsafe extern "C" {
-    fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
-}
-/// Memory that is zero at first and lies on huge pages if the system has some.
-pub struct Block(pub *mut u8, usize);
+/// Memory that is zero at first. It is asked for without an alignment, because then the system hands out zeroed pages as they are touched;
+/// with one all of it would be written for every new parser, 40 MB. The bytes that have to be skipped are kept.
+pub struct Block(pub *mut u8, usize, std::alloc::Layout);
 impl Block {
     pub fn new(size: usize) -> Self {
-        let size = size.next_multiple_of(HUGE);
-        let layout = std::alloc::Layout::from_size_align(size, HUGE).unwrap();
-        // SAFETY: the layout is not empty; advice on memory of one's own changes no contents.
-        unsafe {
-            let p = std::alloc::alloc_zeroed(layout);
-            assert!(!p.is_null());
-            madvise(p, size, 14);
-            Self(p, size)
-        }
+        let layout = std::alloc::Layout::from_size_align(size + PAGE, 16).unwrap();
+        // SAFETY: the layout is not empty.
+        let p = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!p.is_null());
+        let skip = p.align_offset(PAGE);
+        // SAFETY: there is a page more than was asked for.
+        Self(unsafe { p.add(skip) }, skip, layout)
     }
 }
 impl Drop for Block {
     fn drop(&mut self) {
-        // SAFETY: allocated in `new` with the same layout.
-        unsafe { std::alloc::dealloc(self.0, std::alloc::Layout::from_size_align(self.1, HUGE).unwrap()) }
+        // SAFETY: allocated in `new` with this layout.
+        unsafe { std::alloc::dealloc(self.0.sub(self.1), self.2) }
     }
 }
 
@@ -156,7 +120,6 @@ struct State {
 pub struct Pda {
     hot: Block,
     out: Block,
-    pub m: &'static Machine,
     far: Far,
     list: Vec<u32>,
     gaps: Vec<u64>,
@@ -346,15 +309,10 @@ pub unsafe fn breaks(t: &Tape, j: usize) -> bool {
 
 impl Default for Pda {
     fn default() -> Self {
-        let m = machine();
-        let hot = Block::new(TABLE + m.table.len() * 8);
-        // SAFETY: the table fits behind the lanes.
-        unsafe { hot.0.add(TABLE).cast::<u64>().copy_from_nonoverlapping(m.table.as_ptr(), m.table.len()) };
         let streams = std::env::var("STREAMS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
         Self {
-            hot,
+            hot: Block::new(HOT),
             out: Block::new(FRONT + 3 * STRIDE + BACK),
-            m,
             far: Far::default(),
             list: vec![0; ROOM + 64],
             gaps: vec![0; ROOM + 64],
@@ -379,10 +337,8 @@ impl Default for Pda {
 
 impl Pda {
     pub fn reserve(&mut self, n: usize) {
-        if self.words.len() < n + 64 {
-            self.words.resize(n + 64, 0);
-            self.marks.resize(n + 64, 0);
-        }
+        room(&mut self.words, n + 64);
+        room(&mut self.marks, n + 64);
         self.far.reserve(n + 128);
     }
     fn depth(&self) -> *mut u8 {
@@ -419,7 +375,7 @@ impl Pda {
         unsafe {
             let mut s = State { run: zero(), deepest: zero(), seen: 0, word: 0, words: 0, marks: 0, far: 0, before: 0, carry: false };
             let hot = self.hot.0;
-            *hot.add(SLOTS).cast::<u16>() = self.m.a.start * ROW as u16;
+            *hot.add(SLOTS).cast::<u16>() = START;
             *hot.add(D).sub(1) = 0;
             let mut base = 0;
             loop {
@@ -488,7 +444,8 @@ impl Pda {
                 let odd = or(eq(xb, b(k::RBracket)), or(eq(xbb, b(k::Colon)), lut16(&BEFORE, xor(xbb, b(128)))));
                 let odd = mask(and(odd, colon));
                 if unlikely(odd != 0) {
-                    free = Self::colons(kinds, i, free, odd);
+                    let last = hot.add(C + i - base).sub(2);
+                    free = Self::colons(kinds, i, free, odd, [at!(last, 0) == col::COLON, at!(last, 1) == col::COLON]);
                 }
                 v = add(v, and(free, b(col::COLON - k::Colon)));
 
@@ -500,7 +457,9 @@ impl Pda {
                 let set = andnot(or(free, and(named, eq(x, b(k::KwCase)))), set);
                 let delta = or(min(set, b(1)), gt(set, b(15)));
                 let d = sum(delta, &mut run);
-                deepest = max(deepest, d);
+                // On a common tape a bracket may not stay open where a file ends.
+                let open = andnot(eq(d, zero()), eq(x, b(k::Eof)));
+                deepest = max(deepest, or(d, open));
                 let event = and(lut16(&EVENTS.0, low), lut16(&EVENTS.1, high));
                 *self.events.get_unchecked_mut(w) = !mask(eq(event, zero()));
 
@@ -522,10 +481,10 @@ impl Pda {
     }
 
     /// `[key]: value` against `a ? [b] : c`, `case a: label:` against `a ? b ? c : d : e`, `else label:`. Adds the colons
-    /// that close nothing to `free`.
+    /// that close nothing to `free`. `last` says it for the two tokens in front of token `i`.
     #[cold]
     #[inline(never)]
-    pub unsafe fn colons(kinds: *const u8, i: usize, free: V, mut m: u32) -> V {
+    pub unsafe fn colons(kinds: *const u8, i: usize, free: V, mut m: u32, last: [bool; 2]) -> V {
         unsafe {
             let mut lane = [0u8; 32];
             sv(lane.as_mut_ptr(), free);
@@ -547,7 +506,8 @@ impl Pda {
                         j = colon - 1;
                         loop {
                             open += (at!(kinds, j) == k::RBracket) as i32 - (at!(kinds, j) == k::LBracket) as i32;
-                            if open == 0 || j == 0 {
+                            // More than that many brackets in each other: the file will be refused.
+                            if open == 0 || j == 0 || open > MAX_DEPTH as i32 {
                                 break;
                             }
                             j -= 1;
@@ -570,7 +530,11 @@ impl Pda {
                     lane[at] = label as u8 * 0xFF;
                     continue;
                 }
-                // Does the colon before the name belong to a conditional? Then so does this one.
+                // Does the colon before the name belong to a conditional? Then so does this one. A label's does not.
+                if if at < 2 { last[at] } else { lane[at - 2] != 0 } {
+                    lane[at] = 0xFF;
+                    continue;
+                }
                 let mut pending = 0;
                 let mut conditional = false;
                 let mut j = colon - 2;
@@ -585,6 +549,11 @@ impl Pda {
                         continue;
                     }
                     match x {
+                        // More than that many conditionals in each other: the file will be refused.
+                        k::Colon if pending == MAX_DEPTH as i32 => {
+                            conditional = true;
+                            break;
+                        }
                         k::Colon => pending += 1,
                         k::Question if pending == 0 => {
                             conditional = true;
@@ -750,7 +719,7 @@ impl Pda {
             self.cuts(streams, each);
             mark(3);
             if n == STEP && streams == STREAMS {
-                if PAIRS { kernels::full_pairs(hot) } else { kernels::full(hot) }
+                if PAIRS { kernels::full_pairs(hot, steps()) } else { kernels::full(hot, steps()) }
                 self.check(streams, each);
             } else {
                 let mut from = [0usize; STREAMS];
@@ -758,7 +727,7 @@ impl Pda {
                     *p = j * each;
                 }
                 let kernels = if PAIRS { &kernels::RUN_PAIRS } else { &kernels::RUN };
-                kernels[streams - 1](hot, &from, each / 4);
+                kernels[streams - 1](hot, steps(), &from, each / 4);
                 self.check(streams, each);
                 for i in streams * each..n {
                     kernels::one(hot, streams - 1, i);
@@ -790,7 +759,7 @@ impl Pda {
             let (cl, dl) = (hot.add(C), hot.add(D));
             let slots = hot.add(SLOTS + j * SLOT).cast::<u16>();
             let known = hot.add(SLOTS + (j - 1) * SLOT).cast::<u16>();
-            let table = hot.add(TABLE).cast::<u64>();
+            let table = steps();
             // The openers between the cuts whose brackets are open in front of `p`.
             let mut openers = [0usize; 256];
             let deep = at!(dl.add(p).sub(1), 0) as usize;
@@ -833,12 +802,11 @@ impl Pda {
     #[allow(clippy::too_many_arguments)]
     unsafe fn walk(&self, cl: *const u8, dl: *const u8, table: *const u64, s: usize, from: usize, to: usize, d: u8) -> usize {
         unsafe {
-            let resets = &self.m.resets;
-            let mut id = *resets.of.get_unchecked(s / ROW) as usize;
+            let mut id = *RESETS_OF.get_unchecked(s / ROW) as usize;
             let (mut i, mut s) = (from, s);
             // Behind the last token that fixes the state it is known.
             while to - i > NEAR && id != 0 {
-                let reset = resets.tables.get_unchecked(id);
+                let reset = &*RESETS.0.as_ptr().cast::<Reset>().add(id);
                 id = reset.none as usize;
                 let mut end = to;
                 while end > i {
@@ -940,7 +908,7 @@ impl Pda {
             for e in 0..count {
                 let i = base + at!(list, e) as usize;
                 let raw = at!(role, i);
-                let (x, why) = *self.m.special.get_unchecked((raw - SPECIAL) as usize);
+                let (x, why) = *SPECIALS.get_unchecked((raw - SPECIAL) as usize);
                 if unlikely(x == ERROR) {
                     return Err(Stop(i, "no such step"));
                 }
@@ -1105,7 +1073,7 @@ impl Pda {
             mark(0);
             let hot = self.hot.0;
             let (depth, key) = (self.depth(), self.key());
-            *hot.add(SLOTS).cast::<u16>() = self.m.a.start * ROW as u16;
+            *hot.add(SLOTS).cast::<u16>() = START;
             *hot.add(D).sub(1) = 0;
             self.slots = [self.far.to.len() as u32 - 1; 256];
             self.blocks.clear();

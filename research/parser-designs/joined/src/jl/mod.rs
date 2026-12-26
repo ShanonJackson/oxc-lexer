@@ -4,5 +4,6 @@ pub mod columns;
 pub mod cut;
 pub mod kernels;
 pub mod looks;
+pub mod made;
 pub mod table;
 pub mod view;

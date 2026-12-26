@@ -23,3 +23,9 @@ oxc_span = { path = "../../../crates/oxc_span" }
 codegen-units = 1
 panic = "abort"
 debug = 1
+
+# The tables of the automatons are made by build scripts, which cargo does not optimise unless they are named.
+[profile.release.package.automaton]
+opt-level = 3
+[profile.release.package.joined]
+opt-level = 3

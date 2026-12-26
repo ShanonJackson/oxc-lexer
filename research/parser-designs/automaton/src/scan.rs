@@ -11,7 +11,7 @@ use crate::kinds as k;
 use crate::kinds::{IDENT, OPERAND, STRINGS, TYPE_START, modifier};
 use crate::read::{behind, opener};
 use crate::simd::*;
-use crate::tape::Tape;
+use crate::tape::{Tape, room};
 use crate::vpa::classes as c;
 use std::cell::Cell;
 
@@ -424,10 +424,7 @@ impl List {
         }
     }
     #[inline(always)]
-    fn clear(&mut self, room: usize) {
-        if self.0.len() < room {
-            self.0.resize(room, 0);
-        }
+    fn clear(&mut self) {
         self.1 = 0;
     }
     #[inline(always)]
@@ -459,6 +456,10 @@ pub struct Scan {
     /// Tokens for `looks::alone`: type lists behind a word that is a type without arguments, unless it is the name of something,
     /// and `satisfies`.
     pub words: Vec<u32>,
+    /// `<` behind a `>`.
+    late: Vec<u32>,
+    /// `>` that have to end a list which is not known yet.
+    shut: Vec<u32>,
     /// For experiments: what the parser `v6x` does differently.
     pub tries: u32,
 }
@@ -484,6 +485,19 @@ struct Near {
 }
 
 impl Scan {
+    /// Room for the lists of a file of `n` tokens.
+    pub fn reserve(&mut self, n: usize) {
+        for list in self.sorted.iter_mut().chain([&mut self.arrows, &mut self.casts, &mut self.later]) {
+            room(&mut list.0, n + 128);
+        }
+        room(&mut self.lines.0, CHUNK + 128);
+        room(&mut self.more.0, CHUNK + 128);
+        room(&mut self.found, n + 128);
+        room(&mut self.delta, n + 128);
+        if self.words.capacity() < n {
+            self.words = Vec::with_capacity(n);
+        }
+    }
     /// Classes to `cl` and depths behind the tokens to `dl`, both with an entry for the end of file. There must be room
     /// for 64 bytes in front of both and for 256 behind.
     pub unsafe fn run(&mut self, t: &Tape, cl: *mut u8, dl: *mut u8) -> Result<(), Stop> {
@@ -494,25 +508,19 @@ impl Scan {
             *cl.sub(1) = c::SEMI;
             *cl.sub(2) = c::SEMI;
             *dl.sub(1) = 0;
-            let room = n + 128;
+            self.reserve(n);
             self.words.clear();
-            for list in [&mut self.arrows, &mut self.later] {
-                list.clear(room);
+            for list in [&mut self.arrows, &mut self.later, &mut self.lines, &mut self.more] {
+                list.clear();
             }
-            self.lines.clear(CHUNK + 128);
-            self.more.clear(CHUNK + 128);
             let mut s = Run { depth: zero(), deepest: zero(), before: b(c::SEMI), steps: 0 };
             if t.ts {
                 for list in &mut self.sorted {
-                    list.clear(room);
+                    list.clear();
                 }
-                self.casts.clear(room);
-                if self.found.len() < room {
-                    self.found.resize(room, (0, 0));
-                    self.delta.resize(room, 0);
-                }
+                self.casts.clear();
                 if let Err(e) = self.typescript(on, &mut s) {
-                    self.delta[..room].fill(0);
+                    self.delta[..n + 128].fill(0);
                     return Err(e);
                 }
             } else {
@@ -737,10 +745,10 @@ impl Scan {
             let (found, delta) = (self.found.as_mut_ptr(), self.delta.as_mut_ptr());
             // Pairs so far, and how many of them the lanes know about.
             let (mut pairs, mut known) = (0, 0);
-            // Behind the readers of `all` there is room for two more lists: `>` that have to end a list, and `<` behind a `>`.
-            let (mut shut, mut late) = (0, 0);
+            self.late.clear();
+            self.shut.clear();
+            let mut shut = 0;
             let mut shuts = [0u32; 64];
-            let mut lates = [0u32; 64];
             let (mut taken, mut last) = (0u64, t.n);
             for e in (0..count).rev() {
                 let i = all.get(e);
@@ -781,11 +789,7 @@ impl Scan {
                         yes = angles::in_tag(t, i);
                     }
                     if !yes && p == k::Gt {
-                        if late == lates.len() {
-                            return Err(Stop(i, "many lists behind lists"));
-                        }
-                        lates[late] = i as u32;
-                        late += 1;
+                        self.late.push(i as u32);
                     }
                 }
                 if unlikely(whole(yes & k::WORD_TYPE[p as usize] & (pp != k::Dot))) {
@@ -797,37 +801,26 @@ impl Scan {
                 shuts[shut & 63] = j as u32 + 1;
                 shut += (yes & (follow == SHUT)) as usize;
                 if unlikely(shut == 64) {
-                    // Their lists are not known yet: the last ones stay.
                     on.write(found, known, pairs, delta);
                     known = pairs;
-                    let mut rest = 0;
-                    for e in 0..64 {
-                        let j = shuts[e];
-                        shuts[rest] = j;
-                        rest += (at!(cl, j as usize) != c::GTC) as usize;
-                    }
-                    shut = rest;
-                    if rest > 32 {
-                        return Err(Stop(i, "many lists in lists"));
-                    }
+                    self.shut.extend(shuts.iter().filter(|&&j| at!(cl, j as usize) != c::GTC));
+                    shut = 0;
                 }
             }
             on.write(found, known, pairs, delta);
-            // Nothing is compared with a type list: `<A><B>x`
-            for &i in lates[..late].iter().rev() {
+            // Nothing is compared with a type list, nor does a comparison begin with `<`: `<A><B>x`, `a > <B>x`
+            for &i in self.late.iter().rev() {
                 let i = i as usize;
-                if at!(cl, i - 1) == c::GTC {
-                    let d = at!(dl, i);
-                    let j = on.far(i + 1, d, &LIST);
-                    if at!(kinds, j) != k::Gt || at!(dl, j) != d || j == i + 1 {
-                        *cl.add(i) = c::BAD;
-                        continue;
-                    }
-                    *found = (i as u32, j as u32);
-                    on.write(found, 0, 1, delta);
+                let d = at!(dl, i);
+                let j = on.far(i + 1, d, &LIST);
+                if at!(kinds, j) != k::Gt || at!(dl, j) != d || j == i + 1 {
+                    *cl.add(i) = c::BAD;
+                    continue;
                 }
+                *found = (i as u32, j as u32);
+                on.write(found, 0, 1, delta);
             }
-            if unlikely(shuts[..shut].iter().any(|&j| at!(cl, j as usize) != c::GTC)) {
+            if unlikely(shuts[..shut].iter().chain(&self.shut).any(|&j| at!(cl, j as usize) != c::GTC)) {
                 return Err(Stop(0, "`>` behind a type list"));
             }
             Ok(())
@@ -1245,8 +1238,8 @@ impl On<'_> {
                 if x == c::QUES || x == c::COLC || open != 0 {
                     // Those have their `:` already, and all others in there are theirs, too.
                     open = open.wrapping_add((x == c::QUES) as u32).wrapping_sub((x == c::COLC) as u32);
-                    if unlikely(open == u32::MAX) {
-                        return Err(Stop(i, "a : without a ?"));
+                    if unlikely(open > MAX_DEPTH as u32) {
+                        return Err(Stop(i, "a : without a ?, or too many of both"));
                     }
                     j += 1;
                     continue;
@@ -1281,11 +1274,20 @@ impl On<'_> {
             let On { t, cl, dl, .. } = self;
             let d = at!(dl, i);
             let mut j = arrow + 1;
+            let spend = |j: usize| self.near.update(|x| Near { steps: x.steps + (j - arrow), ..x });
+            // What no expression goes on with. Not every statement ends with a `;`.
+            let ends = |j: usize| match at!(cl, j) {
+                c::COMMA | c::SEMI | c::VAR | c::IF | c::FOR | c::WHILE | c::DO | c::SWITCH | c::TRY | c::RETURN | c::RET0 | c::THROW => true,
+                c::BREAK | c::CONTINUE | c::ELSE | c::CASE | c::DEFAULT | c::EXPORT => true,
+                c::CONST => at!(cl.add(j).sub(1), 0) != c::ASOF,
+                _ => false,
+            };
             // Conditionals in the body of the function, whose `:` are no longer free.
             let mut open = 0;
             loop {
                 let deep = at!(dl, j);
-                if j >= t.n || deep < d || matches!(at!(cl, j), c::COMMA | c::SEMI) && deep == d {
+                if j >= t.n || deep < d || deep == d && ends(j) {
+                    spend(j);
                     // The parentheses of a `case` would be parameters even so, and the `:` be missing.
                     return if at!(cl, i) == c::CASE { Err(Stop(i, "a case or a function")) } else { Ok(false) };
                 }
@@ -1296,11 +1298,13 @@ impl On<'_> {
                 if deep == d && matches!(at!(cl, j), c::QUES | c::COLC) {
                     open += if at!(cl, j) == c::QUES { 1 } else { -1 };
                     if open < 0 {
+                        spend(j);
                         return Ok(false);
                     }
                 } else if open == 0 && (at!(cl, j) == c::COLON && deep == d || at!(cl, j) == c::RTO && deep == d + 1) {
                     // The `:` of a label in the next line is another matter.
                     let label = matches!(at!(cl.add(j).sub(1), 0), c::IDC) && breaks(t, j - 2);
+                    spend(j);
                     return if label || at!(cl, i) == c::CASE { Err(Stop(i, "a ? or a function")) } else { Ok(true) };
                 }
                 j += 1;
@@ -1657,8 +1661,8 @@ impl On<'_> {
                     };
                     if p == k::Colon && !declares { 0 } else { c::BAD }
                 }
-                // `a = const \n enum: b` has two members, `const \n enum b {}` is one declaration.
-                k::KwConst => if n == k::KwEnum && !same() { c::BAD } else { 0 },
+                // `a = const \n enum: b` has two members, `const \n enum b {}` is one declaration, `const enum: b` nothing.
+                k::KwConst => if n == k::KwEnum && (!same() || !IDENT[n2 as usize]) { c::BAD } else { 0 },
                 k::KwType => {
                     if matches!(n, k::LBrace | k::Star) {
                         return if matches!(p, k::KwImport | k::KwExport) { c::TYPEB } else { 0 };
@@ -1729,10 +1733,10 @@ impl On<'_> {
                     if place && TYPE_START[n as usize] { c::IS } else if place && (odd || pp == k::KwAsserts) { c::BAD } else { 0 }
                 }
                 k::KwAsserts => {
-                    let ok = matches!(p, k::Colon | k::Arrow) && (ident && n != k::KwIs || n == k::KwThis) && same();
-                    // `is` belongs to it even where it looks like a label or a key.
-                    let odd = n2 == k::KwIs && !TYPE_START[at!(kinds, i + 3) as usize];
-                    if !ok { 0 } else if odd { c::BAD } else { c::ASSERTS }
+                    let two = (ident && n != k::KwIs || n == k::KwThis) && same();
+                    // `is` belongs to it even where it looks like a label or a key; `a as asserts as` is a predicate, too.
+                    let odd = n2 == k::KwIs && !TYPE_START[at!(kinds, i + 3) as usize] || !matches!(p, k::Colon | k::Arrow);
+                    if !two { 0 } else if odd { c::BAD } else { c::ASSERTS }
                 }
                 // `if (a) using as b`, `declare using as {}`
                 k::KwUsing if matches!(n, k::KwAs | k::KwSatisfies) && matches!(p, k::Colon | k::RParen | k::KwElse | k::KwDo | k::KwDeclare | k::KwExport) && same() => {

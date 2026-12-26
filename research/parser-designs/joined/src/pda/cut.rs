@@ -17,6 +17,7 @@ pub const VARIES: u16 = u16::MAX;
 
 /// For one set of states: the columns that fix the state, the state behind each, and what is to be asked next.
 #[derive(Clone, PartialEq, Eq, Hash)]
+#[repr(C)]
 pub struct Reset {
     /// By low half of the column, a bit per high half: 0 to 7.
     pub low: [u8; 16],
@@ -27,6 +28,13 @@ pub struct Reset {
     pub then: [u16; COLUMNS],
     /// The table if there is no such column. The table itself: nothing more to be found.
     pub none: u16,
+}
+impl Reset {
+    /// As it lies in memory.
+    pub fn bytes(&self) -> Vec<u8> {
+        let words = self.to.iter().chain(&self.then).chain([&self.none]);
+        self.low.iter().chain(&self.high).copied().chain(words.flat_map(|w| w.to_le_bytes())).collect()
+    }
 }
 /// High half to bits of `low` and `high`.
 pub const ROWS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0];

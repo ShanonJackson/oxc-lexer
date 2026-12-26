@@ -477,7 +477,10 @@ impl Tail {
 
     /// Writes the tree to `out`. Fails with the token at which the program stops being legal.
     pub fn parse(&mut self, t: &Tape, out: &mut Out) -> Result<(), usize> {
-        assert!(t.n <= out.room() && t.spans.len() >= t.n);
+        assert!(t.spans.len() >= t.n);
+        if t.n > out.room() {
+            return Err(out.room());
+        }
         self.reserve(t.n);
         let base = out.base();
         // SAFETY: that is where the lanes of the arena are; each has room for 64 tokens more than `room()`.

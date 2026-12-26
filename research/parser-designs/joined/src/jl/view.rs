@@ -70,7 +70,7 @@ impl View<'_> {
         // SAFETY: as above.
         unsafe { *self.operand.add(e) & STARTS != 0 }
     }
-    fn front(&self, e: usize) -> u8 {
+    pub fn front(&self, e: usize) -> u8 {
         // SAFETY: as above; the lane has room in front.
         unsafe { *self.depth.add(e).sub(1) }
     }
@@ -200,27 +200,6 @@ impl View<'_> {
             r => RIGHT[r as usize],
         };
         self.find(i + 1, self.frame(i + 1), bound)
-    }
-    /// The nearest main token before token `i` in the frame at depth `d` that `hit` finds among roles and keys.
-    #[inline(always)]
-    pub fn before(&self, i: usize, d: u8, hit: impl Fn(V, V) -> V) -> Option<usize> {
-        // SAFETY: the lanes have room in front.
-        unsafe {
-            let mut end = self.entry(i).0;
-            loop {
-                let front = ld(self.depth.add(end).sub(33));
-                // Outside the frame the search ends as well.
-                let out = eq(min(front, b(d.wrapping_sub(1))), front);
-                let out = if d == 0 { zero() } else { out };
-                let h = and(eq(front, b(d)), hit(ld(self.role.add(end).sub(32)), ld(self.key.add(end).sub(32))));
-                let m = mask(or(out, h));
-                if m != 0 {
-                    let j = end.checked_sub(m.leading_zeros() as usize + 1)?;
-                    return if self.front(j) == d { Some(self.token(j)) } else { None };
-                }
-                end = end.checked_sub(32)?;
-            }
-        }
     }
 }
 

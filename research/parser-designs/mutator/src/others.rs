@@ -102,7 +102,7 @@ impl Parser for Tail {
     }
     fn parse(&mut self, t: &Tape, out: &mut Out) -> bool {
         // It wants the lexer's own tokens.
-        let o = oxc_lexer::LexOptions { source_type_module: t.module, ..Default::default() };
+        let o = oxc_lexer::LexOptions { source_type_module: t.module, ts: t.ts, jsx: t.jsx, ..Default::default() };
         self.lexer.lex(t.src, t.src.len() - oxc_lexer::PAD, o, &mut self.tokens);
         let x = threaded::tape::Tape::new(t.src, &self.tokens, t.module);
         if self.p.parse(&x, &mut self.out).is_err() {
@@ -158,7 +158,59 @@ impl Parser for Nightly {
     }
 }
 
+/// Recursive descent on classes from a pass with SIMD.
+pub struct DescentSimd {
+    p: descent::rs::Rs,
+    out: descent::tape::Out,
+    map: [u8; 256],
+}
+impl Parser for DescentSimd {
+    fn name(&self) -> &'static str {
+        "descent-simd"
+    }
+    fn reserve(&mut self, n: usize) {
+        self.p.reserve(n);
+        self.out = descent::tape::Out::with_len(n);
+    }
+    fn parse(&mut self, t: &Tape, out: &mut Out) -> bool {
+        let x = descent::tape::Tape { kinds: t.kinds, spans: t.spans, src: t.src, n: t.n, module: t.module, pad: t.pad };
+        if self.p.parse(&x, &mut self.out).is_err() {
+            return false;
+        }
+        use descent::roles::{HAS_LINK, NORM};
+        for i in 0..t.n {
+            let r = NORM[self.out.role[i] as usize] as usize;
+            out.role[i] = self.map[r];
+            if HAS_LINK[r] {
+                out.link[i] = self.out.link[i];
+            }
+        }
+        true
+    }
+    fn full_link(&self, _: &Tape, out: &Out, i: usize) -> Option<usize> {
+        Some(out.link[i] as usize)
+    }
+}
+
 /// The same for all languages.
+#[derive(Default)]
+pub struct DescentSimdTs(automaton::rst::Rst);
+impl Parser for DescentSimdTs {
+    fn name(&self) -> &'static str {
+        "descent-simd-ts"
+    }
+    fn reserve(&mut self, n: usize) {
+        self.0.reserve(n);
+    }
+    fn parse(&mut self, t: &Tape, out: &mut Out) -> bool {
+        self.0.parse(t, out).is_ok()
+    }
+    fn full_link(&self, _: &Tape, out: &Out, i: usize) -> Option<usize> {
+        Some(out.link[i] as usize)
+    }
+}
+
+/// `threaded-nightly` for all languages.
 pub struct ThreadedTs(threaded_ts::rat::Rat, threaded_ts::tape::Out, [u8; 256]);
 impl Parser for ThreadedTs {
     fn name(&self) -> &'static str {
@@ -198,6 +250,8 @@ pub fn others() -> Vec<Box<dyn Parser>> {
         Box::new(jl(true)),
         Box::new(Tail { p: Default::default(), out: Default::default(), lexer: oxc_lexer::Lexer::new(), tokens: oxc_lexer::Tokens::new(), map: numbers(&threaded::roles::NAMES) }),
         Box::new(Nightly { p: Default::default(), out: descent::tape::Out::with_len(0), map: numbers(&descent::roles::NAMES) }),
+        Box::new(DescentSimd { p: Default::default(), out: descent::tape::Out::with_len(0), map: numbers(&descent::roles::NAMES) }),
+        Box::<DescentSimdTs>::default(),
         Box::new(ThreadedTs(Default::default(), threaded_ts::tape::Out::with_len(0), numbers(&threaded_ts::roles::NAMES))),
     ]
 }

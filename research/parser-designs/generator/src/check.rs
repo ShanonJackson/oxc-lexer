@@ -68,12 +68,13 @@ const WHO: [&str; 7] = ["rdt", "v5", "fall_back", "oxc_parser", "the lexer", "v6
 static FILE: std::sync::LazyLock<Option<std::fs::File>> = std::sync::LazyLock::new(|| std::env::var("NOW").ok().map(|f| std::fs::File::create(f).unwrap()));
 
 pub fn note(bytes: &[u8], who: usize) {
-    if let Some(f) = &*FILE {
-        use std::os::unix::fs::FileExt;
-        f.write_all_at(&[b'0' + who as u8, b'\n'], 0).unwrap();
+    if let Some(mut f) = FILE.as_ref() {
+        use std::io::{Seek, Write};
+        f.rewind().unwrap();
+        f.write_all(&[b'0' + who as u8, b'\n']).unwrap();
         if who == 4 {
             f.set_len(2).unwrap();
-            f.write_all_at(bytes, 2).unwrap();
+            f.write_all(bytes).unwrap();
         }
     }
     NOW.who.store(who, Relaxed);

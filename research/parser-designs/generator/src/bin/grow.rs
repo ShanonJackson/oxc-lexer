@@ -1,6 +1,7 @@
 //! `grow <cases> <seconds> <seed>`: looks for inputs whose time grows faster than their size. A program is pumped: for a random token `w` in it
 //! and a random stretch `v w x` around it, `u v^k w x^k y` is given to recursive descent and to the automaton with its fallback, for growing k.
-//! `exp`: four more levels take at least 2.2 times as long, twice in a row. `quad`: four times the levels take more than ten times as long.
+//! `exp`: four more levels take at least 2.2 times as long, twice in a row. `quad`: four times the levels take more than ten times as long, `cube`:
+//! more than 40 times.
 //! One line for each kind of `v` and `x`, those that need the fewest levels first. ONLY=rdt|all, MOST=<levels> (640) for the second kind.
 use generator::check::{Check, Lang, note, watch};
 use std::collections::BTreeMap;
@@ -37,7 +38,7 @@ fn main() {
         let n = spans.len();
         for _ in 0..8 {
             let w = random(n);
-            let (s, e) = (w - random(w.min(9) + 1), w + 1 + random((n - w - 1).min(9) + 1));
+            let (s, e) = (w - random(w.min(13) + 1), w + 1 + random((n - w - 1).min(13) + 1));
             if e - s < 2 {
                 continue;
             }
@@ -56,11 +57,11 @@ fn main() {
                     }
                     note(t.as_bytes(), if who == 0 { 0 } else { 6 });
                     let mut best = f64::MAX;
-                    for _ in 0..runs {
+                    for run in 0..runs {
                         let t = Instant::now();
                         let _ = if who == 0 { c.rdt() } else { c.fall_back6() };
                         best = best.min(t.elapsed().as_nanos() as f64);
-                        if best > 1e7 {
+                        if best > 1e7 && run > 0 {
                             break;
                         }
                     }
@@ -81,7 +82,7 @@ fn main() {
                     let Some(t) = time(k, 3) else { continue };
                     times.push((k, t));
                     let l = times.len();
-                    if l >= 3 && t > 5e4 && times[l - 1].1 > 2.2 * times[l - 2].1 && times[l - 2].1 > 2.2 * times[l - 3].1 {
+                    if l >= 3 && t > 5e4 && times[l - 1].1 > 2.2 * times[l - 2].1 && times[l - 2].1 > 2.2 * times[l - 3].1 && time(k, 3).is_some_and(|t| t > 5e4) {
                         say("exp ", k, &times);
                         slow = true;
                         break;
@@ -98,7 +99,7 @@ fn main() {
                         // Once more, both.
                         let (t, l) = (time(k, 9).unwrap(), time(k / 4, 9).unwrap());
                         if t > 10.0 * l {
-                            say("quad", k, &[(k / 4, l), (k, t)]);
+                            say(if t > 40.0 * l { "cube" } else { "quad" }, k, &[(k / 4, l), (k, t)]);
                             break;
                         }
                     }

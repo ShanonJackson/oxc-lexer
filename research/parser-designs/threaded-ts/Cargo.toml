@@ -14,3 +14,5 @@ oxc_span = { path = "../../../crates/oxc_span" }
 [features]
 # Remember short attempts that failed as well, so that small programs show mistakes in that.
 tiny = []
+# Parse as if the program was loaded at a low address.
+low = []

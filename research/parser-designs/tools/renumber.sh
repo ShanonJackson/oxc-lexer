@@ -1,7 +1,7 @@
 #!/bin/bash
 # renumber.sh <directory of JavaScript> <directory of TypeScript>...: numbers the automaton's states anew by how often real files use them, which
 # puts the rows of the table that belong together next to each other. Needed after every change of automaton/src/vpa/grammar.txt, classes.rs or
-# constructs.txt; until then the build stops or the numbers do not fit. Writes automaton/src/vpa/order.txt.
+# constructs.txt; until then the build stops. Writes automaton/src/vpa/order.txt.
 set -u
 js=$(realpath "${1:?usage: renumber.sh <JavaScript> <TypeScript>...}"); shift
 ts=(); for d in "$@"; do ts+=(-- "$(realpath "$d")"); done

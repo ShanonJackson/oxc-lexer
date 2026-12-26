@@ -5,6 +5,7 @@
 //! to its right, a bracket, a statement, a chain of members) ends at the first later token whose key is not above a bound.
 //! Differences of bytes stay right across the wrap as long as the depth changes by less than 8 inside the window.
 use crate::simd::*;
+use crate::tape::room;
 
 pub const K: usize = 12;
 
@@ -42,13 +43,11 @@ pub struct Far {
 impl Far {
     pub fn reserve(&mut self, n: usize) {
         let words = n / 64 + 2;
-        if self.mask.len() < words {
-            self.mask.resize(words, 0);
-            self.rank.resize(words, 0);
-            self.events.resize(words, 0);
-            self.to.resize(n + 64, 0);
-            self.list.resize(n + 64, 0);
-        }
+        room(&mut self.mask, words);
+        room(&mut self.rank, words);
+        room(&mut self.events, words);
+        room(&mut self.to, n + 64);
+        room(&mut self.list, n + 64);
     }
 
     /// The closer of an opener without a span.

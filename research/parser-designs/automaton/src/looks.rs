@@ -28,12 +28,16 @@ struct Look<'a> {
 /// Rare tokens the scan has picked: type arguments behind a word that is a type by itself, like `number<a>`,
 /// `{ [a in b satisfies c]: d }`, `as` with a type that something odd follows, and `type` in front of `as`.
 pub fn alone(picked: &[u32], a: &Ast) -> Result<(), Stop> {
+    if picked.is_empty() {
+        return Ok(());
+    }
+    let mut casts = [(0, 15); 256];
     for &i in picked {
         let i = i as usize;
         match a.role(i) {
             TARGS if a.role(i - 1) == TREF => return Err(Stop(i, "arguments of a type that takes none")),
             MAP_AS => return Err(Stop(i, "`satisfies` for `as`")),
-            TAS => cast(a, i)?,
+            TAS => cast(a, i, &mut casts[a.frame(i) as usize])?,
             // `a: type as b` is a broken declaration behind a label, and an expression in an object.
             REF if i > 0 && a.t.kinds[i - 1] == k::Colon && !matches!(a.role(i - 1), PROP_COLON | COND_C) => {
                 if matches!(a.t.kinds[i], k::KwType | k::KwInterface | k::KwNamespace | k::KwModule) && !a.newline(i + 1) {
@@ -47,8 +51,9 @@ pub fn alone(picked: &[u32], a: &Ast) -> Result<(), Stop> {
 }
 
 /// Without the types everything has to bind as it does with them: `a + b as c * d` is an error. And in `a as b ? /c/ : d` the type is `b?`.
+/// `last` is the last `as` at this depth and the loosest operator in front of it, so that a row of them is read once.
 #[cold]
-fn cast(a: &Ast, i: usize) -> Result<(), Stop> {
+fn cast(a: &Ast, i: usize, last: &mut (usize, u8)) -> Result<(), Stop> {
     let end = a.end(i);
     let next = a.t.kinds[end];
     if next == k::Question {
@@ -64,8 +69,12 @@ fn cast(a: &Ast, i: usize) -> Result<(), Stop> {
         }
         if a.role(j) == BIN {
             loosest = loosest.min(a.level(j));
+        } else if j == last.0 {
+            loosest = loosest.min(last.1);
+            break;
         }
     }
+    *last = (i, loosest);
     let wrong = loosest < 15 && a.role(end) == BIN && (a.level(end) > loosest || next == k::StarStar && loosest == 14);
     if wrong { Err(Stop(i, "a type inside of an operand")) } else { Ok(()) }
 }
@@ -102,7 +111,9 @@ pub fn looks(a: &Ast, classes: *const u8, out: &mut Out, list: &mut [u32]) -> Re
                 }
             }
             EXPORT_DEFAULT => {
-                if exported != 0 && !p.a.t.ts && !p.a.t.eofs.iter().any(|&e| (exported..i).contains(&(e as usize))) {
+                // Between them another file may begin.
+                let ends = p.a.t.eofs.partition_point(|&e| (e as usize) < exported);
+                if exported != 0 && !p.a.t.ts && p.a.t.eofs.get(ends).is_none_or(|&e| e as usize > i) {
                     return Err(Stop(i, "two default exports"));
                 }
                 exported = i;
@@ -170,7 +181,7 @@ impl Look<'_> {
                         j += 2;
                     }
                 }
-                ok(matches!(a.role(i + 1), CALL | DOT) || a.enclosing(i).map_or(a.t.module, |o| a.role(o) == NS_BODY), "import or export inside of something")
+                ok(matches!(a.role(i + 1), CALL | DOT) || self.enclosing(i).map_or(a.t.module, |o| a.role(o) == NS_BODY), "import or export inside of something")
             }
             // `const { a }: T` needs a value.
             ANNOT => ok(a.role(a.end(i)) == INIT, "a pattern without a value"),
@@ -209,7 +220,8 @@ impl Look<'_> {
                 ok(fine && !a.newline(i + 1), "a word out of place")
             }
             // `[a \n ?]`
-            OPT => ok(!a.newline(i), "a question mark in the next line"),
+            // Nor `[infer a?]`
+            OPT => ok(!a.newline(i) && a.role(i - 2) != TINFER, "a question mark in the next line"),
             DECORATOR => ok(a.t.ts && self.enclosing(i).is_some_and(|o| a.role(o) == PARAMS), "a decorated parameter"),
             // `extends a<b>[c]`
             INDEX => ok(a.role(i - 1) != CLOSE || a.role(a.open(i - 1)) != TARGS, "an index behind type arguments"),
@@ -249,7 +261,7 @@ impl Look<'_> {
             BIN => self.nullish(i),
             SHORT => {
                 // A string or a reserved word can only be the name in another module.
-                let end = self.enclosing(i).map_or(i, |o| a.closer(o));
+                let end = self.enclosing(i).map_or(i, |_| self.around[a.frame(i) as usize].get().1 as usize);
                 ok(a.t.kinds[end + 1] == k::KwFrom, "needs a source")
             }
             LABEL => ok((matches!(a.t.kinds[i], k::Ident | k::IdentEscaped) || a.t.kinds[i] >= k::KwAbstract) && self.may_name(i), "keyword as a label"),
@@ -310,7 +322,7 @@ impl Look<'_> {
                         if end == i {
                             break true;
                         }
-                        self.spend(i, (end - start) / 4)?;
+                        self.spend(i, (end - p) / 4)?;
                     }
                     self.spend(i, 1)?;
                     j = p;
@@ -347,7 +359,7 @@ impl Look<'_> {
     /// Whether `await` (or else `yield`) is an operator at token `i`.
     fn inside(&self, i: usize, wait: bool) -> bool {
         // The brackets on the way out: what is found holds for everything in them as well.
-        let mut way = [0u32; 256];
+        let mut way = [0u32; 16];
         let mut count = 0;
         let yes = self.find_inside(i, wait, &mut way, &mut count);
         for &o in &way[..count] {
@@ -358,7 +370,7 @@ impl Look<'_> {
         }
         yes
     }
-    fn find_inside(&self, mut i: usize, wait: bool, way: &mut [u32; 256], count: &mut usize) -> bool {
+    fn find_inside(&self, mut i: usize, wait: bool, way: &mut [u32; 16], count: &mut usize) -> bool {
         let a = self.a;
         let is_async = |head: usize| wait && head > 0 && a.role(head - 1) == ASYNC;
         // The first token of the arrow function at `j`: `<T>(a): U =>`
@@ -371,10 +383,13 @@ impl Look<'_> {
             if o > 0 && a.role(o - 1) == CLOSE && a.role(a.open(o - 1)) == TPARAMS { a.open(o - 1) } else { o }
         };
         loop {
-            // An arrow function without braces around `i` in this frame? Not if a statement begins with `i`.
-            let near = if a.level(i) < 3 { None } else { self.before(i, a.frame(i), |v, key| or(eq(v, b(c::ARROW)), gt(b(3), and(key, b(15))))) };
+            // An arrow function without braces around `i` in this frame? Not if a statement begins with `i`, nor around the brackets of one.
+            let whole = a.level(i) < 3 || matches!(a.role(i), BLOCK | HEAD | FOR_HEAD | CATCH_HEAD | SWITCH_BODY);
+            let near = if whole { None } else { self.before(i, a.frame(i), |v, key| or(eq(v, b(c::ARROW)), gt(b(3), and(key, b(15))))) };
             if let Some(j) = near.filter(|&j| self.class(j) == c::ARROW) {
-                return is_async(head(j));
+                let o = head(j);
+                self.work.set(self.work.get() + (j - o) / 32);
+                return is_async(o);
             }
             let Some(o) = self.enclosing(i) else { return wait && a.t.module };
             // In the body of a class it depends on more.
@@ -384,8 +399,10 @@ impl Look<'_> {
                 if bits != 0 {
                     return bits == 2;
                 }
-                way[*count] = o as u32;
-                *count += 1;
+                if *count < way.len() {
+                    way[*count] = o as u32;
+                    *count += 1;
+                }
             }
             match a.role(o) {
                 FNBODY if a.role(o - 1) == ARROW => return is_async(head(o - 1)),
@@ -498,11 +515,11 @@ impl Look<'_> {
         self.simple_target(start, end)
     }
 
-    fn simple_target(&self, start: usize, end: usize) -> Result<(), Stop> {
+    fn simple_target(&self, mut start: usize, mut end: usize) -> Result<(), Stop> {
         let a = self.a;
         let refuse = Err(Stop(start, "not a target"));
-        if a.role(start) == TASSERT {
-            return self.simple_target(a.closer(start) + 1, end);
+        while a.role(start) == TASSERT {
+            start = a.closer(start) + 1;
         }
         // One operand: nothing in this frame may be an operator.
         let mut j = start;
@@ -526,10 +543,10 @@ impl Look<'_> {
             }
             j = a.skip(j);
         }
-        let last = a.role(end - 1);
-        if last == NONNULL {
-            return self.simple_target(start, end - 1);
+        while end > start + 1 && a.role(end - 1) == NONNULL {
+            end -= 1;
         }
+        let last = a.role(end - 1);
         if end == start + 1 {
             return if last == REF { Ok(()) } else { refuse };
         }
@@ -573,13 +590,22 @@ impl Look<'_> {
                         j = if a.role(p) == ANNOT { p } else { j };
                     }
                     CLASS_BODY => {
-                        while j > 0 && a.role(j) != CLASS_EXPR {
+                        // Back to its `class`, past those behind `extends`. Nothing goes on behind a declaration.
+                        let mut heads = 1;
+                        while j > 0 && heads > 0 {
                             j -= 1;
                             j = if a.role(j) == CLOSE { a.open(j) } else { j };
+                            match a.role(j) {
+                                CLASS_BODY => heads += 1,
+                                CLASS_EXPR => heads -= 1,
+                                CLASS_DECL => return Ok(()),
+                                _ => {}
+                            }
                         }
                         continue;
                     }
                     TASSERT => return Err(Stop(i, "a type in front of the left side of **")),
+                    BLOCK => return Ok(()),
                     _ => {}
                 }
                 continue;

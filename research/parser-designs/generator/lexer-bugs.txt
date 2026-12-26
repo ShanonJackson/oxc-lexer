@@ -12,14 +12,32 @@ tsm class a{b<\nconst T extends c<d<e>>>(){}}
 #    Behind an import type
 tsm let a:import('b')<c<d>>
 tsm let a:import('b')<<c>()=>d>
-#    A blank in front of the `>=` of a type alias
+#    A blank or a line break in front of `>=` or `>=>`
 tsm type x<a >=y
-#    `>=>` behind the return type of an async arrow function in a conditional or a case
+tsm let x:a<b >=c
+tsm let x:a<b\n>=c
+tsm let x:a<b<c> >=d
+tsm class a{b:c<d >=e}
+tsm function f(a:b<c >=d){}
+tsm z=(b):a<c >=>d
+#    `>=>` behind the return type of an arrow function in a conditional or a case
+tsm x=a?(b):c<d>=>e:f
+tsm x=a?(b:g):c<d>=>e:f
+tsm x=a?():c<d>=>e:f
+tsm x=a?(b):c<d<e>>=>f:g
+tsm x=a?<g>(b):c<d>=>e:f
+tsm x=y?(a):a is b<c>=>d:e
 tsm a?async():b<c>=>d:e
 tsm switch(a){case async():b<c>=>d:}
+#    Behind a computed name with an operator that has a `>` or `<` in it. The tokens are those of another program, `a < (b < {..}) >> (f)`.
+tsm a<b<{[c>d]:e}>>(f)
+tsm a<b<{[c>=d]:e}>>(f)
+tsm a<b<{[c>>d]:e}>>(f)
+tsm a<b<{[c<<d]:e}>>(f)
 
 # 2. The same are split where they are operators: in defaults of object patterns, and in expressions inside of types.
 tsm let{a=b<c>>d}=e
+tsm let{a=b<c>>>d}=e
 tsm ({a=b<c>=d}=e)
 tsm function f({a=b<c>>d}){}
 tsm let a:b<{[c<d<e>>f]:g}>
@@ -41,6 +59,7 @@ jsm export default a?function(){}/a/.5:a
 #    at the start of a line in defaults of object patterns, behind some operands
 jss ({a=a()?a\n/a:a}=a)
 jss ({a=(a)**b\n/c}=d)
+jss ({a=(b)+{}/c}=d)
 #    behind `++` in a pattern inside of a type
 tsm let a:([b=c++/d/ e])=>f
 #    behind an enum member with a reserved word as its name
@@ -60,9 +79,16 @@ jsm for await(async of/r/)a
 jss for(\nvar a\nof/a/)a
 jsm ({a=(await/ /)}=a)
 tsm import type\nfrom'm'\n/r/
+#    behind a line break in front of `from`, where an element of JSX is taken for a comparison, too
+jsm import a\nfrom'm'\n/r/
+jsm import*as a\nfrom'm'\n/r/
+jsm export*as a\nfrom'm'\n/r/
+jsxm import a\nfrom'm'\n<b/>
+#    elsewhere
 tsm a++\n<b>/c/
 tsm let x:abstract\n/r/g
 
-# 6. Deep nesting. More than 65 lists of type arguments within each other, `let a: b<b<..c>>`, and the `>>>` at the end stay whole. Their
-#    time grows with the square of the depth (`Walk::step_word`, src/pipeline/disambiguate/context/walker.rs): 262,000 levels, 0.8 MB, take 18
-#    seconds. Only somebody who wants to slow you down writes that.
+# 6. Deep nesting. More than 65 lists of type arguments within each other, `let a: b<b<..c>>`, and the `>>>` at the end stay whole:
+#    `gt_run_split` (src/pipeline/coalesce/mod.rs) measures the run of `>` only inside of one window of 64 bytes. In front of a `(` that is no
+#    error but another program. Their time grows with the square of the depth (`Walk::step_word`, src/pipeline/disambiguate/context/walker.rs):
+#    262,000 levels, 0.8 MB, take 18 seconds. Only somebody who wants to slow you down writes that.

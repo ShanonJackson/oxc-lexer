@@ -385,11 +385,11 @@ impl Rat {
         }
         if self.ts {
             match k!(self, q) {
-                Question => {
+                Question if plain || !matches!(get!(self, first), GET | SET) => {
                     set!(self, q, OPT);
                     q += 1;
                 }
-                Bang => {
+                Bang if k!(self, q + 1) == Colon => {
                     set!(self, q, DEFINITE);
                     q += 1;
                 }
@@ -1070,7 +1070,7 @@ impl Rat {
             // A pattern needs a value unless it stands in the head of a for-in or for-of loop.
             let bare = q != start + 1 && k!(self, q) != Colon;
             if self.ts {
-                if k!(self, q) == Bang && !self.nl(q) {
+                if k!(self, q) == Bang && k!(self, q + 1) == Colon && q == start + 1 && !self.nl(q) {
                     set!(self, q, DEFINITE);
                     q += 1;
                 }

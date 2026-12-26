@@ -10,6 +10,9 @@ publish = false
 oxc_lexer = { path = "../../../crates/oxc_lexer" }
 oxc_span = { path = "../../../crates/oxc_span" }
 
+[build-dependencies]
+oxc_lexer = { path = "../../../crates/oxc_lexer" }
+
 [features]
 # Chunks of 512 tokens, so that small programs cross their borders.
 tiny = []
@@ -20,3 +23,7 @@ lto = false
 codegen-units = 1
 debug = 1
 panic = "abort"
+
+# Named, because the profile of build scripts would otherwise hold for `build.rs`, which would not be optimised.
+[profile.release.package.automaton]
+opt-level = 3

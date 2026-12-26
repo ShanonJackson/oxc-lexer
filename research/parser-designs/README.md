@@ -1,5 +1,8 @@
 # Parsers faster than recursive descent
 
+> **Interim state.** The code in this folder is newer than this page: five more agents have checked it since, and what they found is fixed. The final measurements
+> are running, the page will be replaced together with them.
+
 Research on one question: is there a design that beats a recursive descent parser on the token tape of `oxc_lexer`?
 
 **Yes, two of them.**

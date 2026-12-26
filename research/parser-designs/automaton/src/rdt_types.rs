@@ -9,6 +9,7 @@ static TYPE_NAME: [bool; 256] = {
     t[KwUnique as usize] = false;
     t[KwReadonly as usize] = false;
     t[KwInfer as usize] = false;
+    t[KwAsserts as usize] = false;
     t
 };
 /// Kinds that end a type of one token.
@@ -193,6 +194,9 @@ impl Rd<'_> {
         match k {
             RParen | Ellipsis => return true,
             LBrace | LBracket => {
+                if self.in_vain(p, ctx | PATTERN) || self.in_vain(p, ctx | NO_PATTERN) {
+                    return self.in_vain(p, ctx | PATTERN);
+                }
                 let mut depth = 1;
                 while depth > 0 {
                     match k!(self, q) {
@@ -207,25 +211,25 @@ impl Rd<'_> {
             k if IDENTISH[k as usize] || k == KwThis => {}
             _ => return false,
         }
-        match k!(self, q) {
+        let yes = match k!(self, q) {
             Colon | Comma | Question | Eq => true,
             RParen if k!(self, q + 1) == Arrow => {
-                // `(a): ({ b: c; d: e }) => f`: the braces have to be a pattern.
-                if q > p + 2 && self.err == NO {
-                    if self.in_vain(p, ctx | PATTERN) || self.in_vain(p, ctx | NO_PATTERN) {
-                        return self.in_vain(p, ctx | PATTERN);
-                    }
-                    let before = (self.covers, self.known);
-                    let e = self.binding(p + 1, fresh(ctx));
-                    let fine = self.err == NO && e == q;
-                    self.give_up(p + 1, before);
-                    self.failed(p, q, ctx | if fine { PATTERN } else { NO_PATTERN });
-                    return fine;
+                if q == p + 2 || self.err != NO {
+                    return true;
                 }
-                true
+                // `(a): ({ b: c; d: e }) => f`: the braces have to be a pattern.
+                let before = (self.covers, self.known);
+                let e = self.binding(p + 1, fresh(ctx));
+                let fine = self.err == NO && e == q;
+                self.give_up(p + 1, before);
+                fine
             }
             _ => false,
+        };
+        if q > p + 2 && self.err == NO {
+            self.failed(p, q, ctx | if yes { PATTERN } else { NO_PATTERN });
         }
+        yes
     }
 
     /// `(params) => T` from the parenthesis on.
@@ -257,8 +261,7 @@ impl Rd<'_> {
     fn qualified(&mut self, mut q: usize, ctx: u32) -> usize {
         while k!(self, q) == Dot {
             set!(self, q, DOT);
-            let k = k!(self, q + 1);
-            if !(NAMEISH[k as usize] || k == PrivateIdent || k == PrivateIdentEscaped) {
+            if !NAMEISH[k!(self, q + 1) as usize] {
                 return self.fail(q + 1);
             }
             set!(self, q + 1, NAME);
@@ -314,6 +317,15 @@ impl Rd<'_> {
                     }
                 }
                 KwImport => self.import_type(p, ctx),
+                KwAsserts => {
+                    // A predicate, which is no type but where a function returns.
+                    let n = k!(self, p + 1);
+                    if (IDENTISH[n as usize] || n == KwThis) && !self.nl(p + 1) {
+                        return self.fail(p + 1);
+                    }
+                    set!(self, p, TREF);
+                    self.qualified(p + 1, ctx)
+                }
                 Minus if matches!(k!(self, p + 1), Number | BigInt | Decimal | Float | Binary | Octal | Hex) => {
                     set!(self, p, UNARY);
                     set!(self, p + 1, LIT);
@@ -414,7 +426,8 @@ impl Rd<'_> {
                 p = self.annot(p + 2, ctx);
             } else {
                 p = self.ty(p, ctx);
-                if k!(self, p) == Question && !self.nl(p) {
+                // `infer a?` is no type.
+                if k!(self, p) == Question && !self.nl(p) && get!(self, p - 2) != TINFER {
                     set!(self, p, OPT);
                     p += 1;
                 }
@@ -439,11 +452,19 @@ impl Rd<'_> {
         self.close(open, p, RBracket)
     }
 
+    #[inline]
     fn targs(&mut self, open: usize, ctx: u32) -> usize {
+        self.targs_of::<false>(open, ctx)
+    }
+    /// `EXPR`: behind an operand, where `await` and `yield` can be operators.
+    fn targs_of<const EXPR: bool>(&mut self, open: usize, ctx: u32) -> usize {
         set!(self, open, TARGS);
         let mut p = open + 1;
         let mut sep = 0usize;
         loop {
+            if EXPR && matches!(k!(self, p), KwAwait | KwYield) && !is_name(k!(self, p), ctx) {
+                return self.fail(p);
+            }
             p = self.ty(p, ctx);
             if sep != 0 {
                 xlink!(self, sep, p);
@@ -468,8 +489,13 @@ impl Rd<'_> {
             return 0;
         }
         let before = (self.covers, self.known);
-        let q = self.targs(p, ctx);
+        let q = self.targs_of::<true>(p, ctx);
         if self.err == NO && self.follows_targs(q) {
+            // `a<b>` has no members.
+            let k = k!(self, q);
+            if k == Dot || k == OptionalChain && !matches!(k!(self, q + 1), LParen | LBracket | Lt) {
+                return self.fail(q);
+            }
             return q;
         }
         let end = if self.err == NO { q } else { self.err as usize };
@@ -864,7 +890,7 @@ impl Rd<'_> {
         if self.err == NO && (ctx & TERN == 0 || k!(self, e & !ARROW_BIT) == Colon) {
             return e;
         }
-        self.reached = if self.err == NO { e & !ARROW_BIT } else { self.err as usize };
+        self.reached = self.reached.max(if self.err == NO { e & !ARROW_BIT } else { self.err as usize });
         self.err = NO;
         0
     }
@@ -881,13 +907,12 @@ impl Rd<'_> {
         }
         let (covers, known) = (self.covers, self.known);
         let q = self.tparams(p, ctx, T_CONST);
-        let mut end = if self.err == NO { q } else { self.err as usize };
+        let end = if self.err == NO { q } else { self.err as usize };
         if self.err == NO && k!(self, q) == LParen {
             let e = self.try_returns(q, ctx, asy, if anchor == p { q } else { anchor });
             if e != 0 {
                 return e;
             }
-            end = self.reached;
         }
         self.give_up(p, (covers, known));
         self.failed(p, end, ctx | GENERIC);
@@ -1058,7 +1083,7 @@ impl Rd<'_> {
                 let declared = match get!(self, p + 1) {
                     VAR | FN_DECL | CLASS_DECL | ENUM | NAMESPACE | TYPE_DECL | INTERFACE | MOD => true,
                     ASYNC => get!(self, p + 2) == FN_DECL,
-                    IMPORT => self.is_import_equals(p + 1),
+                    IMPORT => self.is_import_equals(p + 1, e),
                     _ => false,
                 };
                 if declared { e } else { self.fail(p + 1) }
@@ -1067,9 +1092,10 @@ impl Rd<'_> {
         }
     }
 
-    /// Whether the statement that starts with the `import` at `p` is one of the form `import a = b`.
-    fn is_import_equals(&self, p: usize) -> bool {
-        self.err == NO && (get!(self, p + 2) == IMPORT_EQ || get!(self, p + 1) == TYPE_ONLY && get!(self, p + 3) == IMPORT_EQ)
+    /// Whether the statement from the `import` at `p` to `end` is one of the form `import a = b`. Behind the end nothing has been written yet.
+    fn is_import_equals(&self, p: usize, end: usize) -> bool {
+        let equals = |i: usize| i < end && get!(self, i) == IMPORT_EQ;
+        self.err == NO && (equals(p + 2) || get!(self, p + 1) == TYPE_ONLY && equals(p + 3))
     }
 
     fn namespace(&mut self, p: usize, mut q: usize, ctx: u32) -> usize {
@@ -1169,7 +1195,7 @@ impl Rd<'_> {
             }
             KwImport => {
                 let e = self.import(q, ctx);
-                if self.is_import_equals(q) { e } else { self.fail(q) }
+                if self.is_import_equals(q, e) { e } else { self.fail(q) }
             }
             KwEnum => self.stmt(q, ctx),
             KwAbstract..=KwUnknown => {

@@ -235,6 +235,8 @@ pub struct Rat {
     read: usize,
     stopped: usize,
     failed: *mut u64,
+    /// The program is loaded so low that an address could look like an entry of the stack, see `parse`.
+    low: bool,
     /// How far the last speculation that failed had come.
     far: usize,
     /// Tokens where an attempt has failed, with its context, in order.
@@ -274,6 +276,7 @@ impl Default for Rat {
             read: 0,
             stopped: 0,
             failed: null_mut(),
+            low: false,
             far: 0,
             vain: Vec::new(),
             pending: Vec::new(),
@@ -309,6 +312,11 @@ impl Rat {
     pub fn parse(&mut self, t: &Tape, out: &mut Out) -> Result<(), usize> {
         assert!(t.n < 1 << 30 && out.role.len() >= t.n + 64 && out.link.len() >= t.n + 64);
         self.reserve(t.n);
+        // Addresses lie on the stack between entries. `cut_short` tells them apart by the upper half, which is a level in an entry. That is
+        // not certain if the program or its heap lies below 150 GB: at a fixed address, under valgrind, on macOS. All tables are within 2 GB
+        // of each other.
+        let low = |a: usize| a >> 32 <= LV_CHAIN as usize + 1;
+        self.low = cfg!(feature = "low") || low(T_ONE.as_ptr() as usize) || low(self.pending.as_ptr() as usize);
         self.role = out.role.as_mut_ptr();
         self.link = out.link.as_mut_ptr();
         self.info = self.lanes[4..].as_ptr();

@@ -3,7 +3,8 @@
 //! # Why this can be faster than recursive descent
 //!
 //! Recursive descent asks "what comes next?" and jumps to the answer. On real code the processor guesses that jump wrong every four or five
-//! tokens, which costs 15 to 20 cycles each time, and code that branches cannot be taken many tokens at a time. Here nothing is asked:
+//! tokens, which costs 15 to 28 cycles each time, depending on the processor, and code that branches cannot be taken many tokens at a time. Here
+//! nothing is asked:
 //!
 //! 1. *Depth.* The kind of a token says whether it opens a bracket, closes one or does neither, so a running sum gives the nesting depth of every
 //!    token before anything is parsed, 32 tokens at a time. The exceptions are settled first by their neighbours and by the line breaks around
@@ -12,8 +13,8 @@
 //!    around it. So the parser needs one small number for each open bracket, and keeps it in memory at the depth of the bracket. An opening
 //!    bracket writes one level deeper, a closing one just makes the level below count again. Nothing is pushed or popped.
 //! 3. *Step.* A table says for the state and the token what the token is and what the state becomes. A step has no branch. It does wait for
-//!    the table, about a dozen cycles; but as the depths are known everywhere, the parser can start in the middle of the file. So eight places of the
-//!    file take turns, and nobody waits. The states of the brackets that are open at such a place follow from the last token in each of
+//!    the table, about six cycles if it is near; but as the depths are known everywhere, the parser can start in the middle of the file. So eight places
+//!    of the file take turns, and nobody waits. The states of the brackets that are open at such a place follow from the last token in each of
 //!    them behind which only one state is possible (`cut`).
 //! 4. *Ends.* Every token has a level, how tightly it holds to what is in front of it. With `16 * depth + level` as a key, what an operator, a
 //!    statement or a bracket opens ends at the first token whose key is low enough: eight comparisons at once find nearly all of them, a list of
@@ -30,7 +31,7 @@
 //! * [`jl`] takes an operand and the punctuation behind it at once: 0.63 steps per token. Its input is the lexer's tape with the kinds numbered as
 //!   in `jl::columns`, so that the number of a kind is the column of the table; [`tape::renumber`] makes that lane until the lexer does.
 //!
-//! Both are generated when they are first used (0.2 seconds, `pda::machine`) from `pda/grammar.txt`. Shipped code would have the tables ready.
+//! `build.rs` generates the tables of both from `pda/grammar.txt`; they are constants of the program, shared by all parsers and threads.
 //!
 //! # The tree
 //!
@@ -41,7 +42,9 @@
 //! # Limits
 //!
 //! * AVX2 and BMI2. Files up to 8 million tokens.
-//! * Not known to the table, so left to recursive descent: `++(a.b)`, `case a, b:`, contextual words in some rare places, more than 119 open brackets.
+//! * Not known to the table, so left to recursive descent: `++(a.b)`, `case a, b:`, `new new a`, `new import.meta`, `new super.a`, a class that extends
+//!   `import.meta`, `super.a` or a function, `let`, `yield`, `await`, `static`, `async` and `of` as names in unusual places, more than 120 open brackets.
+//!   Also programs whose second looks take more than a fixed amount of work per token.
 //! * Not checked here, as in the recursive descent it is compared with: whatever needs scopes, strict mode or the text of names.
 #![recursion_limit = "256"]
 #![allow(unused_unsafe, non_upper_case_globals)]

@@ -22,7 +22,8 @@ use crate::tape::{Out, Tape};
 use crate::vpa::classes as c;
 use crate::vpa::cut::Resets;
 use crate::scan::Scan;
-use crate::vpa::r#gen::{ASI, Automaton, CHECK, ERROR as NO_STEP, GRAMMAR, JOIN, SPECIAL, automaton};
+use crate::vpa::r#gen::{ASI, Automaton, CHECK, ERROR as NO_STEP, JOIN, SPECIAL};
+use crate::vpa::table;
 use oxc_span::Span;
 use std::sync::OnceLock;
 
@@ -69,8 +70,6 @@ struct Reset {
     to: [u16; 128],
 }
 
-/// The states by use, most used first, as `bin/order` found them for a grammar with as many states.
-const ORDER: &str = include_str!("vpa/order.txt");
 /// Where a state's row starts, in units. With 1 KB for every row, a class would find its entries of all rows in 4 of
 /// the 64 sets of the first cache. So the most used rows come first and lie one unit further apart.
 #[derive(Clone, Copy)]
@@ -106,17 +105,10 @@ struct Machine {
 fn machine() -> &'static Machine {
     static M: OnceLock<Machine> = OnceLock::new();
     M.get_or_init(|| {
-        let mut a = automaton(GRAMMAR);
-        a.repeat();
+        let mut a = table::natural();
         let n = a.steps.len();
-        let mut order: Vec<usize> = ORDER.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-        // Without a list for this very grammar everything works as well, only slower.
-        let hot = if order.first() == Some(&n) && std::env::var("NATURAL").is_err() { order.len() - 1 } else { 0 };
-        order[0] = 0;
-        order.truncate(hot + 1);
-        let mut seen = vec![false; n];
-        order.iter().for_each(|&s| seen[s] = true);
-        order.extend((0..n).filter(|&s| !seen[s]));
+        // Without an order everything works as well, only slower.
+        let (order, hot) = if std::env::var("NATURAL").is_err() { table::order(&a) } else { ((0..n).collect(), 0) };
         a = a.reorder(&order);
         let rows = Rows::new(n, hot + 1);
         let mut special = [(ERROR, 0); 128];
@@ -448,10 +440,11 @@ impl Auto {
                 sv(r.add(2 * (n + 1) + 32 * j), zero());
             }
             let kinds = t.padded_kinds();
-            // What only one of the languages has: a reserved word as a name got past the scan of TypeScript, and in
-            // JavaScript there are neither types nor functions without a body. `lack` has the parameter lists minus
-            // the bodies behind them.
+            // What only one of the languages has: a reserved word as a name got past the scan of TypeScript, where there are
+            // elements no type stands in front of an operand, and in JavaScript there are neither types nor functions without
+            // a body. `lack` has the parameter lists minus the bodies behind them.
             let (mut odd, mut lack, mut sum, mut before) = (zero(), zero(), 0i64, zero());
+            let tags = b(if t.jsx { 0xFF } else { 0 });
             for w in 0..words {
                 let mut m = 0u64;
                 for half in 0..2 {
@@ -468,7 +461,7 @@ impl Auto {
                         let fine = or(eq(x, b(k::KwConst)), eq(x, b(k::KwVoid)));
                         let op = or(or(eq(x, b(k::KwKeyof)), eq(x, b(k::KwUnique))), or(eq(x, b(k::KwInfer)), eq(x, b(k::KwReadonly))));
                         let ty = and(or(andnot(fine, word), op), eq(v, b(TREF)));
-                        odd = or(odd, or(name, ty));
+                        odd = or(odd, or(or(name, ty), and(eq(v, b(TASSERT)), tags)));
                     } else {
                         let y = sub(v, b(TREF));
                         odd = or(odd, eq(min(y, b(TCOND_C_X - TREF)), y));
@@ -485,7 +478,7 @@ impl Auto {
                 }
             }
             if unlikely(mask(odd) != 0) {
-                return Err(Stop(0, if TS { "a reserved word as a name" } else { "only in TypeScript" }));
+                return Err(Stop(0, if TS { "a reserved word as a name, or `<a>b` among elements" } else { "only in TypeScript" }));
             }
             sum += signed_sum(lack);
             let list = self.list.as_mut_ptr();
@@ -509,10 +502,11 @@ impl Auto {
                             matches!(t.kinds[i], k::KwBreak..=k::KwWith | k::KwKeyof | k::KwUnique | k::KwInfer | k::KwReadonly)
                                 && !matches!(t.kinds[i], k::KwConst | k::KwVoid)
                         }
+                        TASSERT => t.jsx,
                         _ => false,
                     };
                     if unlikely(bad) {
-                        return Err(Stop(i, "a reserved word as a name"));
+                        return Err(Stop(i, "a reserved word as a name, or `<a>b` among elements"));
                     }
                 } else {
                     if unlikely((TREF..=TCOND_C_X).contains(&x)) {
@@ -720,10 +714,10 @@ pub const PASSES: [&str; 6] = ["scan", "automaton", "marks", "ends", "far", "loo
 /// Ends up to this many tokens away are found by `ends`.
 const WINDOW: usize = crate::spans::K;
 
-/// Whether token `i` stands in the body of an interface or an object type, where no expression can go on.
+/// Whether token `i` stands in the body of an interface or an object type, where no expression can go on. Not known of one far away.
 #[cold]
 pub unsafe fn typed(role: *const u8, depth: *const u8, i: usize) -> bool {
-    unsafe { opener(depth, i, at!(depth, i - 1).wrapping_sub(1)).is_some_and(|o| matches!(at!(role, o), TOBJECT | IFACE_BODY)) }
+    unsafe { opener_from(depth, i.saturating_sub(1 << 12), i, at!(depth, i - 1).wrapping_sub(1)).is_some_and(|o| matches!(at!(role, o), TOBJECT | IFACE_BODY)) }
 }
 
 /// Makes `get` or `set` in front of token `i`, which the grammar read as the name of a member, an accessor. `None` if

@@ -10,15 +10,23 @@ use crate::lean::Nodes;
 use crate::roles::*;
 use crate::simd::*;
 use crate::tape::Out;
+use std::cell::Cell;
 
 struct Look<'a> {
     a: &'a View<'a>,
+    /// By depth, the last bracket that was looked for and its closer.
+    around: [Cell<(u32, u32)>; 256],
+    /// By depth, the last bracket `inside` looked for, and what it found: 1 and 2 for `await`, no or yes, 4 and 8 for `yield`.
+    known: [Cell<(u32, u8)>; 256],
+    /// What the looks have cost so far, in tokens or 32 of them at a time, and what they may.
+    work: Cell<usize>,
+    most: usize,
 }
 
 /// `list` holds the marked tokens in order, each with its reasons in the top four bits, `blocks` the blocks of a module
 /// that stand in no function and no other block, as entries.
 pub fn looks(a: &View, out: &mut Out, list: &mut [u32], blocks: &[u32]) -> Result<(), Stop> {
-    let p = Look { a };
+    let p = Look { a, around: [const { Cell::new((0, 0)) }; 256], known: [const { Cell::new((0, 0)) }; 256], work: Cell::new(0), most: 16 * a.t.n + 4096 };
     for &o in blocks {
         p.no_return(o as usize)?;
     }
@@ -44,7 +52,10 @@ pub fn looks(a: &View, out: &mut Out, list: &mut [u32], blocks: &[u32]) -> Resul
                 list[rest] = i as u32;
                 rest += 1;
             }
-            _ => p.first(i, out)?,
+            _ => {
+                p.first(i, out)?;
+                p.spend(i, 1)?;
+            }
         }
     }
     if do_seen {
@@ -69,6 +80,22 @@ pub fn looks(a: &View, out: &mut Out, list: &mut [u32], blocks: &[u32]) -> Resul
 }
 
 impl Look<'_> {
+    /// Some programs would take the square of their length, recursive descent has them faster.
+    fn spend(&self, i: usize, work: usize) -> Result<(), Stop> {
+        self.work.set(self.work.get() + work);
+        if self.work.get() > self.most { Err(Stop(i, "too many second looks")) } else { Ok(()) }
+    }
+    /// The opener of the frame token `i` stands in.
+    fn enclosing(&self, i: usize) -> Option<usize> {
+        let last = &self.around[self.a.frame(i) as usize];
+        let (o, end) = last.get();
+        if (o as usize) < i && i < end as usize {
+            return Some(o as usize);
+        }
+        let o = self.a.enclosing(i)?;
+        last.set((o as u32, self.a.closer(o) as u32));
+        Some(o)
+    }
     fn set(&self, i: usize, role: u8) {
         self.a.set(i, role);
     }
@@ -171,7 +198,7 @@ impl Look<'_> {
             }
             STATIC_BLOCK => self.no_return(a.entry(i).0),
             DEFAULT_CASE => {
-                if let Some(_) = a.before(i, a.frame(i), |r, _| eq(r, b(DEFAULT_CASE))) {
+                if let Some(_) = self.before(i, a.frame(i), |r, _| eq(r, b(DEFAULT_CASE))) {
                     return refuse("two defaults");
                 }
                 Ok(())
@@ -222,16 +249,19 @@ impl Look<'_> {
     fn second(&self, i: usize) -> Result<(), Stop> {
         let a = self.a;
         let yes = match a.role(i) {
-            DEFAULT => a.enclosing(i).is_some_and(|o| a.role(o) == OBJECT_TGT),
+            DEFAULT => self.enclosing(i).is_some_and(|o| a.role(o) == OBJECT_TGT),
             ELSE => {
                 // The nearest `if` before it in this frame whose statement ends here.
                 let d = a.frame(i);
                 let mut j = i;
                 loop {
-                    let Some(p) = a.before(j, d, |r, _| eq(r, b(IF))) else { break false };
-                    if a.role(p) == IF && a.stmt_end(a.closer(p + 1) + 1) == i {
+                    let Some(p) = self.before(j, d, |r, _| eq(r, b(IF))) else { break false };
+                    let start = a.closer(p + 1) + 1;
+                    let end = a.stmt_end(start);
+                    if end == i {
                         break true;
                     }
+                    self.spend(i, end - start + 1)?;
                     j = p;
                 }
             }
@@ -240,19 +270,70 @@ impl Look<'_> {
         if yes { Ok(()) } else { Err(Stop(i, "default, while or else")) }
     }
 
+    /// The nearest main token before token `i` in the frame at depth `d` that `hit` finds among roles and keys.
+    #[inline(always)]
+    fn before(&self, i: usize, d: u8, hit: impl Fn(V, V) -> V) -> Option<usize> {
+        // SAFETY: the lanes have room in front.
+        unsafe {
+            let mut end = self.a.entry(i).0;
+            loop {
+                self.work.set(self.work.get() + 1);
+                let front = ld(self.a.depth.add(end).sub(33));
+                // Outside the frame the search ends as well.
+                let out = eq(min(front, b(d.wrapping_sub(1))), front);
+                let out = if d == 0 { zero() } else { out };
+                let h = and(eq(front, b(d)), hit(ld(self.a.role.add(end).sub(32)), ld(self.a.key.add(end).sub(32))));
+                let m = mask(or(out, h));
+                if m != 0 {
+                    let j = end.checked_sub(m.leading_zeros() as usize + 1)?;
+                    return if self.a.front(j) == d { Some(self.a.token(j)) } else { None };
+                }
+                end = end.checked_sub(32)?;
+            }
+        }
+    }
+
     /// Whether `await` (or else `yield`) is an operator at token `i`.
-    fn inside(&self, mut i: usize, wait: bool) -> bool {
+    fn inside(&self, i: usize, wait: bool) -> bool {
+        // The brackets on the way out: what is found holds for everything in them as well.
+        let mut way = [(0u32, 0u8); 16];
+        let mut count = 0;
+        let yes = self.find_inside(i, wait, &mut way, &mut count);
+        for &(o, d) in &way[..count] {
+            let known = &self.known[d as usize];
+            let bits = if known.get().0 == o { known.get().1 } else { 0 };
+            known.set((o, bits | (1 + yes as u8) << if wait { 0 } else { 2 }));
+        }
+        yes
+    }
+    fn find_inside(&self, mut i: usize, wait: bool, way: &mut [(u32, u8); 16], count: &mut usize) -> bool {
         let a = self.a;
         let is_async = |head: usize| wait && head > 0 && a.role(head - 1) == ASYNC;
         // The parameters of the arrow at `j`.
         let head = |j: usize| if a.role(j - 1) == CLOSE { a.open(j - 1) } else { j - 1 };
         loop {
-            // An arrow function without braces around `i` in this frame? Not if a statement begins with `i`.
-            let near = if a.held(i) < 3 { None } else { a.before(i, a.frame(i), |r, key| or(eq(r, b(ARROW)), gt(b(3), and(key, b(15))))) };
+            // An arrow function without braces around `i` in this frame? Not if a statement begins with `i`, nor around the brackets of one.
+            let whole = a.held(i) < 3 || matches!(a.role(i), BLOCK | HEAD | FOR_HEAD | CATCH_HEAD | SWITCH_BODY);
+            let near = if whole { None } else { self.before(i, a.frame(i), |r, key| or(eq(r, b(ARROW)), gt(b(3), and(key, b(15))))) };
             if let Some(j) = near.filter(|&j| self.kind(j) == k::Arrow) {
-                return is_async(head(j));
+                let o = head(j);
+                self.work.set(self.work.get() + (j - o) / 32);
+                return is_async(o);
             }
-            let Some(o) = a.enclosing(i) else { return wait && a.t.module };
+            let Some(o) = self.enclosing(i) else { return wait && a.t.module };
+            // In the body of a class it depends on more.
+            if a.role(o) != CLASS_BODY {
+                let d = a.frame(i);
+                let (last, bits) = self.known[d as usize].get();
+                let bits = if last as usize == o { bits >> if wait { 0 } else { 2 } & 3 } else { 0 };
+                if bits != 0 {
+                    return bits == 2;
+                }
+                if *count < way.len() {
+                    way[*count] = (o as u32, d);
+                    *count += 1;
+                }
+            }
             match a.role(o) {
                 FNBODY if a.role(o - 1) == ARROW => return is_async(head(o - 1)),
                 FNBODY => return self.marked(a.open(o - 1), wait),
@@ -291,6 +372,7 @@ impl Look<'_> {
         let a = self.a;
         if matches!(a.role(start), ARRAY | OBJECT | ARRAY_TGT | OBJECT_TGT) && a.closer(start) == end - 1 {
             // Recursive descent reads the pattern again, now that it is known to be one.
+            self.spend(start, 4 * (end - start))?;
             if a.t.kinds[start..end].iter().any(|&x| x == k::KwAwait || x == k::KwYield) {
                 return Err(Stop(start, "await or yield in a pattern"));
             }
@@ -300,8 +382,9 @@ impl Look<'_> {
                 a.set(q, out.role[q]);
             }
             // `[...a = 1]`: the token behind the comma or bracket in front of a default.
-            for q in (start..end).filter(|&q| a.role(q) == DEFAULT && a.t.kinds[start..end].contains(&k::Ellipsis)) {
-                let first = a.before(q, a.frame(q), |_, key| eq(and(key, b(15)), b(2))).or(a.enclosing(q)).map_or(0, |j| j + 1);
+            let rest = a.t.kinds[start..end].contains(&k::Ellipsis);
+            for q in (start..end).filter(|&q| rest && a.role(q) == DEFAULT) {
+                let first = self.before(q, a.frame(q), |_, key| eq(and(key, b(15)), b(2))).or_else(|| a.enclosing(q)).map_or(0, |j| j + 1);
                 if a.role(first) == REST {
                     return Err(Stop(q, "default of a rest element"));
                 }
@@ -348,6 +431,7 @@ impl Look<'_> {
     fn no_return(&self, open: usize) -> Result<(), Stop> {
         let a = self.a;
         let end = a.closer_entry(open);
+        self.spend(a.token(open), (end - open) / 32)?;
         let mut i = open;
         while i < end {
             // SAFETY: the lane has room behind the last token.
@@ -355,16 +439,17 @@ impl Look<'_> {
                 let v = ld(a.role.add(i));
                 mask(or(eq(v, b(RETURN)), eq(v, b(FNBODY))))
             };
+            let m = if end - i < 32 { m & ((1 << (end - i)) - 1) } else { m };
             if m == 0 {
                 i += 32;
                 continue;
             }
             i += m.trailing_zeros() as usize;
             // SAFETY: as above.
-            if i < end && unsafe { *a.role.add(i) } == RETURN {
+            if unsafe { *a.role.add(i) } == RETURN {
                 return Err(Stop(a.token(i), "return outside of a function"));
             }
-            i = if i < end { a.closer_entry(i) + 1 } else { end };
+            i = a.closer_entry(i) + 1;
         }
         Ok(())
     }
@@ -395,7 +480,7 @@ impl Look<'_> {
         let a = self.a;
         let d = a.frame(i);
         let mixes = |j: usize| matches!(self.kind(j), k::PipePipe | k::AmpAmp);
-        let left = a.before(i, d, |_, key| gt(b(6), and(key, b(15))));
+        let left = self.before(i, d, |_, key| gt(b(6), and(key, b(15))));
         if left.is_some_and(mixes) || mixes(a.find(i + 1, d, 5)) {
             return Err(Stop(i, "?? next to || or &&"));
         }
@@ -409,6 +494,7 @@ impl Look<'_> {
             return Ok(());
         }
         let w = a.stmt_end(i + 1);
+        self.spend(i, w - i)?;
         if a.role(w) != WHILE {
             return Err(Stop(w, "do without while"));
         }

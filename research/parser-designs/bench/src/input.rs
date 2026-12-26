@@ -42,14 +42,17 @@ pub struct File {
 }
 impl File {
     pub fn load(path: &str) -> Option<Self> {
+        Self::read(path, None)
+    }
+    /// `module` saves finding that out, for which the file has to be lexed.
+    pub fn read(path: &str, module: Option<bool>) -> Option<Self> {
         let lang = Lang::of(path)?;
         let mut bytes = std::fs::read(path).ok()?;
         let len = bytes.len();
         bytes.resize(len + PAD, 0);
-        let module = !matches!(lang, Lang::Js | Lang::Jsx) || path.ends_with(".mjs");
         let minified = matches!(lang, Lang::Js) && len > 200 * (1 + bytes.iter().filter(|&&b| b == b'\n').count());
-        let mut file = File { path: path.to_string(), bytes, len, lang, module, minified };
-        file.module = file.module || file.has_module_syntax();
+        let mut file = File { path: path.to_string(), bytes, len, lang, module: false, minified };
+        file.module = module.unwrap_or_else(|| !matches!(lang, Lang::Js | Lang::Jsx) || path.ends_with(".mjs") || file.has_module_syntax());
         Some(file)
     }
 
@@ -79,7 +82,9 @@ impl File {
             match k[i] {
                 LParen | LBracket | LBrace | TemplateHead | TemplateHeadCooked => depth += 1,
                 RParen | RBracket | RBrace | TemplateTail | TemplateTailCooked => depth -= 1,
-                KwExport if depth == 0 && !(i > 0 && matches!(k[i - 1], Dot | OptionalChain)) => return true,
+                KwExport if depth == 0 && !(i > 0 && matches!(k[i - 1], Dot | OptionalChain)) => {
+                    return true;
+                }
                 KwImport if depth == 0 && !(i > 0 && matches!(k[i - 1], Dot | OptionalChain)) => {
                     if !matches!(k.get(i + 1), Some(LParen | Dot | Colon)) {
                         return true;
@@ -159,7 +164,7 @@ impl Tape {
     }
 }
 
-/// What a design is given: one file or a tape of several. Everything in here is ready before the clock starts.
+/// What a design is given: one file or a tape of several.
 #[derive(Clone, Copy)]
 pub struct View<'a> {
     pub src: &'a [u8],
@@ -172,6 +177,7 @@ pub struct View<'a> {
     pub tokens: Option<&'a Tokens>,
 }
 impl<'a> View<'a> {
+    /// Copies the kinds, since all designs but `descent` want room in front of them. The clock is running.
     pub fn file(file: &'a File, tokens: &'a Tokens, pad: &'a mut Vec<u8>) -> Self {
         let n = tokens.token_count();
         pad.clear();

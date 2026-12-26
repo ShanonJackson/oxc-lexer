@@ -28,3 +28,9 @@ lto = false
 codegen-units = 4
 debug = 1
 panic = "abort"
+
+# The tables of the automatons are made by build scripts.
+[profile.release.package.automaton]
+opt-level = 3
+[profile.release.package.joined]
+opt-level = 3

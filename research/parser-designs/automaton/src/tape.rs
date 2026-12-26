@@ -31,6 +31,14 @@ impl Out {
     }
 }
 
+/// Makes room for `n` entries; what was there is lost. The system hands out zeroed pages as they are touched, while `resize` would write
+/// all of them, for every file that is larger than those before.
+pub fn room<T: Clone + Default>(v: &mut Vec<T>, n: usize) {
+    if v.len() < n {
+        *v = vec![T::default(); n.max(2 * v.len())];
+    }
+}
+
 /// Lexes with a lexer that is kept between files, like a tool working on a project would.
 pub fn lex(input: &Input, tokens: &mut Tokens) {
     thread_local!(static LEXER: std::cell::RefCell<Lexer> = std::cell::RefCell::new(Lexer::new()));

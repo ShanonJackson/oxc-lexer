@@ -1,18 +1,22 @@
 //! All designs in one program. Each round lexes every file and parses it once, the way a tool reads a project; the designs take turns, and each is
 //! compared with the first one round by round, so that a machine that gets slower or faster does so for all of them.
 //!
+//! The lexer is timed for each design on its own: next to a parser that uses more of the caches it is slower.
+//!
 //! Do not measure a parser by parsing one small file in a loop: the branch predictor learns the file by heart, and recursive descent then looks up to
 //! 1.7 times as fast as it is.
 mod clock;
 mod designs;
 mod input;
-use clock::{cycles_per_tick, pin, processor, tick, ticks_per_ns};
+use clock::{clocked, cycles_per_tick, pin, processor, tick, ticks_per_ns};
 use designs::{Design, all};
 use input::{File, Lang, Tape, View, collect};
 use oxc_lexer::Tokens;
 
 const HELP: &str = "bench [options] <file or directory>...
   --check          compare all trees with that of recursive descent, token by token, instead of timing
+  --cold           lex and parse every file once in a new process, for every design and round: all memory is new, no branch is known
+  --between <KB>   read and write so much other memory in front of every tape, like a tool that does more with a file than parse it
   --rounds <n>     (default 9)
   --only <a,b>     only these designs; the first one is what the others are compared with
   --join <tokens>  put files together until a tape has that many tokens, for the designs that can read such tapes
@@ -22,6 +26,10 @@ const HELP: &str = "bench [options] <file or directory>...
 
 struct Options {
     check: bool,
+    cold: bool,
+    /// The number of a design: what a process started by `--cold` is told.
+    child: Option<usize>,
+    between: usize,
     rounds: usize,
     only: Vec<String>,
     join: usize,
@@ -33,12 +41,16 @@ struct Options {
 }
 
 fn options() -> Options {
-    let mut o = Options { check: false, rounds: 9, only: vec![], join: 0, tokens: 20_000_000, min: 0, max: usize::MAX, core: 3, paths: vec![] };
+    let mut o =
+        Options { check: false, cold: false, child: None, between: 0, rounds: 9, only: vec![], join: 0, tokens: 20_000_000, min: 0, max: usize::MAX, core: 3, paths: vec![] };
     let mut args = std::env::args().skip(1);
     let number = |v: Option<String>| -> usize { v.and_then(|v| v.replace('_', "").parse().ok()).unwrap_or_else(|| stop(HELP)) };
     while let Some(a) = args.next() {
         match a.as_str() {
             "--check" => o.check = true,
+            "--cold" => o.cold = true,
+            "--child" => o.child = Some(number(args.next())),
+            "--between" => o.between = number(args.next()),
             "--rounds" => o.rounds = number(args.next()).max(1),
             "--join" => o.join = number(args.next()),
             "--tokens" => o.tokens = number(args.next()),
@@ -50,7 +62,7 @@ fn options() -> Options {
             _ => o.paths.push(a),
         }
     }
-    if o.paths.is_empty() {
+    if o.paths.is_empty() && o.child.is_none() {
         stop(HELP);
     }
     o
@@ -67,11 +79,14 @@ fn main() {
     }
     let o = options();
     let pinned = pin(o.core);
+    if let Some(design) = o.child {
+        return child(design);
+    }
     let (cycles, ns) = (cycles_per_tick(), ticks_per_ns());
     println!("{}, {:.2} GHz{}", processor(), cycles * ns, if pinned { "" } else { ", not tied to a core" });
     let paths = collect(&o.paths);
     for (lang, minified) in Lang::ALL.into_iter().flat_map(|l| [(l, false), (l, true)]) {
-        let mut designs: Vec<Box<dyn Design>> = all().into_iter().filter(|d| d.takes(lang)).collect();
+        let mut designs: Vec<Box<dyn Design>> = all().into_iter().map(|make| make()).filter(|d| d.takes(lang)).collect();
         if !o.only.is_empty() {
             designs.retain(|d| o.only.iter().any(|n| n == d.name()));
             designs.sort_by_key(|d| o.only.iter().position(|n| n == d.name()));
@@ -110,10 +125,20 @@ fn main() {
             println!("({left_out} more files were not looked at, see --tokens)");
         }
         let most = lengths.iter().copied().max().unwrap().max(o.join) + files.len().min(o.join) + 16;
+        if o.cold {
+            let names: Vec<&str> = designs.iter().map(|d| d.name()).collect();
+            cold(&files, &names, &o, ns);
+            continue;
+        }
         for d in &mut designs {
             d.reserve(most);
         }
         if o.check {
+            // The plainest parser is the judge.
+            let judge = if lang == Lang::Js { "descent" } else { "descent-ts" };
+            if let Some(i) = designs.iter().position(|d| d.name() == judge) {
+                designs[..=i].rotate_right(1);
+            }
             check(&files, &mut designs, o.join, &lengths);
         } else {
             time(&files, &lengths, &mut designs, &o, cycles, ns);
@@ -148,11 +173,11 @@ fn check(files: &[File], designs: &mut [Box<dyn Design>], join: usize, lengths: 
     for f in files {
         f.lex(&mut tokens);
         let v = View::file(f, &tokens, &mut pad);
-        let ok = first.run(v).1;
+        let ok = first.run(v);
         refused += !ok as usize;
         let tree = if ok { first.tree(v) } else { Vec::new() };
         for (d, c) in others.iter_mut().zip(&mut counts) {
-            let taken = d.run(v).1;
+            let taken = d.run(v);
             c[4] += (taken && d.fell_back()) as usize;
             match (ok, taken) {
                 (true, true) => {
@@ -177,7 +202,16 @@ fn check(files: &[File], designs: &mut [Box<dyn Design>], join: usize, lengths: 
     }
     println!("  {:<17} refuses {refused}", first.name());
     for (d, c) in others.iter().zip(&counts) {
-        println!("  {:<17} same tree {}, different {}, accepts what {} refuses {}, refuses more {}; needed recursive descent {}", d.name(), c[0], c[1], first.name(), c[2], c[3], c[4]);
+        println!(
+            "  {:<17} same tree {}, different {}, accepts what {} refuses {}, refuses more {}; needed recursive descent {}",
+            d.name(),
+            c[0],
+            c[1],
+            first.name(),
+            c[2],
+            c[3],
+            c[4]
+        );
     }
     if join == 0 {
         return;
@@ -188,11 +222,18 @@ fn check(files: &[File], designs: &mut [Box<dyn Design>], join: usize, lengths: 
         let (mut same, mut wrong, mut apart) = (0, 0, 0);
         for g in groups(files, lengths, join) {
             let list: Vec<&File> = files[g.clone()].iter().collect();
-            let lexed: Vec<Tokens> = list.iter().map(|f| { let mut t = Tokens::new(); f.lex(&mut t); t }).collect();
+            let lexed: Vec<Tokens> = list
+                .iter()
+                .map(|f| {
+                    let mut t = Tokens::new();
+                    f.lex(&mut t);
+                    t
+                })
+                .collect();
             tape.fill(&list, &lexed);
             let v = View::tape(&tape);
             let fine = trees[g.clone()].iter().all(|t| t.is_some());
-            let taken = d.run(v).1;
+            let taken = d.run(v);
             if !taken {
                 apart += 1;
                 continue;
@@ -211,6 +252,8 @@ fn check(files: &[File], designs: &mut [Box<dyn Design>], join: usize, lengths: 
 }
 
 const SIZES: [usize; 4] = [6_000, 60_000, 600_000, usize::MAX];
+/// The lexer does the same in every round. One in which it takes so many times as long as at best was disturbed: there will be another.
+const DISTURBED: f64 = 1.07;
 
 fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &Options, cycles: f64, ns: f64) {
     let (mut tokens, mut pad) = (Tokens::new(), Vec::new());
@@ -221,7 +264,7 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
         f.lex(&mut tokens);
         let v = View::file(f, &tokens, &mut pad);
         for (d, fell) in designs.iter_mut().zip(&mut fell) {
-            *good &= d.run(v).1;
+            *good &= d.run(v);
             *fell += d.fell_back() as usize;
         }
     }
@@ -244,14 +287,21 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
     let mut lexed: Vec<Tokens> = (0..most).map(|_| Tokens::new()).collect();
     let mut tape = Tape::default();
     // By design, round and class of size.
-    let mut times = vec![vec![[0u64; SIZES.len()]; o.rounds]; designs.len()];
-    let mut lexing = Vec::new();
-    for round in 0..o.rounds {
+    let mut times: Vec<Vec<[u64; SIZES.len()]>> = vec![Vec::new(); designs.len()];
+    let mut lexing: Vec<Vec<f64>> = vec![Vec::new(); designs.len()];
+    let mut other = vec![1u8; o.between * 1024];
+    let mut round = 0;
+    let quiet = loop {
         for turn in 0..designs.len() {
             let at = (turn + round) % designs.len();
             let d = &mut designs[at];
+            times[at].push([0; SIZES.len()]);
             let mut lex = 0;
             for g in &groups {
+                for line in other.chunks_mut(64) {
+                    line[0] = line[0].wrapping_add(1);
+                }
+                std::hint::black_box(&mut other);
                 let t = tick();
                 for (&i, l) in g.iter().zip(&mut lexed) {
                     files[i].lex(l);
@@ -260,7 +310,7 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
                 if g.len() > 1 && d.joins_files() {
                     let list: Vec<&File> = g.iter().map(|&i| &files[i]).collect();
                     tape.fill(&list, &lexed);
-                    let (t, ok) = d.run(View::tape(&tape));
+                    let (t, ok) = clocked(|| d.run(View::tape(&tape)));
                     // By tokens, since nobody can say which file the time went to.
                     let all: usize = g.iter().map(|&i| lengths[i]).sum();
                     for &i in g {
@@ -271,31 +321,45 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
                     }
                 }
                 for (&i, l) in g.iter().zip(&lexed) {
-                    let (t, ok) = d.run(View::file(&files[i], l, &mut pad));
+                    let (t, ok) = clocked(|| d.run(View::file(&files[i], l, &mut pad)));
                     assert!(ok);
                     times[at][round][class(i)] += t;
                 }
             }
-            lexing.push(lex);
+            lexing[at].push(lex as f64);
         }
+        round += 1;
+        // How much longer than at best the lexer took in each round, the quietest rounds first.
+        let best: Vec<f64> = lexing.iter().map(|l| l.iter().copied().fold(f64::MAX, f64::min)).collect();
+        let mut loud: Vec<(f64, usize)> = (0..round).map(|r| (lexing.iter().zip(&best).map(|(l, b)| l[r] / b).fold(1.0, f64::max), r)).collect();
+        loud.sort_by(|a, b| a.0.total_cmp(&b.0));
+        loud.truncate(o.rounds);
+        if loud.len() == o.rounds && (loud[o.rounds - 1].0 <= DISTURBED || round == 4 * o.rounds) {
+            break loud;
+        }
+    };
+    if round > o.rounds {
+        println!("the {} quietest of {round} rounds count; in these the lexer took up to {:.2} times as long as at best", o.rounds, quiet[o.rounds - 1].0);
     }
-    lexing.sort_unstable();
+    let quiet: Vec<usize> = quiet.into_iter().map(|q| q.1).collect();
+    times.iter_mut().for_each(|t| *t = quiet.iter().map(|&r| t[r]).collect());
+    lexing.iter_mut().for_each(|l| *l = quiet.iter().map(|&r| l[r]).collect());
     let per = |ticks: f64, tokens: usize| ticks * cycles / tokens as f64;
-    let lexer = lexing[lexing.len() / 2] as f64;
+    let lexers: Vec<f64> = lexing.iter().map(|l| median(l.clone())).collect();
     let sums: Vec<Vec<f64>> = times.iter().map(|r| r.iter().map(|c| c.iter().sum::<u64>() as f64).collect()).collect();
-    println!("the lexer takes {:.1} cycles per token", per(lexer, total));
-    println!("\n  {:<17} {:>12} {:>9} {:>7}   {:<22} {:<15} {}", "", "cycles/token", "ns/token", "GB/s", "speed (10% to 90%)", "with the lexer", "fell back");
+    println!("the lexer takes {:.1} cycles per token", per(median(lexing.concat()), total));
+    println!("\n  {:<17} {:>12} {:>9} {:>7}   {:<22} {:<19} {}", "", "cycles/token", "ns/token", "GB/s", "speed (10% to 90%)", "lexer and parser", "fell back");
     for (at, d) in designs.iter().enumerate() {
         let mid = median(sums[at].clone());
         let r = ratios(&sums[0], &sums[at]);
         println!(
-            "  {:<17} {:>12.2} {:>9.2} {:>7.2}   {:<22} {:<15} {}",
+            "  {:<17} {:>12.2} {:>9.2} {:>7.2}   {:<22} {:<19} {}",
             d.name(),
             per(mid, total),
             mid / ns / total as f64,
             kept_bytes as f64 / (mid / ns),
             format!("{:.2}x ({:.2} to {:.2})", r.1, r.0, r.2),
-            format!("{:.1}, {:.2}x", per(mid + lexer, total), (median(sums[0].clone()) + lexer) / (mid + lexer)),
+            format!("{:.1} + {:.1}, {:.2}x", per(lexers[at], total), per(mid, total), (median(sums[0].clone()) + lexers[0]) / (mid + lexers[at])),
             fell[at]
         );
     }
@@ -323,6 +387,66 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
     println!();
     for d in designs.iter() {
         println!("  {:<17} {}", d.name(), d.about());
+    }
+}
+
+/// What a process started by `--cold` does: lexes and parses the files it is told of, one after the other, and prints how many ticks the lexer,
+/// creating the parser and parsing took.
+fn child(design: usize) {
+    let list = std::io::read_to_string(std::io::stdin()).unwrap();
+    let files: Vec<File> = list.lines().map(|l| l.split_once(' ').unwrap()).map(|(module, path)| File::read(path, Some(module == "module")).unwrap()).collect();
+    let (mut lexing, mut creating, mut parsing) = (0, 0, 0);
+    let mut tokens = Tokens::new();
+    let mut pad = Vec::new();
+    let mut parser: Option<(Box<dyn Design>, usize)> = None;
+    for f in &files {
+        let start = tick();
+        f.lex(&mut tokens);
+        let lexed = tick();
+        let n = tokens.token_count() + 16;
+        let (d, room) = parser.get_or_insert_with(|| (all()[design](), 0));
+        if *room < n {
+            *room = n.max(2 * *room);
+            d.reserve(*room);
+        }
+        creating += tick() - lexed;
+        lexing += lexed - start;
+        parsing += clocked(|| d.run(View::file(f, &tokens, &mut pad))).0;
+    }
+    println!("{lexing} {creating} {parsing}");
+}
+
+/// A tool that is started, reads every file once and ends. The files are in memory before the clock starts.
+fn cold(files: &[File], names: &[&str], o: &Options, ns: f64) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let everything: Vec<&str> = all().into_iter().map(|make| make().name()).collect();
+    let numbers: Vec<usize> = names.iter().map(|n| everything.iter().position(|e| e == n).unwrap()).collect();
+    let list: String = files.iter().map(|f| format!("{} {}\n", if f.module { "module" } else { "script" }, f.path)).collect();
+    let me = std::env::current_exe().unwrap();
+    let mut times = vec![vec![Vec::new(); 4]; names.len()];
+    for round in 0..o.rounds {
+        for turn in 0..names.len() {
+            let at = (turn + round) % names.len();
+            let mut p = Command::new(&me).args(["--child", &numbers[at].to_string(), "--core", &o.core.to_string()]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            p.stdin.take().unwrap().write_all(list.as_bytes()).unwrap();
+            let out = p.wait_with_output().unwrap();
+            let v: Vec<f64> = String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if v.len() != 3 {
+                stop(&format!("{} failed", names[at]));
+            }
+            for (t, x) in times[at].iter_mut().zip([v[0], v[1], v[2], v.iter().sum()]) {
+                t.push(x / ns / 1000.0);
+            }
+        }
+    }
+    println!("every file read once by each of {} new processes; microseconds", o.rounds);
+    println!("\n  {:<17} {:>10} {:>10} {:>10} {:>10}   {:<22} together", "", "lexer", "creating", "parsing", "together", "creating and parsing");
+    let work = |t: &Vec<Vec<f64>>| t[1].iter().zip(&t[2]).map(|(a, b)| a + b).collect::<Vec<_>>();
+    for (n, t) in names.iter().zip(&times) {
+        let v: Vec<f64> = t.iter().map(|t| median(t.clone())).collect();
+        let (r, whole) = (ratios(&work(&times[0]), &work(t)), ratios(&times[0][3], &t[3]));
+        println!("  {n:<17} {:>10.0} {:>10.0} {:>10.0} {:>10.0}   {:<22} {:.2}x", v[0], v[1], v[2], v[3], format!("{:.2}x ({:.2} to {:.2})", r.1, r.0, r.2), whole.1);
     }
 }
 

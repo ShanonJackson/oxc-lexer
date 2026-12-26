@@ -23,12 +23,11 @@ use crate::roles::*;
 use crate::scan::Scan;
 use crate::simd::*;
 use crate::spans::{Far, K as WINDOW};
-use crate::tape::{Out, Tape};
+use crate::tape::{Out, Tape, room};
 use crate::vpa::classes as c;
-use crate::vpa::cut::{Fixed, VARIES};
-use crate::vpa::r#gen::{ASI, CHECK, ERROR as NO_STEP, GRAMMAR, JOIN, SPECIAL, automaton};
+use crate::vpa::r#gen::{ASI, CHECK, JOIN, SPECIAL};
+use crate::vpa::table::{RESETS, Reset, STAY};
 use std::arch::asm;
-use std::sync::OnceLock;
 
 pub const STREAMS: usize = 8;
 /// Tokens per stream in a full chunk: an odd number of cache lines, so that the streams spread over the sets of the first cache.
@@ -47,18 +46,7 @@ const SLOT: usize = 448;
 const R: usize = 4096 + 64;
 /// The highest key that does not end what a token opens, plus one. The last `LAG` ones of the chunk before stand in front.
 const L: usize = R + 2 * ROOM + 64 * 6;
-const TABLE: usize = (L + ROOM + 64 * 3).next_multiple_of(4096);
-
-/// A state is kept as the distance of its row in cache lines. A row is one line longer than it has entries: at a distance of
-/// 1 KB a column would find its entries of all rows in 4 of the 64 sets of the first cache.
-const ROW: usize = c::COLS / 8 + 1;
-/// Two of the entries a row has to spare: a step that leads nowhere, and which of the `resets` its state has.
-const STAY: usize = c::COLS;
-const RESETS: usize = c::COLS + 1;
-/// States that have a row. All others lead to the error state: they are the last ones in the order of use.
-pub const ROWS: usize = (1 << 16) / ROW;
-/// The states by use, most used first, as `bin/order` found them for a grammar with as many states.
-const ORDER: &str = include_str!("vpa/order.txt");
+const HOT: usize = L + ROOM + 64 * 3;
 
 const MAX_TOKENS: usize = 1 << 23;
 /// Bytes between the lanes of the file, not a multiple of 4096 so that they do not compete for the same cache sets.
@@ -66,117 +54,41 @@ const STRIDE: usize = MAX_TOKENS + 64 * 37;
 const FRONT: usize = 64;
 const BACK: usize = 256;
 
-/// What a class fixes the state to, wherever a frame can get to from some state.
-#[repr(align(64))]
-struct Reset {
-    cols: [u8; 16],
-    rows: [u8; 16],
-    to: [u16; c::COLS],
+// What `build.rs` made of the grammar: `START`, `SPECIALS`, the table and the resets, see `vpa::table`.
+include!(concat!(env!("OUT_DIR"), "/small.rs"));
+#[repr(C, align(4096))]
+struct Pages<B: ?Sized>(B);
+static STEPS: &Pages<[u8]> = &Pages(*include_bytes!(concat!(env!("OUT_DIR"), "/steps.bin")));
+static FIXED: &Pages<[u8]> = &Pages(*include_bytes!(concat!(env!("OUT_DIR"), "/resets.bin")));
+/// By state and class: state of this frame, state of the frame a bracket opens, role and level.
+#[inline(always)]
+fn steps() -> *const u64 {
+    STEPS.0.as_ptr().cast()
+}
+#[inline(always)]
+fn resets() -> *const Reset {
+    FIXED.0.as_ptr().cast()
 }
 
-struct Machine {
-    /// By state and class: state of this frame, state of the frame a bracket opens, role and level.
-    table: Vec<u64>,
-    start: [u16; 2],
-    /// Role and reasons of the raw roles from `SPECIAL` on.
-    special: [(u8, u8); 128],
-    resets: Vec<Reset>,
-}
-
-fn machine() -> &'static Machine {
-    static M: OnceLock<Machine> = OnceLock::new();
-    M.get_or_init(|| {
-        let mut a = automaton(GRAMMAR);
-        a.repeat();
-        let n = a.steps.len();
-        let mut order: Vec<usize> = ORDER.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-        if order.first() != Some(&n) {
-            order = vec![0];
-        }
-        order[0] = 0;
-        let mut seen = vec![false; n];
-        order.iter().for_each(|&s| seen[s] = true);
-        order.extend((0..n).filter(|&s| !seen[s]));
-        a = a.reorder(&order);
-        let rows = n.min(ROWS);
-        let row = |s: u16| if (s as usize) < rows { s * ROW as u16 } else { 0 };
-        let mut special = [(ERROR, 0); 128];
-        special[..a.special.len()].copy_from_slice(&a.special);
-        let mut table = vec![0u64; rows * ROW * 8];
-        for s in 0..rows {
-            for x in 0..c::COLS {
-                let e = a.steps[s][x];
-                let (here, below) = if c::OPENERS.contains(&(x as u8)) { (e.cont, e.next) } else { (e.next, 0) };
-                let role = match e.role {
-                    NO_STEP => {
-                        table[s * ROW * 8 + x] = (NO_STEP as u64) << 32;
-                        continue;
-                    }
-                    r if r >= SPECIAL as u16 => special[(r - SPECIAL as u16) as usize].0,
-                    r => r as u8,
-                };
-                // Without a row there is no way on. Openers fail at what they lead to.
-                let level = c::level(x as u8, role) | (14 - c::bound(x as u8, role)) << 4;
-                table[s * ROW * 8 + x] = row(here) as u64 | (row(below) as u64) << 16 | (e.role as u64) << 32 | (level as u64) << 40;
-            }
-        }
-        // Behind an error nothing is a step.
-        table[..c::COLS].fill((NO_STEP as u64) << 32);
-        let fixed = Fixed::new(&a);
-        let resets = fixed
-            .tables
-            .iter()
-            .map(|t| {
-                let mut r = Reset { cols: [0; 16], rows: [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0], to: [0; c::COLS] };
-                for x in 0..c::COLS {
-                    if t[x] < VARIES {
-                        r.cols[x % 16] |= 1 << (x / 16);
-                        r.to[x] = row(t[x]);
-                    }
-                }
-                r
-            })
-            .collect();
-        for s in 0..rows {
-            table[s * ROW * 8 + STAY] = row(s as u16) as u64;
-            table[s * ROW * 8 + RESETS] = fixed.of[s] as u64;
-        }
-        Machine { table, start: a.starts.map(row), special, resets }
-    })
-}
-
-/// Asks for huge pages, which only Linux has to be asked for.
-#[cfg(target_os = "linux")]
-fn huge(p: *mut u8, size: usize) {
-    unsafe extern "C" {
-        fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
-    }
-    // SAFETY: advice changes no contents.
-    unsafe {
-        madvise(p, size, 14);
-    }
-}
-#[cfg(not(target_os = "linux"))]
-fn huge(_: *mut u8, _: usize) {}
-
-const HUGE: usize = 1 << 21;
-/// Memory that is zero at first and lies on huge pages if the system has some.
-struct Block(*mut u8, usize);
+const PAGE: usize = 4096;
+/// Memory that is zero at first. It is asked for without an alignment, because then the system hands out zeroed pages as they are touched;
+/// with one all of it would be written for every new parser, 32 MB. The bytes that have to be skipped are kept.
+struct Block(*mut u8, usize, std::alloc::Layout);
 impl Block {
     fn new(size: usize) -> Self {
-        let size = size.next_multiple_of(HUGE);
-        let layout = std::alloc::Layout::from_size_align(size, HUGE).unwrap();
+        let layout = std::alloc::Layout::from_size_align(size + PAGE, 16).unwrap();
         // SAFETY: the layout is not empty.
         let p = unsafe { std::alloc::alloc_zeroed(layout) };
         assert!(!p.is_null());
-        huge(p, size);
-        Self(p, size)
+        let skip = p.align_offset(PAGE);
+        // SAFETY: there is a page more than was asked for.
+        Self(unsafe { p.add(skip) }, skip, layout)
     }
 }
 impl Drop for Block {
     fn drop(&mut self) {
-        // SAFETY: allocated in `new` with the same layout.
-        unsafe { std::alloc::dealloc(self.0, std::alloc::Layout::from_size_align(self.1, HUGE).unwrap()) }
+        // SAFETY: allocated in `new` with this layout.
+        unsafe { std::alloc::dealloc(self.0.sub(self.1), self.2) }
     }
 }
 
@@ -194,11 +106,10 @@ struct State {
 }
 
 pub struct Engine {
-    /// Stacks, the windows of the chunk, the table.
+    /// Stacks and the windows of the chunk.
     hot: Block,
     /// Class, depth behind, key and span of every token of the file.
     out: Block,
-    m: &'static Machine,
     far: Far,
     list: Vec<u32>,
     later: Vec<u32>,
@@ -226,14 +137,9 @@ macro_rules! at { ($p:expr, $i:expr) => { *$p.add($i) }; }
 
 impl Default for Engine {
     fn default() -> Self {
-        let m = machine();
-        let hot = Block::new(TABLE + m.table.len() * 8);
-        // SAFETY: the table fits behind the windows.
-        unsafe { hot.0.add(TABLE).cast::<u64>().copy_from_nonoverlapping(m.table.as_ptr(), m.table.len()) };
         Self {
-            hot,
+            hot: Block::new(HOT),
             out: Block::new(FRONT + 4 * STRIDE + BACK),
-            m,
             far: Far::default(),
             list: vec![0; ROOM + 64],
             later: Vec::new(),
@@ -257,10 +163,9 @@ pub const PASSES: [&str; 7] = ["scan", "cuts", "automaton", "split", "ends", "fa
 
 impl Engine {
     pub fn reserve(&mut self, n: usize) {
-        if self.later.len() < n + 128 {
-            self.later.resize(n + 128, 0);
-        }
+        room(&mut self.later, n + 128);
         self.far.reserve(n + 128);
+        self.scan.reserve(n);
     }
     fn class(&self) -> *mut u8 {
         // SAFETY: inside the block, as all below.
@@ -300,7 +205,7 @@ impl Engine {
             self.scan.run(t, self.class(), self.depth())?;
             mark(1);
             let hot = self.hot.0;
-            *hot.cast::<u16>() = self.m.start[!t.module as usize];
+            *hot.cast::<u16>() = START[!t.module as usize];
             let mut s = self.begin();
             let all = t.n + 1;
             let mut base = 0;
@@ -396,14 +301,14 @@ impl Engine {
             // Streams that are done go on where the next one began, and write the same once more.
             let most = (0..streams).map(|j| at[j + 1] - at[j]).max().unwrap_or(0).next_multiple_of(4);
             if last {
-                kernel(hot, lanes, hot.add(R), &at, most);
+                kernel(hot, steps(), lanes, hot.add(R), &at, most);
             } else {
                 // The next chunk goes on with the stack of the last stream as it is at the end of this one.
                 let (from, own) = (at[streams - 1], n - at[streams - 1]);
                 let first = own.min(most) / 4 * 4;
-                kernel(hot, lanes, hot.add(R), &at, first);
+                kernel(hot, steps(), lanes, hot.add(R), &at, first);
                 let stack = hot.add((streams - 1) * SLOT).cast::<[u8; SLOT]>().read_unaligned();
-                kernel(hot, lanes.add(first), hot.add(R + 2 * first), &at, most - first);
+                kernel(hot, steps(), lanes.add(first), hot.add(R + 2 * first), &at, most - first);
                 hot.cast::<[u8; SLOT]>().write_unaligned(stack);
                 for q in from + first..n {
                     one(hot, lanes, 0, q);
@@ -453,7 +358,7 @@ impl Engine {
             let (cl, dl) = (self.class(), self.depth());
             let slots = hot.add(j * SLOT).cast::<u16>();
             let known = hot.add((j - 1) * SLOT).cast::<u16>();
-            let table = hot.add(TABLE).cast::<u64>();
+            let table = steps();
             // The openers between the cuts whose brackets are open in front of `p`.
             let mut openers = [std::mem::MaybeUninit::<usize>::uninit(); 256];
             let openers = openers.as_mut_ptr().cast::<usize>();
@@ -495,7 +400,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     unsafe fn walk(&self, cl: *const u8, dl: *const u8, table: *const u64, s: usize, from: usize, to: usize, d: u8) -> usize {
         unsafe {
-            let reset = self.m.resets.get_unchecked(*table.add(s * 8 + RESETS) as usize);
+            let reset = &*resets().add(*table.add(s * 8 + RESETS) as usize);
             // The tokens of this frame in the block in front of `end`, which is behind token `from`.
             let frame = |end: usize| {
                 let old = (from + 32).saturating_sub(end);
@@ -546,6 +451,7 @@ impl Engine {
             let (depth, key, role) = (self.depth(), self.key(), out.role.as_mut_ptr());
             let kinds = t.padded_kinds();
             let (mut odd, mut lack, mut last) = (zero(), zero(), s.last);
+            let tags = b(if t.jsx { 0xFF } else { 0 });
             let words = (to - base).div_ceil(64);
             for w in 0..words {
                 let mut m = 0u64;
@@ -553,8 +459,9 @@ impl Engine {
                     let i = base + 64 * w + 32 * half;
                     let v = self.lanes(hot, depth, key, i, i - base);
                     sv(role.add(i), v);
-                    // What only one of the languages has: a reserved word as a name got past the scan of TypeScript, and in
-                    // JavaScript there are neither types nor functions without a body.
+                    // What only one of the languages has: a reserved word as a name got past the scan of TypeScript, where there are
+                    // elements no type stands in front of an operand, and in JavaScript there are neither types nor functions without
+                    // a body.
                     if TS {
                         let x = ld(kinds.add(i));
                         let y = sub(x, b(k::KwBreak));
@@ -563,7 +470,7 @@ impl Engine {
                         let fine = or(eq(x, b(k::KwConst)), eq(x, b(k::KwVoid)));
                         let op = or(or(eq(x, b(k::KwKeyof)), eq(x, b(k::KwUnique))), or(eq(x, b(k::KwInfer)), eq(x, b(k::KwReadonly))));
                         let ty = and(or(andnot(fine, word), op), eq(v, b(TREF)));
-                        odd = or(odd, or(name, ty));
+                        odd = or(odd, or(or(name, ty), and(eq(v, b(TASSERT)), tags)));
                     } else {
                         let y = sub(v, b(TREF));
                         odd = or(odd, eq(min(y, b(TCOND_C_X - TREF)), y));
@@ -581,7 +488,7 @@ impl Engine {
             }
             s.last = last;
             if unlikely(mask(odd) != 0) {
-                return Err(Stop(base, if TS { "a reserved word as a name" } else { "only in TypeScript" }));
+                return Err(Stop(base, if TS { "a reserved word as a name, or `<a>b` among elements" } else { "only in TypeScript" }));
             }
             s.lack += signed_sum(lack);
             // What stands behind the end of file is none of its tokens.
@@ -595,7 +502,7 @@ impl Engine {
             for e in 0..count {
                 let i = base + at!(list, e) as usize;
                 let raw = at!(role, i);
-                let (x, why) = *self.m.special.get_unchecked((raw - SPECIAL) as usize);
+                let (x, why) = *SPECIALS.get_unchecked((raw - SPECIAL) as usize);
                 if unlikely(x == ERROR) {
                     return Err(Stop(i, "no such step"));
                 }
@@ -609,10 +516,11 @@ impl Engine {
                             matches!(t.kinds[i], k::KwBreak..=k::KwWith | k::KwKeyof | k::KwUnique | k::KwInfer | k::KwReadonly)
                                 && !matches!(t.kinds[i], k::KwConst | k::KwVoid)
                         }
+                        TASSERT => t.jsx,
                         _ => false,
                     };
                     if unlikely(bad) {
-                        return Err(Stop(i, "a reserved word as a name"));
+                        return Err(Stop(i, "a reserved word as a name, or `<a>b` among elements"));
                     }
                 } else {
                     if unlikely((TREF..=TCOND_C_X).contains(&x)) {
@@ -902,7 +810,7 @@ unsafe fn one(b: *mut u8, p: *const u8, stream: usize, q: usize) {
         let x = *p.add(q) as usize;
         let slot = b.add(stream * SLOT + 2 * d);
         let s = slot.cast::<u16>().read_unaligned() as usize;
-        let e = *b.add(TABLE).cast::<u64>().add(8 * s + x);
+        let e = *steps().add(8 * s + x);
         slot.cast::<u32>().write_unaligned(e as u32);
         b.add(R + 2 * q).cast::<u16>().write_unaligned((e >> 32) as u16);
     }
@@ -910,56 +818,56 @@ unsafe fn one(b: *mut u8, p: *const u8, stream: usize, q: usize) {
 /// Two steps of stream `J`, whose tokens lie `o` behind those of the first; roles are stored together. `p` and `r` point to the
 /// class and the role of the first stream's next token, `U` tokens are done since then.
 #[inline(always)]
-unsafe fn two<const J: usize, const U: usize>(b: *mut u8, p: *const u8, r: *mut u8, o: usize) {
+unsafe fn two<const J: usize, const U: usize>(b: *mut u8, t: *const u64, p: *const u8, r: *mut u8, o: usize) {
     unsafe {
         asm!(
             "movzx {d:e}, byte ptr [{p} + {o} + {d0}]",
             "movzx {c:e}, byte ptr [{p} + {o} + {c0}]",
             "movzx {s:e}, word ptr [{b} + 2*{d} + {sm}]",
             "lea {c:e}, [{c} + 8*{s}]",
-            "mov {s:r}, qword ptr [{b} + 8*{c} + {tm}]",
+            "mov {s:r}, qword ptr [{t} + 8*{c}]",
             "mov dword ptr [{b} + 2*{d} + {sm}], {s:e}",
             "movzx {d:e}, byte ptr [{p} + {o} + {d0} + 1]",
             "movzx {c:e}, byte ptr [{p} + {o} + {c0} + 1]",
             "shr {s:r}, 32",
             "movzx {x:e}, word ptr [{b} + 2*{d} + {sm}]",
             "lea {c:e}, [{c} + 8*{x}]",
-            "mov {x:r}, qword ptr [{b} + 8*{c} + {tm}]",
+            "mov {x:r}, qword ptr [{t} + 8*{c}]",
             "mov dword ptr [{b} + 2*{d} + {sm}], {x:e}",
             "shr {x:r}, 16",
             "mov {x:x}, {s:x}",
             "mov dword ptr [{r} + 2*{o} + {r0}], {x:e}",
-            b = in(reg) b, p = in(reg) p, r = in(reg) r, o = in(reg) o,
+            b = in(reg) b, t = in(reg) t, p = in(reg) p, r = in(reg) r, o = in(reg) o,
             d = out(reg) _, c = out(reg) _, s = out(reg) _, x = out(reg) _,
-            d0 = const STRIDE + U - 1, c0 = const U, sm = const J * SLOT, r0 = const 2 * U, tm = const TABLE,
+            d0 = const STRIDE + U - 1, c0 = const U, sm = const J * SLOT, r0 = const 2 * U,
             options(nostack)
         );
     }
 }
 /// `two` for the first stream.
 #[inline(always)]
-unsafe fn first<const U: usize>(b: *mut u8, p: *const u8, r: *mut u8) {
+unsafe fn first<const U: usize>(b: *mut u8, t: *const u64, p: *const u8, r: *mut u8) {
     unsafe {
         asm!(
             "movzx {d:e}, byte ptr [{p} + {d0}]",
             "movzx {c:e}, byte ptr [{p} + {c0}]",
             "movzx {s:e}, word ptr [{b} + 2*{d}]",
             "lea {c:e}, [{c} + 8*{s}]",
-            "mov {s:r}, qword ptr [{b} + 8*{c} + {tm}]",
+            "mov {s:r}, qword ptr [{t} + 8*{c}]",
             "mov dword ptr [{b} + 2*{d}], {s:e}",
             "movzx {d:e}, byte ptr [{p} + {d0} + 1]",
             "movzx {c:e}, byte ptr [{p} + {c0} + 1]",
             "shr {s:r}, 32",
             "movzx {x:e}, word ptr [{b} + 2*{d}]",
             "lea {c:e}, [{c} + 8*{x}]",
-            "mov {x:r}, qword ptr [{b} + 8*{c} + {tm}]",
+            "mov {x:r}, qword ptr [{t} + 8*{c}]",
             "mov dword ptr [{b} + 2*{d}], {x:e}",
             "shr {x:r}, 16",
             "mov {x:x}, {s:x}",
             "mov dword ptr [{r} + {r0}], {x:e}",
-            b = in(reg) b, p = in(reg) p, r = in(reg) r,
+            b = in(reg) b, t = in(reg) t, p = in(reg) p, r = in(reg) r,
             d = out(reg) _, c = out(reg) _, s = out(reg) _, x = out(reg) _,
-            d0 = const STRIDE + U - 1, c0 = const U, r0 = const 2 * U, tm = const TABLE,
+            d0 = const STRIDE + U - 1, c0 = const U, r0 = const 2 * U,
             options(nostack)
         );
     }
@@ -968,17 +876,17 @@ unsafe fn first<const U: usize>(b: *mut u8, p: *const u8, r: *mut u8) {
 macro_rules! streams {
     ($name:ident $($j:literal)*) => {
         #[inline(never)]
-        unsafe fn $name(b: *mut u8, p: *const u8, r: *mut u8, at: &[usize; STREAMS + 1], n: usize) {
+        unsafe fn $name(b: *mut u8, t: *const u64, p: *const u8, r: *mut u8, at: &[usize; STREAMS + 1], n: usize) {
             unsafe {
                 let (mut p, mut r) = (p, r);
                 let end = p.add(n);
                 #[allow(unused_variables)]
                 let at = *at;
                 while p != end {
-                    first::<0>(b, p, r);
-                    $(two::<$j, 0>(b, p, r, at[$j]);)*
-                    first::<2>(b, p, r);
-                    $(two::<$j, 2>(b, p, r, at[$j]);)*
+                    first::<0>(b, t, p, r);
+                    $(two::<$j, 0>(b, t, p, r, at[$j]);)*
+                    first::<2>(b, t, p, r);
+                    $(two::<$j, 2>(b, t, p, r, at[$j]);)*
                     p = p.add(4);
                     r = r.add(8);
                 }
@@ -994,7 +902,7 @@ streams!(run5 1 2 3 4);
 streams!(run6 1 2 3 4 5);
 streams!(run7 1 2 3 4 5 6);
 streams!(run8 1 2 3 4 5 6 7);
-type Kernel = unsafe fn(*mut u8, *const u8, *mut u8, &[usize; STREAMS + 1], usize);
+type Kernel = unsafe fn(*mut u8, *const u64, *const u8, *mut u8, &[usize; STREAMS + 1], usize);
 static KERNELS: [Kernel; STREAMS] = [run1, run2, run3, run4, run5, run6, run7, run8];
 
 const _: () = assert!(STREAMS * SLOT <= 4096 && SLOT >= 2 * (MAX_DEPTH as usize + 8));

@@ -1,5 +1,4 @@
-//! One adapter per design. What a design needs besides the lexer's lanes is made before the clock starts.
-use crate::clock::clocked;
+//! One adapter per design.
 use crate::input::{Lang, View};
 
 /// Name of a token's role, and its link if it has one.
@@ -14,9 +13,9 @@ pub trait Design {
         false
     }
     fn reserve(&mut self, n: usize);
-    /// The time in ticks, and whether the input is accepted. Files that an automaton gives up on are read again by recursive descent, which
-    /// counts.
-    fn run(&mut self, v: View) -> (u64, bool);
+    /// Whether the input is accepted. This is what the clock measures: whatever a design needs besides the lexer's lanes is made in here, and
+    /// files that an automaton gives up on are read again by recursive descent.
+    fn run(&mut self, v: View) -> bool;
     /// Whether that happened to the last file.
     fn fell_back(&self) -> bool {
         false
@@ -25,20 +24,23 @@ pub trait Design {
     fn tree(&mut self, v: View) -> Vec<Node>;
 }
 
-pub fn all() -> Vec<Box<dyn Design>> {
+/// How each of them is made. The first one that knows a language is what the others are compared with.
+pub fn all() -> Vec<fn() -> Box<dyn Design>> {
     vec![
-        Box::<Descent>::default(),
-        Box::<DescentTs>::default(),
-        Box::<Threaded>::default(),
+        || Box::<DescentSimd>::default(),
+        || Box::<DescentSimdTs>::default(),
+        || Box::<Descent>::default(),
+        || Box::<DescentTs>::default(),
+        || Box::<Threaded>::default(),
         #[cfg(feature = "unstable")]
-        Box::<ThreadedNightly>::default(),
+        || Box::<ThreadedNightly>::default(),
         #[cfg(feature = "unstable")]
-        Box::<ThreadedTs>::default(),
-        Box::<Pda>::default(),
-        Box::new(Joined::new("joined", false)),
-        Box::new(Joined::new("joined-lazy", true)),
-        Box::new(Automaton::new("automaton", true)),
-        Box::new(Automaton::new("automaton-lazy", false)),
+        || Box::<ThreadedTs>::default(),
+        || Box::<Pda>::default(),
+        || Box::new(Joined::new("joined", false)),
+        || Box::new(Joined::new("joined-lazy", true)),
+        || Box::new(Automaton::new("automaton", true)),
+        || Box::new(Automaton::new("automaton-lazy", false)),
     ]
 }
 
@@ -55,6 +57,35 @@ fn descent_tree(n: usize, role: &[u8], link: &[u32]) -> Vec<Node> {
         .collect()
 }
 
+pub struct DescentSimd(descent::rs::Rs, descent::tape::Out);
+impl Default for DescentSimd {
+    fn default() -> Self {
+        Self(Default::default(), descent::tape::Out::with_len(0))
+    }
+}
+impl Design for DescentSimd {
+    fn name(&self) -> &'static str {
+        "descent-simd"
+    }
+    fn about(&self) -> &'static str {
+        "recursive descent on classes from a pass with SIMD, with a loop per bracket: functions that call each other, stable Rust"
+    }
+    fn takes(&self, lang: Lang) -> bool {
+        lang == Lang::Js
+    }
+    fn reserve(&mut self, n: usize) {
+        self.0.reserve(n);
+        self.1 = descent::tape::Out::with_len(n);
+    }
+    fn run(&mut self, v: View) -> bool {
+        let t = descent_tape(&v);
+        self.0.parse(&t, &mut self.1).is_ok()
+    }
+    fn tree(&mut self, v: View) -> Vec<Node> {
+        descent_tree(v.n, &self.1.role, &self.1.link)
+    }
+}
+
 pub struct Descent(descent::tape::Out);
 impl Default for Descent {
     fn default() -> Self {
@@ -66,7 +97,7 @@ impl Design for Descent {
         "descent"
     }
     fn about(&self) -> &'static str {
-        "recursive descent with a table of binding powers"
+        "recursive descent on the lexer's tokens as they are, with a function per rule and a table of binding powers"
     }
     fn takes(&self, lang: Lang) -> bool {
         lang == Lang::Js
@@ -74,9 +105,9 @@ impl Design for Descent {
     fn reserve(&mut self, n: usize) {
         self.0 = descent::tape::Out::with_len(n);
     }
-    fn run(&mut self, v: View) -> (u64, bool) {
+    fn run(&mut self, v: View) -> bool {
         let t = descent_tape(&v);
-        clocked(|| descent::rd::parse(&t, &mut self.0).is_ok())
+        descent::rd::parse(&t, &mut self.0).is_ok()
     }
     fn tree(&mut self, v: View) -> Vec<Node> {
         descent_tree(v.n, &self.0.role, &self.0.link)
@@ -107,6 +138,35 @@ fn automaton_tree(n: usize, role: &[u8], link: impl Fn(usize) -> usize) -> Vec<N
         .collect()
 }
 
+pub struct DescentSimdTs(automaton::rst::Rst, automaton::tape::Out);
+impl Default for DescentSimdTs {
+    fn default() -> Self {
+        Self(Default::default(), automaton::tape::Out::with_len(0))
+    }
+}
+impl Design for DescentSimdTs {
+    fn name(&self) -> &'static str {
+        "descent-simd-ts"
+    }
+    fn about(&self) -> &'static str {
+        "the same for JavaScript, JSX and TypeScript"
+    }
+    fn takes(&self, _: Lang) -> bool {
+        true
+    }
+    fn reserve(&mut self, n: usize) {
+        self.0.reserve(n);
+        self.1 = automaton::tape::Out::with_len(n);
+    }
+    fn run(&mut self, v: View) -> bool {
+        let t = automaton_tape(&v);
+        self.0.parse(&t, &mut self.1).is_ok()
+    }
+    fn tree(&mut self, v: View) -> Vec<Node> {
+        automaton_tree(v.n, &self.1.role, |i| self.1.link[i] as usize)
+    }
+}
+
 pub struct DescentTs(automaton::tape::Out);
 impl Default for DescentTs {
     fn default() -> Self {
@@ -118,7 +178,7 @@ impl Design for DescentTs {
         "descent-ts"
     }
     fn about(&self) -> &'static str {
-        "the same for JavaScript, JSX and TypeScript"
+        "`descent` for JavaScript, JSX and TypeScript"
     }
     fn takes(&self, _: Lang) -> bool {
         true
@@ -126,9 +186,9 @@ impl Design for DescentTs {
     fn reserve(&mut self, n: usize) {
         self.0 = automaton::tape::Out::with_len(n);
     }
-    fn run(&mut self, v: View) -> (u64, bool) {
+    fn run(&mut self, v: View) -> bool {
         let t = automaton_tape(&v);
-        clocked(|| automaton::rdt::parse(&t, &mut self.0).is_ok())
+        automaton::rdt::parse(&t, &mut self.0).is_ok()
     }
     fn tree(&mut self, v: View) -> Vec<Node> {
         automaton_tree(v.n, &self.0.role, |i| self.0.link[i] as usize)
@@ -150,13 +210,13 @@ impl Design for Threaded {
     fn reserve(&mut self, n: usize) {
         self.0.reserve(n);
     }
-    fn run(&mut self, v: View) -> (u64, bool) {
+    fn run(&mut self, v: View) -> bool {
         // Its lanes have a fixed size.
         if v.n > self.1.room() {
-            return (0, false);
+            return false;
         }
         let t = threaded::tape::Tape::new(v.src, v.tokens.unwrap(), v.module);
-        clocked(|| self.0.parse(&t, &mut self.1).is_ok())
+        self.0.parse(&t, &mut self.1).is_ok()
     }
     fn tree(&mut self, v: View) -> Vec<Node> {
         use threaded::roles::{HAS_LINK, NAMES, NORM};
@@ -193,9 +253,9 @@ impl Design for ThreadedNightly {
         self.0.reserve(n);
         self.1 = descent::tape::Out::with_len(n);
     }
-    fn run(&mut self, v: View) -> (u64, bool) {
+    fn run(&mut self, v: View) -> bool {
         let t = descent_tape(&v);
-        clocked(|| self.0.parse(&t, &mut self.1).is_ok())
+        self.0.parse(&t, &mut self.1).is_ok()
     }
     fn tree(&mut self, v: View) -> Vec<Node> {
         descent_tree(v.n, &self.1.role, &self.1.link)
@@ -220,10 +280,10 @@ impl Design for ThreadedTs {
         self.0.reserve(n);
         self.1 = threaded_ts::tape::Out::with_len(n);
     }
-    fn run(&mut self, v: View) -> (u64, bool) {
+    fn run(&mut self, v: View) -> bool {
         let a = automaton_tape(&v);
         let t = threaded_ts::tape::Tape { kinds: a.kinds, spans: a.spans, src: a.src, n: a.n, module: a.module, ts: a.ts, jsx: a.jsx, pad: a.pad };
-        clocked(|| self.0.parse(&t, &mut self.1).is_ok())
+        self.0.parse(&t, &mut self.1).is_ok()
     }
     fn tree(&mut self, v: View) -> Vec<Node> {
         use threaded_ts::roles::{ATTRS, HAS_LINK, NAMES, WITH, norm};
@@ -290,12 +350,10 @@ impl Design for Pda {
         self.0.reserve(n);
         self.1.reserve(n);
     }
-    fn run(&mut self, v: View) -> (u64, bool) {
+    fn run(&mut self, v: View) -> bool {
         let (t, d) = (joined_tape(&v, &[]), descent_tape(&v));
-        clocked(|| {
-            self.1.fell_back = self.0.parse(&t, &mut self.1.out).is_err();
-            !self.1.fell_back || v.eofs.is_empty() && descent::rd::parse(&d, &mut self.1.back).is_ok()
-        })
+        self.1.fell_back = self.0.parse(&t, &mut self.1.out).is_err();
+        !self.1.fell_back || v.eofs.is_empty() && descent::rd::parse(&d, &mut self.1.back).is_ok()
     }
     fn fell_back(&self) -> bool {
         self.1.fell_back
@@ -340,15 +398,11 @@ impl Design for Joined {
         self.p.reserve(n);
         self.lanes.reserve(n);
     }
-    fn run(&mut self, v: View) -> (u64, bool) {
-        // A lexer would number its kinds this way at no cost: the numbers are entries of its tables.
-        self.own.clear();
+    fn run(&mut self, v: View) -> bool {
         joined::tape::renumber(v.pad, &mut self.own);
         let (t, d) = (joined_tape(&v, &self.own), descent_tape(&v));
-        clocked(|| {
-            self.lanes.fell_back = self.p.parse(&t, &mut self.lanes.out).is_err();
-            !self.lanes.fell_back || v.eofs.is_empty() && descent::rd::parse(&d, &mut self.lanes.back).is_ok()
-        })
+        self.lanes.fell_back = self.p.parse(&t, &mut self.lanes.out).is_err();
+        !self.lanes.fell_back || v.eofs.is_empty() && descent::rd::parse(&d, &mut self.lanes.back).is_ok()
     }
     fn fell_back(&self) -> bool {
         self.lanes.fell_back
@@ -395,9 +449,9 @@ impl Design for Automaton {
         self.engine.reserve(n);
         self.out = automaton::tape::Out::with_len(n);
     }
-    fn run(&mut self, v: View) -> (u64, bool) {
+    fn run(&mut self, v: View) -> bool {
         let t = automaton_tape(&v);
-        clocked(|| self.engine.parse_all(&t, &mut self.out).is_ok())
+        self.engine.parse_all(&t, &mut self.out).is_ok()
     }
     fn fell_back(&self) -> bool {
         self.engine.fell_back

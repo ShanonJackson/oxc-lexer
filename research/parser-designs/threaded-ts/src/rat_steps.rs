@@ -249,7 +249,7 @@ step!(tuple_comma, z => {
 });
 /// `a?` in a tuple, without a name in front.
 step!(tuple_optional, z => {
-    if !matches!(kind!(z, z.p + 1), Comma | RBracket) || !(*z.s()).goes_on(z.p) {
+    if !matches!(kind!(z, z.p + 1), Comma | RBracket) || !(*z.s()).goes_on(z.p) || role!(z, z.p - 2) == TINFER {
         bad!(z, z.p + 1)
     }
     role!(z, z.p) = OPT;
@@ -310,6 +310,11 @@ step!(t_other, z => {
                 tail!(z, e)
             }
             role!(z, i) = TREF;
+        } else if kind!(z, i) == KwAsserts {
+            // `a as asserts as`: a predicate, which is no type but where a function returns.
+            if (IDENTISH[kind!(z, z.p) as usize] || kind!(z, z.p) == KwThis) && (*s).goes_on(z.p) {
+                bad!(z, z.p)
+            }
         } else if kind!(z, z.p) == KwNew && !inner_type!(role!(z, i - 1)) && role!(z, i - 1) != DOT {
             let e = call!(z, ty_full(i, ctx, true));
             if kind!(z, e) == LBracket && !(*s).nl(e) {

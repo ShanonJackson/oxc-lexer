@@ -22,3 +22,7 @@ oxc_allocator = { path = "../../../crates/oxc_allocator" }
 opt-level = 2
 debug = 1
 codegen-units = 16
+
+# The tables of the automaton are made by its build script.
+[profile.release.package.automaton]
+opt-level = 3

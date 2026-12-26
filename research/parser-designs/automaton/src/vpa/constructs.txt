@@ -49,7 +49,7 @@ tsm declare const a: b;\ndeclare let c: d, e: f;\ndeclare var g: h;\ndeclare fun
 tsm export declare const a: unique symbol;\nexport declare function b<T extends c = d>(e?: T, ...f: any[]): e is g;\nexport declare class H<I> extends J<I> implements K { private l; protected readonly m?: n; static o: p; constructor(q: r); get s(): t; set s(u: t); [v: string]: w; }
 tsm export namespace A { export const b = 1; export namespace C.D { } }\nexport module E { }
 tsm export const enum A { B = 1, C = 1 << 2, D = B | C, E = 'e' }\nexport enum F { G, H = `i`, 'J-K' = 2 }
-tsm export abstract class A<T, U extends keyof T = keyof T> extends B<T>.C implements D<U>, E.F { }
+tsm export abstract class A<T, U extends keyof T = keyof T> extends B.C<T> implements D<U>, E.F { }
 tsm export abstract class A<T, U extends keyof T = keyof T> extends B<T> implements D<U>, E.F { static #a = 1; #b?: c; declare d: e; override f(): g { return super.f(); } protected abstract h(i: j): k; private static readonly l: m = n; static async *o() { } static { this.p = 1; } get q(): r { return this.#b!; } set q(s) { } [t.u]() { } 'v'?: w; 1 = x; accessor y = 2; }
 tsm function a(this: B, c?: d, { e, f: g = 1, ...h }: i = {}, [j, , k = 2, ...l]: m[] = [], ...n: o[]): asserts c is d { }
 tsm function a(b: string): string;\nfunction a(b: number): number;\nfunction a(b: any): any { return b; }

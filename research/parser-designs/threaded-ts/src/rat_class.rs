@@ -772,7 +772,7 @@ impl Rat {
                 return self.fail(q + 1);
             }
             if self.ts && k!(self, e) == Lt {
-                e = self.targs(e, ctx);
+                e = self.targs_of::<true>(e, ctx);
             }
             link!(self, q, e);
             q = e;

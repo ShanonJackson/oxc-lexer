@@ -165,6 +165,8 @@ pub struct Rd<'a> {
     known: usize,
     /// One past the last `?.` seen. No target may have one in its chain.
     chain: u32,
+    /// A template behind a chain without `?.`: the next one in the same chain does not look further back.
+    tagged: u32,
     /// The declaration behind `export default`, which needs no name.
     nameless: usize,
     module: bool,
@@ -176,7 +178,7 @@ pub struct Rd<'a> {
     marked: usize,
     /// Tokens where an attempt has failed, with its context, in order.
     vain: Vec<(u32, u32)>,
-    /// How far the last attempt to read an arrow function got that failed.
+    /// The furthest token that any attempt has read that failed.
     reached: usize,
     /// With `MARKS`, the address the stack must not grow beyond.
     floor: usize,
@@ -211,6 +213,7 @@ pub unsafe fn parse_marking(t: &Tape, out: &mut Out, marks: *mut u8) -> Result<(
         cover: 0,
         known: 0,
         chain: 0,
+        tagged: 0,
         nameless: 0,
         module: t.module,
         ts: t.ts,
@@ -259,6 +262,7 @@ pub fn patch(t: &Tape, out: &mut Out, i: usize) -> Result<(), usize> {
         cover: 0,
         known: 0,
         chain: 0,
+        tagged: 0,
         nameless: 0,
         module: t.module,
         ts: t.ts,
@@ -402,8 +406,10 @@ impl Rd<'_> {
     /// here again: without this list the work would double with every level of `a ? (b, a ? (b, a ? (b, c) : d) : d) : d`.
     #[cold]
     fn failed(&mut self, p: usize, end: usize, ctx: u32) {
+        // What attempts inside of this one have read counts as well, although they were given up: `(a): b => <a>(b = (a): b => <a>(b = c`.
+        self.reached = self.reached.max(end);
         // Tests keep short attempts too, so that small programs show what gets mixed up.
-        if end > p + if cfg!(feature = "tiny") { 0 } else { 16 }
+        if self.reached > p + if cfg!(feature = "tiny") { 0 } else { 16 }
             && let Err(at) = self.vain.binary_search(&(p as u32, ctx))
         {
             self.vain.insert(at, (p as u32, ctx));
@@ -712,7 +718,7 @@ impl Rd<'_> {
             // A pattern needs a value unless it stands in the head of a for-in or for-of loop.
             let bare = q != start + 1 && k!(self, q) != Colon;
             if self.ts {
-                if k!(self, q) == Bang && !self.nl(q) {
+                if k!(self, q) == Bang && k!(self, q + 1) == Colon && q == start + 1 && !self.nl(q) {
                     set!(self, q, DEFINITE);
                     q += 1;
                 }
@@ -1232,7 +1238,7 @@ impl Rd<'_> {
                 return self.fail(q + 1);
             }
             if self.ts && k!(self, e) == Lt {
-                e = self.targs(e, ctx);
+                e = self.targs_of::<true>(e, ctx);
             }
             link!(self, q, e);
             q = e;
@@ -1337,11 +1343,11 @@ impl Rd<'_> {
         }
         if self.ts {
             match k!(self, q) {
-                Question => {
+                Question if plain || !matches!(get!(self, first), GET | SET) => {
                     set!(self, q, OPT);
                     q += 1;
                 }
-                Bang => {
+                Bang if k!(self, q + 1) == Colon => {
                     set!(self, q, DEFINITE);
                     q += 1;
                 }
@@ -1624,7 +1630,7 @@ impl Rd<'_> {
             }
             // Read once more as what it was.
             self.give_up(p, (covers, known));
-            self.failed(p, q.max(self.reached), ctx);
+            self.failed(p, q, ctx);
             set!(self, p, GROUP);
             let q = self.expr(p + 1, 0, fresh(ctx));
             self.close(p, q, RParen);
@@ -1725,7 +1731,7 @@ impl Rd<'_> {
                     // `async (a: T) =>`, `async (a): T =>`
                     let at = self.err;
                     self.err = NO;
-                    self.reached = q;
+                    self.reached = self.reached.max(q);
                     self.known = if at != NO { at as usize } else { q };
                     if ctx & AWAIT_CTX != 0 || !self.has_await(p + 1, self.known) {
                         set!(self, p, ASYNC);
@@ -1735,11 +1741,11 @@ impl Rd<'_> {
                         }
                     }
                     if at != NO {
-                        self.failed(p, self.reached.max(at as usize), ctx);
+                        self.failed(p, at as usize, ctx);
                         return self.fail(at as usize);
                     }
                     self.give_up(p, (covers, known));
-                    self.failed(p, q.max(self.reached), ctx);
+                    self.failed(p, q, ctx);
                     set!(self, p, REF);
                     set!(self, p + 1, CALL);
                     q = self.args(p + 1, ctx);
@@ -1876,7 +1882,7 @@ impl Rd<'_> {
                 }
                 q
             }
-            Lt if self.ts => {
+            Lt if self.ts && !self.jsx => {
                 set!(self, p, TASSERT);
                 let q = self.ty(p + 1, ctx);
                 let q = self.close(p, q, Gt);
@@ -1963,7 +1969,7 @@ impl Rd<'_> {
                     }
                     if k == Lt && self.ts {
                         // Here they can only be the types of a call.
-                        p = self.targs(p + 1, ctx);
+                        p = self.targs_of::<true>(p + 1, ctx);
                         if k!(self, p) != LParen {
                             return self.fail(p);
                         }
@@ -1988,8 +1994,11 @@ impl Rd<'_> {
                     return p + 1;
                 }
                 TemplateNoSub | TemplateNoSubCooked | TemplateHead | TemplateHeadCooked => {
-                    if self.chain != 0 && self.chain_start(p) == NONE {
-                        return self.fail(p); // `a?.b` cannot be a tag
+                    if self.chain != 0 {
+                        if self.chain_start(p, self.tagged as usize) == NONE {
+                            return self.fail(p); // `a?.b` cannot be a tag
+                        }
+                        self.tagged = p as u32;
                     }
                     if matches!(k!(self, p), TemplateHead | TemplateHeadCooked) {
                         p = self.template(p, TAG_HEAD, ctx);
@@ -2408,15 +2417,18 @@ impl Rd<'_> {
             }
             _ => false,
         };
-        if member { self.chain_start(end) } else { NONE }
+        if member { self.chain_start(end, 0) } else { NONE }
     }
 
     /// Where the operand starts whose chain of `.a`, `[b]`, `(c)` and templates ends in front of `end`.
-    /// `NONE` if there is a `?.` in it, or a `new` that is not over yet. Reads the tree backwards.
-    fn chain_start(&self, end: usize) -> usize {
+    /// `NONE` if there is a `?.` in it, or a `new` that is not over yet. Reads the tree backwards, and not beyond `known`.
+    fn chain_start(&self, end: usize, known: usize) -> usize {
         let mut i = end - 1;
         let mut args = 0;
         loop {
+            if i + 1 == known && known < end {
+                return known;
+            }
             match get!(self, i) {
                 NAME if i > 1 && get!(self, i - 1) == DOT => i -= 2,
                 NAME => return NONE,

@@ -9,6 +9,7 @@ static TYPE_NAME: [bool; 256] = {
     t[KwUnique as usize] = false;
     t[KwReadonly as usize] = false;
     t[KwInfer as usize] = false;
+    t[KwAsserts as usize] = false;
     t
 };
 /// Kinds that end a type of one token.
@@ -251,10 +252,9 @@ impl Rat {
                         link!(self, q, e);
                         return e;
                     }
-                    let end = if self.err == NO { e } else { self.err as usize };
                     let far = self.how_far(e);
                     self.give_up(q, far, before);
-                    self.in_vain_now(q, end, ctx | INFERRED);
+                    self.in_vain_now(q, far, ctx | INFERRED);
                 }
                 q
             }
@@ -269,6 +269,9 @@ impl Rat {
         match k {
             RParen | Ellipsis => return true,
             LBrace | LBracket => {
+                if self.in_vain(p, ctx | PATTERN) || self.in_vain(p, ctx | NO_PATTERN) {
+                    return self.in_vain(p, ctx | PATTERN);
+                }
                 let mut depth = 1;
                 while depth > 0 {
                     match k!(self, q) {
@@ -283,26 +286,26 @@ impl Rat {
             k if IDENTISH[k as usize] || k == KwThis => {}
             _ => return false,
         }
-        match k!(self, q) {
+        let yes = match k!(self, q) {
             Colon | Comma | Question | Eq => true,
             RParen if k!(self, q + 1) == Arrow => {
-                // `(a): ({ b: c; d: e }) => f`: the braces have to be a pattern.
-                if q > p + 2 && self.err == NO {
-                    if self.in_vain(p, ctx | PATTERN) || self.in_vain(p, ctx | NO_PATTERN) {
-                        return self.in_vain(p, ctx | PATTERN);
-                    }
-                    let before = (self.covers, self.known);
-                    let e = self.binding(p + 1, fresh(ctx));
-                    let fine = self.err == NO && e == q;
-                    let far = self.how_far(e);
-                    self.give_up(p + 1, far, before);
-                    self.in_vain_now(p, q, ctx | if fine { PATTERN } else { NO_PATTERN });
-                    return fine;
+                if q == p + 2 || self.err != NO {
+                    return true;
                 }
-                true
+                // `(a): ({ b: c; d: e }) => f`: the braces have to be a pattern.
+                let before = (self.covers, self.known);
+                let e = self.binding(p + 1, fresh(ctx));
+                let fine = self.err == NO && e == q;
+                let far = self.how_far(e);
+                self.give_up(p + 1, far, before);
+                fine
             }
             _ => false,
+        };
+        if q > p + 2 && self.err == NO {
+            self.in_vain_now(p, q, ctx | if yes { PATTERN } else { NO_PATTERN });
         }
+        yes
     }
 
     /// `(params) => T` from the parenthesis on.
@@ -334,8 +337,7 @@ impl Rat {
     fn qualified(&mut self, mut q: usize, ctx: u32) -> usize {
         while k!(self, q) == Dot {
             set!(self, q, DOT);
-            let k = k!(self, q + 1);
-            if !(NAMEISH[k as usize] || k == PrivateIdent || k == PrivateIdentEscaped) {
+            if !NAMEISH[k!(self, q + 1) as usize] {
                 return self.fail(q + 1);
             }
             set!(self, q + 1, NAME);
@@ -391,6 +393,15 @@ impl Rat {
                     }
                 }
                 KwImport => self.import_type(p, ctx),
+                KwAsserts => {
+                    // A predicate, which is no type but where a function returns.
+                    let n = k!(self, p + 1);
+                    if (IDENTISH[n as usize] || n == KwThis) && !self.nl(p + 1) {
+                        return self.fail(p + 1);
+                    }
+                    set!(self, p, TREF);
+                    self.qualified(p + 1, ctx)
+                }
                 Minus if matches!(k!(self, p + 1), Number | BigInt | Decimal | Float | Binary | Octal | Hex) => {
                     set!(self, p, UNARY);
                     set!(self, p + 1, LIT);
@@ -491,7 +502,8 @@ impl Rat {
                 p = self.annot(p + 2, ctx);
             } else {
                 p = self.ty(p, ctx);
-                if k!(self, p) == Question && !self.nl(p) {
+                // `infer a?` is no type.
+                if k!(self, p) == Question && !self.nl(p) && get!(self, p - 2) != TINFER {
                     set!(self, p, OPT);
                     p += 1;
                 }
@@ -516,11 +528,19 @@ impl Rat {
         self.close(open, p, RBracket)
     }
 
+    #[inline]
     fn targs(&mut self, open: usize, ctx: u32) -> usize {
+        self.targs_of::<false>(open, ctx)
+    }
+    /// `EXPR`: behind an operand, where `await` and `yield` can be operators.
+    fn targs_of<const EXPR: bool>(&mut self, open: usize, ctx: u32) -> usize {
         set!(self, open, TARGS);
         let mut p = open + 1;
         let mut sep = 0usize;
         loop {
+            if EXPR && matches!(k!(self, p), KwAwait | KwYield) && !is_name(k!(self, p), ctx) {
+                return self.fail(p);
+            }
             p = self.ty(p, ctx);
             if sep != 0 {
                 xlink!(self, sep, p);
@@ -545,14 +565,18 @@ impl Rat {
             return 0;
         }
         let before = (self.covers, self.known);
-        let q = self.targs(p, ctx);
+        let q = self.targs_of::<true>(p, ctx);
         if self.err == NO && self.follows_targs(q) {
+            // `a<b>` has no members.
+            let k = k!(self, q);
+            if k == Dot || k == OptionalChain && !matches!(k!(self, q + 1), LParen | LBracket | Lt) {
+                return self.fail(q);
+            }
             return q;
         }
-        let end = if self.err == NO { q } else { self.err as usize };
         let far = self.how_far(q);
         self.give_up(p, far, before);
-        self.in_vain_now(p, end, ctx);
+        self.in_vain_now(p, far, ctx);
         0
     }
     fn follows_targs(&self, q: usize) -> bool {
@@ -1100,7 +1124,7 @@ impl Rat {
                 let declared = match get!(self, p + 1) {
                     VAR | FN_DECL | CLASS_DECL | ENUM | NAMESPACE | TYPE_DECL | INTERFACE | MOD => true,
                     ASYNC => get!(self, p + 2) == FN_DECL,
-                    IMPORT => self.is_import_equals(p + 1),
+                    IMPORT => self.is_import_equals(p + 1, e),
                     _ => false,
                 };
                 if declared { e } else { self.fail(p + 1) }
@@ -1109,9 +1133,10 @@ impl Rat {
         }
     }
 
-    /// Whether the statement that starts with the `import` at `p` is one of the form `import a = b`.
-    fn is_import_equals(&self, p: usize) -> bool {
-        self.err == NO && (get!(self, p + 2) == IMPORT_EQ || get!(self, p + 1) == TYPE_ONLY && get!(self, p + 3) == IMPORT_EQ)
+    /// Whether the statement from the `import` at `p` to `end` is one of the form `import a = b`. Behind the end nothing has been written yet.
+    fn is_import_equals(&self, p: usize, end: usize) -> bool {
+        let equals = |i: usize| i < end && get!(self, i) == IMPORT_EQ;
+        self.err == NO && (equals(p + 2) || get!(self, p + 1) == TYPE_ONLY && equals(p + 3))
     }
 
     fn namespace(&mut self, p: usize, mut q: usize, ctx: u32) -> usize {
@@ -1211,7 +1236,7 @@ impl Rat {
             }
             KwImport => {
                 let e = self.import(q, ctx);
-                if self.is_import_equals(q) { e } else { self.fail(q) }
+                if self.is_import_equals(q, e) { e } else { self.fail(q) }
             }
             KwEnum => self.stmt(q, ctx),
             KwAbstract..=KwUnknown => {

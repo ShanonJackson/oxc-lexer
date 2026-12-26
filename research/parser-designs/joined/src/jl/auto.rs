@@ -9,20 +9,19 @@
 //! * `looks`, at the end: the marked entries again.
 use super::columns::*;
 use super::columns::{BREAK, CASE, CONTINUE};
-use super::cut::{LOWER, Resets, UPPER};
+use super::cut::{LOWER, Reset, UPPER};
 use super::kernels;
-use super::table::{Joined, MARKED, NOT, join};
+use super::made::ROW;
+use super::table::{MARKED, NOT};
 use super::view::{STARTS, View, token};
 use crate::kinds as k;
-use crate::pda::auto as p;
-use crate::pda::auto::{Block, Stop, behind, breaks, breaks_in, flatten_pairs, opener_from, product};
+use crate::pda::auto::{Block, Pages, Pda, Stop, behind, breaks, breaks_in, flatten_pairs, opener_from, product};
 use crate::pda::r#gen::{ASI, CHECK, LOOSE, SPECIAL};
 use crate::read::opener;
 use crate::roles::*;
 use crate::simd::*;
 use crate::spans::Far;
-use crate::tape::{Out, Tape};
-use std::sync::OnceLock;
+use crate::tape::{Out, Tape, room};
 
 pub const STREAMS: usize = 8;
 /// Entries per stream in a full chunk: an odd number of cache lines.
@@ -55,7 +54,7 @@ pub const R: usize = (D + ROOM + 64 * 5) & !63;
 const L: usize = R + 4 * (STEP + 64) + 64 * 7;
 /// Columns of the tokens of a batch.
 const Q: usize = (L + STEP + 64 * 7) & !63;
-pub const TABLE: usize = (Q + BATCH + 64 + 4095) & !4095;
+const HOT: usize = Q + BATCH + 64;
 
 const MAX_DEPTH: u8 = 120;
 /// So few entries are read one by one without looking for one that fixes the state.
@@ -64,34 +63,15 @@ const MAX_TOKENS: usize = 1 << 23;
 const STRIDE: usize = MAX_TOKENS + 64 * 37;
 const FRONT: usize = 64;
 const BACK: usize = 256;
-/// A state is kept as the distance of its row in cache lines.
-pub const ROW: usize = COLUMNS / 8;
-
-pub struct Machine {
-    pub j: Joined,
-    /// By state and column: state of this frame, state of the frame a bracket opens, and the four bytes at `R`.
-    pub table: Vec<u64>,
-    /// Role and reasons of the raw roles from `SPECIAL` and from `MARKED` on.
-    pub mains: [(u8, u8); 96],
-    pub operands: [(u8, u8); 128],
-    pub resets: Resets,
-}
-pub fn machine() -> &'static Machine {
-    static M: OnceLock<Machine> = OnceLock::new();
-    M.get_or_init(|| {
-        let j = join(&p::machine().a);
-        assert!(j.steps.len() * ROW <= 1 << 16, "{} states", j.steps.len());
-        let mut mains = [(ERROR, 0); 96];
-        mains[..j.mains.len()].copy_from_slice(&j.mains);
-        let mut operands = [(ERROR, 0); 128];
-        operands[..j.operands.len()].copy_from_slice(&j.operands);
-        let entry = |e: &super::table::Step| {
-            e.here as u64 * ROW as u64 | (e.below as u64 * ROW as u64) << 16 | (e.main as u64) << 32 | (e.x4 as u64) << 40 | (e.operand as u64) << 48
-        };
-        let table = j.steps.iter().flat_map(|r| r.iter().map(entry)).collect();
-        let resets = Resets::new(&j, ROW as u16);
-        Machine { j, table, mains, operands, resets }
-    })
+// What `build.rs` made of the grammar, see `made`: `START`, `MAINS`, `OPERANDS` (role and reasons of the raw roles from `SPECIAL` and from
+// `MARKED` on), `RESETS_OF`, the table and the resets.
+include!(concat!(env!("OUT_DIR"), "/jl.rs"));
+static STEPS: &Pages<[u8]> = &Pages(*include_bytes!(concat!(env!("OUT_DIR"), "/jl.steps")));
+static RESETS: &Pages<[u8]> = &Pages(*include_bytes!(concat!(env!("OUT_DIR"), "/jl.resets")));
+/// By state and column: state of this frame, state of the frame a bracket opens, and the four bytes at `R`.
+#[inline(always)]
+pub fn steps() -> *const u64 {
+    STEPS.0.as_ptr().cast()
 }
 
 /// What a run over a file carries from chunk to chunk.
@@ -118,7 +98,6 @@ impl State {
 pub struct Jl {
     hot: Block,
     out: Block,
-    pub m: &'static Machine,
     far: Far,
     list: Vec<u32>,
     gaps: Vec<u64>,
@@ -147,6 +126,8 @@ pub struct Jl {
     /// `case` in front of a colon, see `odd`.
     cases: Vec<u32>,
     cased: usize,
+    /// Whether the last two tokens that `classify` saw are colons that close nothing.
+    last: [bool; 2],
     pub repeated: usize,
     pub why: Option<Stop>,
     /// 0 for as many as pay by the number of entries.
@@ -218,14 +199,9 @@ unsafe fn entry(joined: *const u64, rank: *const u32, i: usize) -> usize {
 
 impl Default for Jl {
     fn default() -> Self {
-        let m = machine();
-        let hot = Block::new(TABLE + m.table.len() * 8);
-        // SAFETY: the table fits behind the lanes.
-        unsafe { hot.0.add(TABLE).cast::<u64>().copy_from_nonoverlapping(m.table.as_ptr(), m.table.len()) };
         Self {
-            hot,
+            hot: Block::new(HOT),
             out: Block::new(FRONT + 5 * STRIDE + BACK),
-            m,
             far: Far::default(),
             list: vec![0; ROOM + 64],
             gaps: vec![0; ROOM + 64],
@@ -246,6 +222,7 @@ impl Default for Jl {
             lazy: false,
             cases: vec![0; BATCH + 64],
             cased: 0,
+            last: [false; 2],
             repeated: 0,
             why: None,
             streams: std::env::var("STREAMS").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -255,13 +232,11 @@ impl Default for Jl {
 
 impl Jl {
     pub fn reserve(&mut self, n: usize) {
-        if self.words.len() < n + 64 {
-            self.words.resize(n + 64, 0);
-            self.marks.resize(2 * n + 64, 0);
-            self.joined.resize(n / 64 + 4, 0);
-            self.rank.resize(n / 64 + 4, 0);
-            self.sel.resize(n / 64 + 4, 0);
-        }
+        room(&mut self.words, n + 64);
+        room(&mut self.marks, 2 * n + 64);
+        room(&mut self.joined, n / 64 + 4);
+        room(&mut self.rank, n / 64 + 4);
+        room(&mut self.sel, n / 64 + 4);
         self.far.reserve(n + 128);
     }
     /// Lane `j` of the tape: role, operand, depth, key, span.
@@ -325,6 +300,8 @@ impl Jl {
         unsafe {
             let own = t.own.as_ptr().add(64);
             let q = self.hot.0.add(Q);
+            // Of the two columns in front of `q`, if they are colons: do they close nothing? A name in front adds 32, a literal 64.
+            let ends = |q: *const u8| [at!(q.sub(2), 0) % 32 == main::COLON % 32, at!(q.sub(1), 0) % 32 == main::COLON % 32];
             for w in 0..2 * words {
                 let i = from + 32 * w;
                 let x = ld(own.add(i));
@@ -345,7 +322,8 @@ impl Jl {
                 let odd = or(or(eq(xb, b(main::RB)), eq(xb, b(CASE))), or(eq(xbb, b(main::COLC)), behind));
                 let odd = mask(and(odd, colon));
                 if unlikely(odd != 0) {
-                    free = self.odd(t, i, free, odd);
+                    let last = if w == 0 { self.last } else { ends(q.add(32 * w)) };
+                    free = self.odd(t, i, free, odd, last);
                 }
                 sv(q.add(32 * w), add(v, and(_mm256_srli_epi16::<4>(free), b(main::COLON - main::COLC))));
 
@@ -359,6 +337,7 @@ impl Jl {
                 *q.add(self.cases[j] as usize - from) = CASEN;
             }
             self.cased = 0;
+            self.last = ends(q.add(64 * words));
             // Whether the last token is the operand of the first one behind it.
             let next = from + 64 * words;
             let yes = sort_of(at!(own, next - 1)) != 0 && joins(alone(at!(own, next)));
@@ -368,7 +347,7 @@ impl Jl {
     /// The colons of `odd` need more than two tokens. `free` says by the sign which ones close nothing.
     #[cold]
     #[inline(never)]
-    unsafe fn odd(&mut self, t: &Tape, i: usize, free: V, mut odd: u32) -> V {
+    unsafe fn odd(&mut self, t: &Tape, i: usize, free: V, mut odd: u32, last: [bool; 2]) -> V {
         unsafe {
             let own = t.own.as_ptr().add(64);
             let mut rest = odd;
@@ -393,7 +372,7 @@ impl Jl {
                     }
                 }
             }
-            or(p::Pda::colons(t.padded_kinds(), i, gt(zero(), free), odd), ld(first.as_ptr()))
+            or(Pda::colons(t.padded_kinds(), i, gt(zero(), free), odd, last), ld(first.as_ptr()))
         }
     }
 
@@ -506,6 +485,11 @@ impl Jl {
                 let delta = or(min(set, b(1)), eq(max(set, b(32)), set));
                 let d = sum(delta, &mut run);
                 deepest = max(deepest, d);
+                // On a common tape a bracket may not stay open where a file ends. Behind the last entry there are others of that kind.
+                let open = mask(andnot(eq(d, zero()), eq(v, b(EOF))));
+                if open != 0 && open.trailing_zeros() as usize + i < s.seen {
+                    deepest = b(!0);
+                }
                 sv(hot.add(D + i - base), d);
                 sv(depth.add(i), d);
                 i += 32;
@@ -584,14 +568,14 @@ impl Jl {
             }
             mark(4);
             if n == STEP && streams == STREAMS {
-                kernels::full(hot);
+                kernels::full(hot, steps());
                 self.check(streams, each);
             } else {
                 let mut from = [0usize; STREAMS];
                 for (j, p) in from.iter_mut().enumerate().take(streams) {
                     *p = j * each;
                 }
-                kernels::RUN[streams - 1](hot, &from, each / 4);
+                kernels::RUN[streams - 1](hot, steps(), &from, each / 4);
                 self.check(streams, each);
                 for i in streams * each..n {
                     kernels::one(hot, streams - 1, i);
@@ -614,7 +598,7 @@ impl Jl {
             let (cl, dl) = (hot.add(C), hot.add(D));
             let slots = hot.add(SLOTS + j * SLOT).cast::<u16>();
             let known = hot.add(SLOTS + (j - 1) * SLOT).cast::<u16>();
-            let table = hot.add(TABLE).cast::<u64>();
+            let table = steps();
             // The openers between the cuts whose brackets are open in front of `p`.
             let mut openers = [0usize; 256];
             let deep = at!(dl.add(p).sub(1), 0) as usize;
@@ -657,12 +641,11 @@ impl Jl {
     #[allow(clippy::too_many_arguments)]
     unsafe fn walk(&self, cl: *const u8, dl: *const u8, table: *const u64, s: usize, from: usize, to: usize, d: u8) -> usize {
         unsafe {
-            let resets = &self.m.resets;
-            let mut id = *resets.of.get_unchecked(s / ROW) as usize;
+            let mut id = *RESETS_OF.get_unchecked(s / ROW) as usize;
             let (mut i, mut s) = (from, s);
             // Behind the last entry that fixes the state it is known.
             while to - i > NEAR && id != 0 {
-                let reset = resets.tables.get_unchecked(id);
+                let reset = &*RESETS.0.as_ptr().cast::<Reset>().add(id);
                 id = reset.none as usize;
                 let mut end = to;
                 while end > i {
@@ -771,7 +754,7 @@ impl Jl {
                 let unbroken = |i: usize, kept: bool| kept || i == 0 || !breaks(t, i - 1);
                 let mut before = at!(role.add(e).sub(1), 0);
                 if o >= MARKED {
-                    let (x, why) = *self.m.operands.get_unchecked((o - MARKED) as usize);
+                    let (x, why) = *OPERANDS.get_unchecked((o - MARKED) as usize);
                     *operand.add(e) = x | (why & ASI) * STARTS;
                     let first = at!(kinds, i - 1);
                     let own = match first {
@@ -793,7 +776,7 @@ impl Jl {
                     if o != 0 {
                         before = at!(operand, e) & !STARTS;
                     }
-                    let (x, why) = *self.m.mains.get_unchecked((raw - SPECIAL) as usize);
+                    let (x, why) = *MAINS.get_unchecked((raw - SPECIAL) as usize);
                     if unlikely(x == ERROR) {
                         return Err(Stop(i, "no such step"));
                     }
@@ -938,7 +921,7 @@ impl Jl {
             mark(0);
             let hot = self.hot.0;
             let (depth, key) = (self.lane(2), self.lane(3));
-            *hot.add(SLOTS).cast::<u16>() = self.m.j.start * ROW as u16;
+            *hot.add(SLOTS).cast::<u16>() = START;
             *hot.add(D).sub(1) = 0;
             self.slots = [self.far.to.len() as u32 - 1; 256];
             self.blocks.clear();

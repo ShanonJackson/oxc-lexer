@@ -1,4 +1,5 @@
-//! The tree `auto` leaves behind, and how to read it.
+//! The tree that `engine` and `auto` leave behind, and how to read it. `examples/functions.rs` goes from a file to its tree and asks a first question.
+//! What can be asked about a node are the methods of `Ast` and those of the trait `lean::Nodes`.
 //!
 //! A node is named by its anchor token: an operator, an opening bracket, a keyword, a name. Four lanes with a byte per
 //! token and one list say everything:
@@ -8,7 +9,7 @@
 //! `key`    16 times the depth in front of it plus its level: 0 closes the bracket, 1 ends a statement, 2 is a comma,
 //!          3 to 14 are operators by precedence, 15 is everything else
 //! `span`   tokens up to the end of what it opens: its right side, its bracket, its operand's chain of members
-//! `far`    closers of brackets too long for `span`, which says 0 there
+//! `far`    closers of brackets too long for `span`, which says 0 there. Other ends that `span` cannot say are searched, see `end`
 use crate::lean::{Nodes, shut};
 use crate::roles::*;
 use crate::simd::*;

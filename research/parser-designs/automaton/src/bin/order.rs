@@ -132,7 +132,7 @@ fn main() {
     for &s in &order {
         push(&mut queue, s, share[s], front[s], &taken);
     }
-    while order.len() + 1 < automaton::engine::ROWS && let Some((score, s, w)) = queue.pop() {
+    while order.len() + 1 < automaton::vpa::table::ROWS && let Some((score, s, w)) = queue.pop() {
         if !taken[s as usize] {
             taken[s as usize] = true;
             order.push(s as usize);
@@ -140,6 +140,7 @@ fn main() {
         }
     }
     let list: Vec<String> = order.iter().map(|s| s.to_string()).collect();
-    std::fs::write(&args[0], format!("{n}\n{}\n", list.chunks(24).map(|l| l.join(" ")).collect::<Vec<_>>().join("\n"))).unwrap();
-    println!("{n} states, {used} in files, {} with rows", (order.len() + 1).min(automaton::engine::ROWS));
+    let mark = automaton::vpa::table::mark(&automaton::vpa::table::natural());
+    std::fs::write(&args[0], format!("{n} {mark}\n{}\n", list.chunks(24).map(|l| l.join(" ")).collect::<Vec<_>>().join("\n"))).unwrap();
+    println!("{n} states, {used} in files, {} with rows", (order.len() + 1).min(automaton::vpa::table::ROWS));
 }

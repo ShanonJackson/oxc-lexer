@@ -26,15 +26,41 @@ impl Out {
     }
 }
 
-/// The kinds in the numbering of `jl::columns`.
+/// Makes room for `n` entries; what was there is lost. The system hands out zeroed pages as they are touched, while `resize` would write
+/// all of them, for every file that is larger than those before.
+pub fn room<T: Clone + Default>(v: &mut Vec<T>, n: usize) {
+    if v.len() < n {
+        *v = vec![T::default(); n.max(2 * v.len())];
+    }
+}
+
+/// The kinds in the numbering of `jl::columns`. A lexer that numbers its kinds this way makes this pass unnecessary.
+#[inline(never)]
 pub fn renumber(pad: &[u8], own: &mut Vec<u8>) {
     use crate::jl::columns::{CASE, CASEN, NUMBER, main::DOT};
-    own.reserve(pad.len());
-    for &k in pad {
-        let x = NUMBER[k as usize];
-        // The lexer sees that a word stands behind a dot.
-        let x = if x == CASE && own.last() == Some(&DOT) { CASEN } else { x };
-        own.push(x);
+    use crate::simd::*;
+    let n = pad.len();
+    own.clear();
+    own.reserve(n + 32);
+    // SAFETY: there is room for the last block, which is read from a copy.
+    unsafe {
+        let to = own.as_mut_ptr();
+        let mut before = zero();
+        for i in (0..n).step_by(32) {
+            let x = if i + 32 <= n {
+                ld(pad.as_ptr().add(i))
+            } else {
+                let mut last = [crate::kinds::Eof; 32];
+                last[..n - i].copy_from_slice(&pad[i..]);
+                ld(last.as_ptr())
+            };
+            let v = lut_kind(&NUMBER, x);
+            // The lexer sees that a word stands behind a dot.
+            let named = and(eq(v, b(CASE)), eq(prev1(v, before), b(DOT)));
+            sv(to.add(i), sel(v, b(CASEN), named));
+            before = v;
+        }
+        own.set_len(n);
     }
 }
 
