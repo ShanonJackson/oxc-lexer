@@ -418,7 +418,9 @@ impl Rat {
                         set!(self, p, ASYNC);
                         let e = self.try_returns(p + 1, ctx, AWAIT_CTX, p);
                         if e != 0 {
-                            if ctx & AWAIT_CTX != 0 || !afresh || !self.has_await(p + 1, self.linked(p + 1)) {
+                            // The rules that were left out above, for as much as could be arguments. (Behind that, a type may be called `await`.)
+                            let at = at as usize;
+                            if !afresh || !self.holds(p + 1, at) && (ctx & AWAIT_CTX != 0 || !self.has_await(p + 1, at)) {
                                 return e;
                             }
                             self.far = e & !ARROW_BIT;

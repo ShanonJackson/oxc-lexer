@@ -60,6 +60,12 @@ const HOT: usize = P + 2 * ROOM;
 const PAGE: usize = 4096;
 
 const MAX_DEPTH: u8 = 120;
+/// Tokens that `colons` may go back over, for each token of the file up to there. Real code stays far below one.
+const MOST: usize = 8;
+/// Added to that.
+const MORE: usize = 4096;
+/// What `colons` leaves behind if that was not enough.
+pub const TOO_MANY: usize = usize::MAX / 2;
 /// So few tokens are read one by one without looking for one that fixes the state.
 const NEAR: usize = 4;
 pub const MAX_TOKENS: usize = 1 << 23;
@@ -137,6 +143,8 @@ pub struct Pda {
     slots: [u32; 256],
     /// The stacks the streams started with.
     starts: [[u16; 144]; STREAMS],
+    /// How many tokens `colons` went back over in this file.
+    searched: usize,
     /// Since the start: streams that had to run again, tokens that `looks` had to judge, words that `word` looked at.
     pub repeated: usize,
     pub looked: usize,
@@ -325,6 +333,7 @@ impl Default for Pda {
             none: [0; ROOM / 32 + 4],
             slots: [0; 256],
             starts: [[0; 144]; STREAMS],
+            searched: 0,
             repeated: 0,
             looked: 0,
             worded: 0,
@@ -445,7 +454,7 @@ impl Pda {
                 let odd = mask(and(odd, colon));
                 if unlikely(odd != 0) {
                     let last = hot.add(C + i - base).sub(2);
-                    free = Self::colons(kinds, i, free, odd, [at!(last, 0) == col::COLON, at!(last, 1) == col::COLON]);
+                    free = Self::colons(kinds, i, free, odd, [at!(last, 0) == col::COLON, at!(last, 1) == col::COLON], &mut self.searched);
                 }
                 v = add(v, and(free, b(col::COLON - k::Colon)));
 
@@ -481,10 +490,11 @@ impl Pda {
     }
 
     /// `[key]: value` against `a ? [b] : c`, `case a: label:` against `a ? b ? c : d : e`, `else label:`. Adds the colons
-    /// that close nothing to `free`. `last` says it for the two tokens in front of token `i`.
+    /// that close nothing to `free`. `last` says it for the two tokens in front of token `i`. Counts in `steps` how far it had to go back, and gives
+    /// up with `TOO_MANY` if that is too much.
     #[cold]
     #[inline(never)]
-    pub unsafe fn colons(kinds: *const u8, i: usize, free: V, mut m: u32, last: [bool; 2]) -> V {
+    pub unsafe fn colons(kinds: *const u8, i: usize, free: V, mut m: u32, last: [bool; 2], steps: &mut usize) -> V {
         unsafe {
             let mut lane = [0u8; 32];
             sv(lane.as_mut_ptr(), free);
@@ -497,6 +507,10 @@ impl Pda {
                 m &= m - 1;
                 let colon = i + at;
                 let mut open = 0;
+                if *steps > MOST * colon + MORE {
+                    *steps = TOO_MANY;
+                    break;
+                }
                 if at!(kinds, colon - 1) == k::RBracket {
                     // Square brackets match each other whatever stands between them. Mostly nothing else is nested.
                     let v = ld(kinds.add(colon - 1).sub(32));
@@ -505,6 +519,7 @@ impl Pda {
                     if unlikely(o <= c) {
                         j = colon - 1;
                         loop {
+                            *steps += 1;
                             open += (at!(kinds, j) == k::RBracket) as i32 - (at!(kinds, j) == k::LBracket) as i32;
                             // More than that many brackets in each other: the file will be refused.
                             if open == 0 || j == 0 || open > MAX_DEPTH as i32 {
@@ -540,6 +555,7 @@ impl Pda {
                 let mut j = colon - 2;
                 while j > 0 {
                     j -= 1;
+                    *steps += 1;
                     let x = at!(kinds, j);
                     open += nest(x);
                     if open < 0 {
@@ -1077,6 +1093,7 @@ impl Pda {
             *hot.add(D).sub(1) = 0;
             self.slots = [self.far.to.len() as u32 - 1; 256];
             self.blocks.clear();
+            self.searched = 0;
             let mut s = State { run: zero(), deepest: zero(), seen: 0, word: 0, words: 0, marks: 0, far: 0, before: 0, carry: false };
             let mut base = 0;
             loop {
@@ -1088,6 +1105,9 @@ impl Pda {
                     mark(1);
                     if mask(eq(min(s.deepest, b(MAX_DEPTH)), s.deepest)) != !0 {
                         return Err(Stop(base, "depth"));
+                    }
+                    if unlikely(self.searched >= TOO_MANY) {
+                        return Err(Stop(base, "too many searches"));
                     }
                     self.settle::<PAIRS>(t, base, s.seen, blocks, &mut s)?;
                     s.seen += 32 * blocks;

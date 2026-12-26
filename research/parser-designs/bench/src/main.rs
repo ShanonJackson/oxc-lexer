@@ -18,6 +18,8 @@ const HELP: &str = "bench [options] <file or directory>...
   --cold           lex and parse every file once in a new process, for every design and round: all memory is new, no branch is known
   --between <KB>   read and write so much other memory in front of every tape, like a tool that does more with a file than parse it
   --rounds <n>     (default 9)
+  --quiet <a,b>    for a machine that others use, too: the cycles per token that the lexer takes when it is quiet, for each kind of file in the
+                   order in which they are printed. Rounds in which it takes 7 % more do not count, and there will be more for up to 4 minutes
   --only <a,b>     only these designs; the first one is what the others are compared with
   --join <tokens>  put files together until a tape has that many tokens, for the designs that can read such tapes
   --tokens <n>     at most this many tokens per kind of file, from files picked by a hash of their paths (default 20000000)
@@ -31,6 +33,7 @@ struct Options {
     child: Option<usize>,
     between: usize,
     rounds: usize,
+    quiet: Vec<f64>,
     only: Vec<String>,
     join: usize,
     tokens: usize,
@@ -42,7 +45,7 @@ struct Options {
 
 fn options() -> Options {
     let mut o =
-        Options { check: false, cold: false, child: None, between: 0, rounds: 9, only: vec![], join: 0, tokens: 20_000_000, min: 0, max: usize::MAX, core: 3, paths: vec![] };
+        Options { check: false, cold: false, child: None, between: 0, rounds: 9, quiet: vec![], only: vec![], join: 0, tokens: 20_000_000, min: 0, max: usize::MAX, core: 3, paths: vec![] };
     let mut args = std::env::args().skip(1);
     let number = |v: Option<String>| -> usize { v.and_then(|v| v.replace('_', "").parse().ok()).unwrap_or_else(|| stop(HELP)) };
     while let Some(a) = args.next() {
@@ -52,6 +55,7 @@ fn options() -> Options {
             "--child" => o.child = Some(number(args.next())),
             "--between" => o.between = number(args.next()),
             "--rounds" => o.rounds = number(args.next()).max(1),
+            "--quiet" => o.quiet = args.next().unwrap_or_default().split(',').map(|x| x.parse().unwrap_or_else(|_| stop(HELP))).collect(),
             "--join" => o.join = number(args.next()),
             "--tokens" => o.tokens = number(args.next()),
             "--min" => o.min = number(args.next()),
@@ -85,6 +89,7 @@ fn main() {
     let (cycles, ns) = (cycles_per_tick(), ticks_per_ns());
     println!("{}, {:.2} GHz{}", processor(), cycles * ns, if pinned { "" } else { ", not tied to a core" });
     let paths = collect(&o.paths);
+    let mut quiet = o.quiet.iter().copied();
     for (lang, minified) in Lang::ALL.into_iter().flat_map(|l| [(l, false), (l, true)]) {
         let mut designs: Vec<Box<dyn Design>> = all().into_iter().map(|make| make()).filter(|d| d.takes(lang)).collect();
         if !o.only.is_empty() {
@@ -141,7 +146,7 @@ fn main() {
             }
             check(&files, &mut designs, o.join, &lengths);
         } else {
-            time(&files, &lengths, &mut designs, &o, cycles, ns);
+            time(&files, &lengths, &mut designs, &o, quiet.next(), cycles, ns);
         }
     }
 }
@@ -255,7 +260,7 @@ const SIZES: [usize; 4] = [6_000, 60_000, 600_000, usize::MAX];
 /// The lexer does the same in every round. One in which it takes so many times as long as at best was disturbed: there will be another.
 const DISTURBED: f64 = 1.07;
 
-fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &Options, cycles: f64, ns: f64) {
+fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &Options, quiet: Option<f64>, cycles: f64, ns: f64) {
     let (mut tokens, mut pad) = (Tokens::new(), Vec::new());
     // Only what every design accepts; all of them know the file afterwards, which does not matter before the first round.
     let mut good = vec![true; files.len()];
@@ -291,7 +296,10 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
     let mut lexing: Vec<Vec<f64>> = vec![Vec::new(); designs.len()];
     let mut other = vec![1u8; o.between * 1024];
     let mut round = 0;
-    let quiet = loop {
+    let start = std::time::Instant::now();
+    let patience = if quiet.is_some() { 240 } else { 0 };
+    let known = quiet.map_or(f64::MAX, |c| c * total as f64 / cycles);
+    let (quiet, loudest) = loop {
         for turn in 0..designs.len() {
             let at = (turn + round) % designs.len();
             let d = &mut designs[at];
@@ -329,29 +337,34 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
             lexing[at].push(lex as f64);
         }
         round += 1;
-        // How much longer than at best the lexer took in each round, the quietest rounds first.
-        let best: Vec<f64> = lexing.iter().map(|l| l.iter().copied().fold(f64::MAX, f64::min)).collect();
-        let mut loud: Vec<(f64, usize)> = (0..round).map(|r| (lexing.iter().zip(&best).map(|(l, b)| l[r] / b).fold(1.0, f64::max), r)).collect();
-        loud.sort_by(|a, b| a.0.total_cmp(&b.0));
-        loud.truncate(o.rounds);
-        if loud.len() == o.rounds && (loud[o.rounds - 1].0 <= DISTURBED || round == 4 * o.rounds) {
-            break loud;
+        // By design: how much longer than at best the lexer took next to it and next to the first design, the quietest rounds first.
+        let best: Vec<f64> = lexing.iter().map(|l| l.iter().copied().fold(known, f64::min)).collect();
+        let loud = |at: usize, r: usize| (lexing[at][r] / best[at]).max(lexing[0][r] / best[0]);
+        let quietest = |at: usize| {
+            let mut v: Vec<usize> = (0..round).collect();
+            v.sort_by(|&a, &b| loud(at, a).total_cmp(&loud(at, b)));
+            v.truncate(o.rounds);
+            v
+        };
+        let quiet: Vec<Vec<usize>> = (0..designs.len()).map(quietest).collect();
+        let loudest = quiet.iter().enumerate().map(|(at, v)| loud(at, v[v.len() - 1])).fold(1.0, f64::max);
+        if round >= o.rounds && (loudest <= DISTURBED || round >= 4 * o.rounds && start.elapsed().as_secs() >= patience) {
+            break (quiet, loudest);
         }
     };
     if round > o.rounds {
-        println!("the {} quietest of {round} rounds count; in these the lexer took up to {:.2} times as long as at best", o.rounds, quiet[o.rounds - 1].0);
+        println!("of {round} rounds the {} quietest count for each design; in these the lexer took up to {loudest:.2} times as long as at best", o.rounds);
     }
-    let quiet: Vec<usize> = quiet.into_iter().map(|q| q.1).collect();
-    times.iter_mut().for_each(|t| *t = quiet.iter().map(|&r| t[r]).collect());
-    lexing.iter_mut().for_each(|l| *l = quiet.iter().map(|&r| l[r]).collect());
     let per = |ticks: f64, tokens: usize| ticks * cycles / tokens as f64;
-    let lexers: Vec<f64> = lexing.iter().map(|l| median(l.clone())).collect();
-    let sums: Vec<Vec<f64>> = times.iter().map(|r| r.iter().map(|c| c.iter().sum::<u64>() as f64).collect()).collect();
-    println!("the lexer takes {:.1} cycles per token", per(median(lexing.concat()), total));
+    let sum = |c: &[u64; SIZES.len()]| c.iter().sum::<u64>() as f64;
+    // What design `of` took in the rounds that count for design `at`.
+    let lexer = |of: usize, at: usize| median(quiet[at].iter().map(|&r| lexing[of][r]).collect());
+    let took = |of: usize, at: usize| -> Vec<f64> { quiet[at].iter().map(|&r| sum(&times[of][r])).collect() };
+    println!("the lexer takes {:.1} cycles per token", per(median((0..designs.len()).map(|at| lexer(at, at)).collect()), total));
     println!("\n  {:<17} {:>12} {:>9} {:>7}   {:<22} {:<19} {}", "", "cycles/token", "ns/token", "GB/s", "speed (10% to 90%)", "lexer and parser", "fell back");
     for (at, d) in designs.iter().enumerate() {
-        let mid = median(sums[at].clone());
-        let r = ratios(&sums[0], &sums[at]);
+        let mid = median(took(at, at));
+        let r = ratios(&took(0, at), &took(at, at));
         println!(
             "  {:<17} {:>12.2} {:>9.2} {:>7.2}   {:<22} {:<19} {}",
             d.name(),
@@ -359,7 +372,7 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
             mid / ns / total as f64,
             kept_bytes as f64 / (mid / ns),
             format!("{:.2}x ({:.2} to {:.2})", r.1, r.0, r.2),
-            format!("{:.1} + {:.1}, {:.2}x", per(lexers[at], total), per(mid, total), (median(sums[0].clone()) + lexers[0]) / (mid + lexers[at])),
+            format!("{:.1} + {:.1}, {:.2}x", per(lexer(at, at), total), per(mid, total), (median(took(0, at)) + lexer(0, at)) / (mid + lexer(at, at))),
             fell[at]
         );
     }
@@ -378,7 +391,7 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
         for (at, d) in designs.iter().enumerate() {
             print!("  {:<17}", d.name());
             for &c in &used {
-                let column = |at: usize| times[at].iter().map(|r| r[c] as f64).collect::<Vec<_>>();
+                let column = |of: usize| quiet[at].iter().map(|&r| times[of][r][c] as f64).collect::<Vec<_>>();
                 print!(" {:>10.2} {:>5.2}x", per(median(column(at)), class_tokens[c]), ratios(&column(0), &column(at)).1);
             }
             println!();

@@ -1,6 +1,16 @@
 //! The other designs behind the interface of the automaton's crate. All but `threaded-ts` know JavaScript only.
 use automaton::parsers::Parser;
 use automaton::tape::{Out, Tape};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// How long the last parse took by itself, in nanoseconds: without what these adapters do in front of it and behind it.
+pub static PARSED: AtomicU64 = AtomicU64::new(0);
+fn timed<T>(f: impl FnOnce() -> T) -> T {
+    let start = std::time::Instant::now();
+    let r = f();
+    PARSED.store(start.elapsed().as_nanos() as u64, Relaxed);
+    r
+}
 
 /// The number that the automaton's crate gives to the role with this name; 255, which no token of it has, if there is none.
 fn numbers(names: &[&str; 256]) -> [u8; 256] {
@@ -38,7 +48,7 @@ impl Parser for Single {
     fn parse(&mut self, t: &Tape, out: &mut Out) -> bool {
         use joined::lean::Nodes;
         let t = tape(t, &[]);
-        if self.p.parse(&t, &mut self.out).is_err() {
+        if timed(|| self.p.parse(&t, &mut self.out)).is_err() {
             return false;
         }
         let ast = self.p.ast(&t, self.out.role.as_ptr());
@@ -72,7 +82,7 @@ impl Parser for Joined {
             self.own.shrink_to_fit();
         }
         let t = tape(t, &self.own);
-        if self.p.parse(&t, &mut self.out).is_err() {
+        if timed(|| self.p.parse(&t, &mut self.out)).is_err() {
             return false;
         }
         let view = self.p.view(&t);
@@ -105,7 +115,7 @@ impl Parser for Tail {
         let o = oxc_lexer::LexOptions { source_type_module: t.module, ts: t.ts, jsx: t.jsx, ..Default::default() };
         self.lexer.lex(t.src, t.src.len() - oxc_lexer::PAD, o, &mut self.tokens);
         let x = threaded::tape::Tape::new(t.src, &self.tokens, t.module);
-        if self.p.parse(&x, &mut self.out).is_err() {
+        if timed(|| self.p.parse(&x, &mut self.out)).is_err() {
             return false;
         }
         use threaded::roles::{HAS_LINK, NORM};
@@ -140,7 +150,7 @@ impl Parser for Nightly {
     }
     fn parse(&mut self, t: &Tape, out: &mut Out) -> bool {
         let x = descent::tape::Tape { kinds: t.kinds, spans: t.spans, src: t.src, n: t.n, module: t.module, pad: t.pad };
-        if self.p.parse(&x, &mut self.out).is_err() {
+        if timed(|| self.p.parse(&x, &mut self.out)).is_err() {
             return false;
         }
         use descent::roles::{HAS_LINK, NORM};
@@ -174,7 +184,7 @@ impl Parser for DescentSimd {
     }
     fn parse(&mut self, t: &Tape, out: &mut Out) -> bool {
         let x = descent::tape::Tape { kinds: t.kinds, spans: t.spans, src: t.src, n: t.n, module: t.module, pad: t.pad };
-        if self.p.parse(&x, &mut self.out).is_err() {
+        if timed(|| self.p.parse(&x, &mut self.out)).is_err() {
             return false;
         }
         use descent::roles::{HAS_LINK, NORM};
@@ -203,7 +213,7 @@ impl Parser for DescentSimdTs {
         self.0.reserve(n);
     }
     fn parse(&mut self, t: &Tape, out: &mut Out) -> bool {
-        self.0.parse(t, out).is_ok()
+        timed(|| self.0.parse(t, out)).is_ok()
     }
     fn full_link(&self, _: &Tape, out: &Out, i: usize) -> Option<usize> {
         Some(out.link[i] as usize)
@@ -222,7 +232,7 @@ impl Parser for ThreadedTs {
     }
     fn parse(&mut self, t: &Tape, out: &mut Out) -> bool {
         let x = threaded_ts::tape::Tape { kinds: t.kinds, spans: t.spans, src: t.src, n: t.n, module: t.module, ts: t.ts, jsx: t.jsx, pad: t.pad };
-        if self.0.parse(&x, &mut self.1).is_err() {
+        if timed(|| self.0.parse(&x, &mut self.1)).is_err() {
             return false;
         }
         for i in 0..t.n {

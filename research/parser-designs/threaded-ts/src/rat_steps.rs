@@ -61,6 +61,7 @@ step!(t_args, z => {
         if unlikely(z.q > z.p + 2 && r != TREF) {
             bad!(z, z.p + 2)
         }
+        no_private!(z);
         role!(z, z.q) = CLOSE;
         put!(z, z.p, z.q);
         put!(z, z.q, z.p);
@@ -108,6 +109,7 @@ step!(t_unop, z => {
     }
     if k == KwTypeof && z.c as u8 & SELF == 0 && matches!(role!(z, z.p + 1), REF | THIS) {
         role!(z, z.p) = TQUERY;
+        no_private!(z);
         same!(z)
     }
     go!(z, t_primary)
@@ -222,7 +224,7 @@ step!(t_import, z => {
     put!(z, i + 3, i + 1);
     let mut e = i + 4;
     while kind!(z, e) == Dot {
-        if role!(z, e + 1) != NAME {
+        if role!(z, e + 1) != NAME || is_private(kind!(z, e + 1)) {
             bad!(z, e + 1)
         }
         e += 2;
@@ -719,7 +721,7 @@ const fn types(other: F, other_behind: F) -> T {
     }
     t[OTHER] = other;
     macro_rules! m { ($part:expr; $($x:ident => $f:expr),+ $(,)?) => { $(t[$part + c::$x as usize] = F($f);)+ } }
-    m! { A; BOR => t_union, BAND => t_inter, LB => t_index, ERR => t_extends, LT => t_args, DOT => dot }
+    m! { A; BOR => t_union, BAND => t_inter, LB => t_index, ERR => t_extends, LT => t_args, DOT => t_dot }
     m! { D; BOR => t_union, BAND => t_inter, LB => t_index, ERR => t_extends }
     m! { B; BOR => t_lead, BAND => t_lead, LC => t_object, LP => t_paren, UNOP => t_unop, LT => t_generic,
         NEW => t_new, IMPORT => t_import, LB => t_tuple }

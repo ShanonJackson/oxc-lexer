@@ -69,6 +69,16 @@ macro_rules! head { ($z:ident, $level:expr, $tab:expr) => {{
     operand!($z)
 }}; }
 
+/// `a.b` or `a.b.c` behind `p` is an operand with a private name just as well, but not in a type.
+macro_rules! no_private { ($z:ident) => {
+    if $z.q > $z.p + 2 {
+        let (first, last) = ($z.p + 3, $z.q - 1);
+        if unlikely(is_private(kind!($z, first)) || is_private(kind!($z, last))) {
+            bad!($z, if is_private(kind!($z, first)) { first } else { last })
+        }
+    }
+}; }
+
 /// A type is due behind `p`, and `$f` takes care of the next event. A name that starts the type is a type name.
 macro_rules! a_type { ($z:ident, $f:expr) => {{
     let first = $z.role.add($z.p + 1);
@@ -78,6 +88,7 @@ macro_rules! a_type { ($z:ident, $f:expr) => {{
         // `this.a` and `"a".b` are operands but no types.
         bad!($z, $z.p + 2)
     }
+    no_private!($z);
     next!($z, $f)
 }}; }
 

@@ -130,6 +130,9 @@ const fn is_ident_kind(k: u8) -> bool {
 const fn is_name_kind(k: u8) -> bool {
     k == Ident || k == IdentEscaped || (k >= KwBreak && k != Invalid)
 }
+const fn is_private(k: u8) -> bool {
+    matches!(k, PrivateIdent | PrivateIdentEscaped)
+}
 const IDENT: u8 = 1;
 const NAMED: u8 = 2;
 /// Names, strings and numbers.
@@ -1127,6 +1130,14 @@ step!(dot, z => {
     }
     same!(z)
 });
+/// The same in a type, where names are never private.
+step!(t_dot, z => {
+    if unlikely(role!(z, z.p + 1) != NAME || is_private(kind!(z, z.p + 1))) {
+        bad!(z, z.p + 1)
+    }
+    no_private!(z);
+    same!(z)
+});
 step!(optional, z => {
     let s = z.s();
     (*s).chain = z.p as u32 + 1;
@@ -1224,7 +1235,10 @@ step!(close_new_empty, z => {
 });
 /// `<` behind an operand of TypeScript.
 step!(less, z => {
-    if z.c == c::GT as usize && kind!(z, z.q + 1) == LParen && (z.q == z.p + 2 || role!(z, z.p + 1) == REF) {
+    if z.c == c::GT as usize
+        && kind!(z, z.q + 1) == LParen
+        && (z.q == z.p + 2 || role!(z, z.p + 1) == REF && !is_private(kind!(z, z.p + 3)) && !is_private(kind!(z, z.q - 1)))
+    {
         // `a<T>(`
         if role!(z, z.p + 1) == REF {
             role!(z, z.p + 1) = TREF;

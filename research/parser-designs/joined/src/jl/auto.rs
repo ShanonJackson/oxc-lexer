@@ -15,7 +15,7 @@ use super::made::ROW;
 use super::table::{MARKED, NOT};
 use super::view::{STARTS, View, token};
 use crate::kinds as k;
-use crate::pda::auto::{Block, Pages, Pda, Stop, behind, breaks, breaks_in, flatten_pairs, opener_from, product};
+use crate::pda::auto::{Block, Pages, Pda, Stop, TOO_MANY, behind, breaks, breaks_in, flatten_pairs, opener_from, product};
 use crate::pda::r#gen::{ASI, CHECK, LOOSE, SPECIAL};
 use crate::read::opener;
 use crate::roles::*;
@@ -128,6 +128,8 @@ pub struct Jl {
     cased: usize,
     /// Whether the last two tokens that `classify` saw are colons that close nothing.
     last: [bool; 2],
+    /// How many tokens `Pda::colons` went back over in this file.
+    searched: usize,
     pub repeated: usize,
     pub why: Option<Stop>,
     /// 0 for as many as pay by the number of entries.
@@ -223,6 +225,7 @@ impl Default for Jl {
             cases: vec![0; BATCH + 64],
             cased: 0,
             last: [false; 2],
+            searched: 0,
             repeated: 0,
             why: None,
             streams: std::env::var("STREAMS").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -276,6 +279,9 @@ impl Jl {
             self.depths(base, old, s);
             if mask(eq(min(s.deepest, b(MAX_DEPTH)), s.deepest)) != !0 {
                 return Err(Stop(from, "depth"));
+            }
+            if unlikely(self.searched >= TOO_MANY) {
+                return Err(Stop(from, "too many searches"));
             }
             let (hot, depth) = (self.hot.0, self.lane(2));
             for j in 0..arrows {
@@ -372,7 +378,7 @@ impl Jl {
                     }
                 }
             }
-            or(Pda::colons(t.padded_kinds(), i, gt(zero(), free), odd, last), ld(first.as_ptr()))
+            or(Pda::colons(t.padded_kinds(), i, gt(zero(), free), odd, last, &mut self.searched), ld(first.as_ptr()))
         }
     }
 
@@ -925,6 +931,7 @@ impl Jl {
             *hot.add(D).sub(1) = 0;
             self.slots = [self.far.to.len() as u32 - 1; 256];
             self.blocks.clear();
+            self.searched = 0;
             let mut s = State::new();
             let mut base = 0;
             loop {

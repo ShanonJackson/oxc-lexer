@@ -28,3 +28,9 @@ Both made the same tokens of every file, and `cargo test -p oxc_lexer` passes wi
 gain or stay the same when they are seen once. `../reports/coldlex.md` has every patch on its own, and why the lexer costs what it costs.
 
 `not-proposed/` holds four that did not pay or go further than they should.
+
+Left alone, but worth a look: where the tokens around a run of `>` do not settle whether it closes type arguments, the lexer walks through the context,
+from the nearest anchor or from the start of the file. That is rare (344 runs in 4,587 TypeScript files) and expensive, tens of thousands of instructions
+each: 71 % of all the lexer does for `src/api/Page.ts` of `puppeteer-core` and 67 % for `src.ts/providers/provider.ts` of `ethers`. The same walk decides about a
+`/` behind a `}`. Its budget (`LOCAL_WALK_BUDGET`) does what it is there for: the time stays linear, with at most about 0.3 ms on top, which 1.7 KB of
+`{}/a/g;` already reach.

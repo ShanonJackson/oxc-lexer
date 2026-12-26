@@ -439,6 +439,7 @@ step!(interface_extends, z => {
     }
     role!(z, z.p) = EXTENDS;
     role!(z, z.p + 1) = TREF;
+    no_private!(z);
     wait!(z, LOW, z.p);
     z.tab = T_HERITAGE.as_ptr();
     operand!(z)
@@ -466,6 +467,7 @@ step!(heritage_comma, z => {
     }
     role!(z, z.p) = HSEP;
     role!(z, z.p + 1) = TREF;
+    no_private!(z);
     if z.top == t {
         put!(z, pos!(t), z.p);
     }
@@ -700,7 +702,7 @@ static T_IFACE_HEAD: T = {
 static T_HERITAGE: T = {
     let mut t = [F(wrong); SIZE];
     macro_rules! m { ($part:expr; $($x:ident => $f:expr),+ $(,)?) => { $(t[$part + c::$x as usize] = F($f);)+ } }
-    m! { A; COMMA => heritage_comma, LC => heritage_end, LT => heritage_args, DOT => dot }
+    m! { A; COMMA => heritage_comma, LC => heritage_end, LT => heritage_args, DOT => t_dot }
     m! { D; COMMA => heritage_comma, LC => heritage_end, LT => heritage_args }
     t
 };

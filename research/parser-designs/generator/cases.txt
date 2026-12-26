@@ -1033,3 +1033,158 @@ ts ok const f=a?(b):c=>d\nlet g=1
 ts ok const f=a?(b):c=>class{const:d}\nlet g=1
 ts ok const f=a?(b):c=>d.const:e
 ts ok const f=a?(b):c=>d?.if:e
+ts no interface a extends b.#c{}
+ts no interface a extends b.c.#d{}
+ts no interface a extends b.#c.d{}
+ts no interface a extends b,c.#d{}
+ts no interface a extends b<c>,c.#d{}
+ts no class a implements b.#c{}
+ts ok class a extends b.#c{}
+ts ok class a extends b.#c<d>{}
+ts no type a=b.#c<d>
+ts no type a=b.#c[]
+ts no type a=b.c.#d
+ts no type a=b.#c.d
+ts no type a=b.c.d.#e
+ts no type a=b.c.#d.e
+ts no let a:b.#c=d.#e
+ts no let a:typeof b.#c
+ts no let a:typeof b.#c.d
+ts no let a:typeof b.c.#d
+ts no let a:typeof b.c.d.#e
+ts no let a:typeof this.#c
+ts ok let a:typeof b;#c in d
+ts no a as b.#c
+ts no a as typeof b.#c
+ts no a<b.#c>()
+ts fb a<b.#c>(d)
+ts fb a<b,c.#d>(e)
+ts fb a<b.c.#d>(e)
+ts fb a<typeof b.#d>(e)
+ts no type a=import("b").#c
+ts no type a=import("b").c.#d
+ts no import a=b.#c
+ts ok enum a{b=c.#d}
+ts ok @a.#b class c{}
+ts no type a=typeof import("b").#c
+ts no a satisfies b.#c
+ts no function a(this:b.#c){}
+ts no function a(b:c.#d){}
+ts no let a:(b:c.#d)=>e.#f
+ts no let a:(b:c.d)=>e.#f
+ts no let a:b is c.#d
+ts no function a(b):b is c.#d{}
+ts no function a(b):asserts b is c.#d{}
+ts no namespace a.#b{}
+ts no type a=asserts.#b
+ts no <a.#b>c
+ts no <a.#b>(c)
+ts fb x<a.#b>`c`
+ts no new x<a.#b>
+ts no new x<a.#b>()
+ts no type a={[b in c.#d]:e}
+ts no type a={[b in c]:e.#f}
+ts no class a<b extends c.#d>{}
+ts no class a<b=c.#d>{}
+ts ok interface a extends b.c<d.e>{}
+ts no interface a extends b.c<d.#e>{}
+ts fb class a{#b;c(){d<e.#b>(f)}}
+ts no class a{#b:c.#b}
+ts no class a{b:c.#d}
+ts no class a{b():c.#d{}}
+ts ok type a=b.c.d[e.f]
+ts no type a=b[c.#d]
+ts no type a=[b.#c]
+ts no type a=[b:c.#d]
+ts no type a=b|c.#d
+ts no type a=b&c.#d
+ts no type a=|b.#c
+ts no type a=keyof b.#c
+ts no type a=b.#c extends d?e:f
+ts no type a=b extends c.#d?e:f
+ts no type a=b extends c?d.#e:f
+ts no type a=b extends c?d:e.#f
+ts no type a=(b.#c)
+ts no type a=`${b.#c}`
+ts no type a={b:c.#d}
+ts no type a={b():c.#d}
+ts no type a={(b:c.#d):e}
+ts no type a={readonly [b:c.#d]:e}
+ts no type a=new()=>b.#c
+ts ok let a:b.c;#d in e
+ts ok let a=b.#c
+ts ok let a=b.c.#d
+ts no (a:b.#c)=>d
+ts no (a:b):c.#d=>e
+ts ok (a:b.c):d=>e.#f
+ts no async(a:b.#c)=>d
+ts no async<a extends b.#c>()=>d
+ts no abstract class a{abstract b:c.#d}
+ts no declare let a:b.#c
+ts no export default interface a extends b.#c{}
+ts no a?.b<c.#d>()
+ts ok a!.#b<c>()
+ts no class a extends b<c.#d>{}
+ts no class a extends b<c.#d>(){}
+ts no class a implements b<c.#d>{}
+ts no interface a extends b<c.#d>{}
+ts no new a<b.#c>()
+ts fb new a<b.#c>(d)
+ts no a<b.c.#d>()
+ts fb a.b<c.#d>(e)
+ts no a?.<b.#c>()
+ts fb a?.b<c.#d>(e)
+ts fb a<b.#c>`d`
+ts no a<b.#c>;
+ts no a<b.#c>
+ts no super.a<b.#c>()
+ts no @a<b.#c>() class d{}
+ts no @a<b.#c> class d{}
+ts no <a b={c<d.#e>(f)}/>
+ts no type a=b<c.#d>
+ts no type a=b<c.d.#e>
+ts no type a=b<c,d.#e>
+ts no type a=typeof b<c.#d>
+ts no type a=import("b").c<d.#e>
+ts no type a=import("b",{with:{c:"d"}}).e.#f
+ts no let a:b<c.#d>
+ts fb async<a.#b>(c)
+ts no async a<b.#c>()
+ts no let a=b as c.#d
+ts no let a=b as c.#d[]
+ts no let a=b satisfies c.#d;
+ts no for(let a of b as c.#d){}
+ts no [a as b.#c]
+ts no (a as b.#c)
+ts no {a as b.#c}
+ts no a as b.c.#d
+ts no a as b.c.d.#e
+ts no a as b.c.d.#e.f
+ts ok a!.#b
+ts ok a?.#b
+ts ok a?.b.#c
+ts ok a.#b.c.#d
+ts ok a.#b.c.#d<e>()
+tsm no a<await>(b)
+tsxm no a<await>(b)
+tsm no a<await>()
+tss fb a<await>(b)
+tss fb a<await>()
+ts no async function f(){a<await>(b)}
+ts no function* f(){a<yield>(b)}
+ts fb function* f(){let a:yield}
+ts fb async function f(){let a:await}
+ts no class a{static{b<await>(c)}}
+ts fb a<yield>(b)
+ts no async()=>{a.b<await>(c)}
+ts no async()=>{a?.b<await>(c)}
+ts no async()=>{new a<await>(c)}
+ts no async()=>a<await,b>(c)
+tsm ? function a(){async(a:await)=>a}
+tsm ? a=>async(as:await<a>)=>a
+tss ? function a(){async(a?:await)=>a}
+tsxm ? function a(){async({a}:{b:c[await]})=>a}
+tsm ? function a(){async(a=async(b=await(c))=>d)=>e}
+tsm ? function a(){async(a=async(b=await(c))=>d,e:f)=>g}
+tsm ? function a(){async(b=function(){await},a:d)=>a}
+tsm ? function a(){async({[await(a)]:b},c:d)=>e}

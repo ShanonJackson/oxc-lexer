@@ -2873,7 +2873,8 @@ impl Rd<'_> {
                                     leave!();
                                 }
                                 if k == Lt && self.ts && tail != p && self.may_be_targs(p) {
-                                    if TYPE_NAME[k!(self, p + 1) as usize] && k!(self, p + 2) == Gt && *cl.add(p + 3) == c::LP {
+                                    let name = k!(self, p + 1);
+                                    if TYPE_NAME[name as usize] && !matches!(name, KwAwait | KwYield) && k!(self, p + 2) == Gt && *cl.add(p + 3) == c::LP {
                                         // `a<T>(`
                                         role.add(p).cast::<u32>().write_unaligned(u32::from_le_bytes([TARGS, TREF, CLOSE, CALL]));
                                         *link.add(p) = p as u32 + 2;

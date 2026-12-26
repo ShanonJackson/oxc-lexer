@@ -1,7 +1,7 @@
 #!/bin/bash
 # check.sh <seconds> <seed> <file or directory>...: every check of the automaton for JavaScript, JSX and TypeScript. The random ones run for
 # <seconds> each; a new seed gives other programs. What each part finds is explained in its own first lines:
-#   cases    generator/cases.txt, some 930 small programs that once went wrong or nearly did
+#   cases    generator/cases.txt, some 1,200 small programs that once went wrong or nearly did
 #   every    all sequences of up to four words from small alphabets, in some 60 places each
 #   gram     programs from a grammar: trees and verdicts against recursive descent, and against oxc_parser
 #   mutate   mutants of statements from the given files, in five languages; half of the time with pieces of other statements in them
@@ -16,7 +16,7 @@ files=(); for f in "$@"; do files+=("$(realpath "$f")"); done
 P=$(realpath "$(dirname "$0")/.."); T=$(mktemp -d); echo "full output in $T"
 for c in automaton generator mutator; do (cd "$P/$c" && cargo build --release 2>&1 | grep -E "^error|Finished") || exit 1; done
 A=$P/automaton/target/release G=$P/generator/target/release M=$P/mutator/target/release
-echo "== cases (eight are listed on purpose: deep chains of \`infer\`, and where the parsers and oxc_parser do not agree, see Limits in the README)"
+echo "== cases (eleven are listed on purpose: deep chains of \`infer\`, and where the parsers and oxc_parser do not agree, see Limits in the README)"
 "$G/cases" "$P/generator/cases.txt" | tee "$T/cases" | tail -12
 echo "== every"
 for m in js jsx ts tsx; do MODE=$m "$M/every" v6 4 "$P/mutator/every/contexts.$m" "$P/mutator/every/words.$m" "$seconds" > "$T/every.$m" 2>&1 & done; wait

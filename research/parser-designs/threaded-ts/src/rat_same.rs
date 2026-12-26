@@ -440,6 +440,16 @@ impl Rat {
         false
     }
 
+    /// Whether a value or a key in brackets between `open` and `at` reaches further than `at`, the end of the first reading. Then it holds the
+    /// error that ended it, see `default` and `computed_key`.
+    fn holds(&self, open: usize, at: usize) -> bool {
+        (open + 1..at).any(|i| match get!(self, i) {
+            DEFAULT => self.linked(i) > at,
+            COMPUTED => self.linked(i) >= at,
+            _ => false,
+        })
+    }
+
     /// `super.a` or `super[a]`, but not `super.#a`.
     fn is_super_property(&self, p: usize) -> bool {
         k!(self, p + 1) == LBracket || k!(self, p + 1) == Dot && !matches!(k!(self, p + 2), PrivateIdent | PrivateIdentEscaped)
