@@ -27,8 +27,8 @@ reports on programs that have a tree, and Flow.
 
 **What they refuse although `oxc_parser` accepts it.** The tail-calling parser: `a as b = c` and the like; `class {}` as a statement; a function as the body of a loop; `for (var [a] = b in c)`, `for (let a = 1 of c)`; `export` inside of a
 block; `asserts a` outside of return types; reserved words in predicates; `export type` with the name in the next line; types with something unfinished inside of a template. V8 or TypeScript refuse all of that, too. The conventional parser refuses in addition `await` in the parameters of an async arrow function
-in a script, which the language forbids as well. The automaton leaves out decorators, `accessor`, `using`, `import defer` and `import source`, the names `yield`, `let`, `static` and `await`, `new new a`, `++(a)`, a class that extends a class or a function,
-`await` and `yield` in the default values of a pattern that is assigned to, and more than 120 brackets within each other. The builders in `inplace/` have no JSX either.
+in a script, which the language forbids as well. The automaton is for JavaScript alone, without JSX, and leaves out decorators, `accessor`, `using`, `import defer` and `import source`, the names `yield`, `let`, `static` and `await`, `new new a`, `++(a)`, a class that extends a class or a function,
+`await` and `yield` in the default values of a pattern that is assigned to, and more than 120 brackets within each other. The builders in `inplace/` refuse the same and a little more.
 
 ## Running it
 
@@ -50,6 +50,8 @@ cd research/parser-designs/ast && ./target/release/ast-bench --only descent,thre
 
 `--oxc` times `oxc_parser` in the same rounds. **I have not done that**, as you asked. `--cases cases.txt` runs the short programs, `--fuzz 60` damages real files for a minute, `--help` lists the rest. The design `automaton+descent` is the automaton with the conventional parser for what it refuses.
 On stable Rust, build with `--no-default-features --features descent`.
+
+**Look at the lexer's errors before you parse** (`Tokens::diagnostics`), as `ast-bench` does. On a text that the lexer has refused, for example one that ends inside of a string or a template, the parsers may give a wrong tree or panic.
 
 **Large pages** help every parser that writes `oxc_ast`, most on files above 60 KB, if the system hands them out on demand (`madvise` in `/sys/kernel/mm/transparent_hugepage/enabled`, with glibc):
 

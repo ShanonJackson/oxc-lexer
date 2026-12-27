@@ -418,6 +418,12 @@ macro_rules! declared { ($z:ident, $value:expr) => {{
     }
     set_end(frame!($z).decl, end_of!($z, $z.i - 1));
 }}; }
+/// `const a` without a value is only allowed in `for (const a of b)`; the automaton lets it through.
+macro_rules! constant { ($z:ident, $value:expr) => {{
+    if !$value && unlikely(*frame!($z).var.add(12) == 2) {
+        go!($z, odd)
+    }
+}}; }
 /// The whole declaration ends with token `$last`.
 macro_rules! declaration_done { ($z:ident, $value:expr, $several:expr, $last:expr, $again:expr) => {{
     declared!($z, $value);
@@ -452,6 +458,7 @@ step!(initializer<const SEVERAL: bool>(z) { initializer!(z, if SEVERAL { &DECLAR
 /// The comma in front of one more declarator
 macro_rules! declarators { ($z:ident, $value:expr, $several:expr, $table:expr) => {{
     let then = ahead!($z, $table.as_ptr());
+    constant!($z, $value);
     declared!($z, $value);
     if !$several {
         let d = frame!($z).decl;
@@ -469,15 +476,18 @@ macro_rules! declarators { ($z:ident, $value:expr, $several:expr, $table:expr) =
 step!(declarators<const VALUE: bool, const SEVERAL: bool>(z) { declarators!(z, VALUE, SEVERAL, DECLARATIONS) });
 step!(declaration_semicolon<const VALUE: bool, const SEVERAL: bool>(z) {
     let then = ahead!(z, frame!(z).list);
+    constant!(z, VALUE);
     declaration_done!(z, VALUE, SEVERAL, z.i, declaration_semicolon::<VALUE, SEVERAL>);
     next_statement!(z, z.i + 1, then)
 });
 step!(declaration_end<const VALUE: bool, const SEVERAL: bool>(z) {
     let then = ahead!(z, frame!(z).list);
+    constant!(z, VALUE);
     declaration_done!(z, VALUE, SEVERAL, z.i - 1, declaration_end::<VALUE, SEVERAL>);
     next_statement!(z, z.i, then)
 });
 step!(declaration_close<const VALUE: bool, const SEVERAL: bool>(z) {
+    constant!(z, VALUE);
     declaration_done!(z, VALUE, SEVERAL, z.i - 1, declaration_close::<VALUE, SEVERAL>);
     z.tab = frame!(z).list;
     as_if!(z, DONE)
@@ -540,6 +550,7 @@ step!(for_variables(z) {
 step!(for_initializer<const SEVERAL: bool>(z) { initializer!(z, if SEVERAL { &FOR_DECLARATIONS_VALUE } else { &FOR_DECLARATION_VALUE }) });
 step!(for_declarators<const VALUE: bool, const SEVERAL: bool>(z) { declarators!(z, VALUE, SEVERAL, FOR_DECLARATIONS) });
 step!(for_declaration_test<const VALUE: bool, const SEVERAL: bool>(z) {
+    constant!(z, VALUE);
     declaration_done!(z, VALUE, SEVERAL, z.i - 1, for_declaration_test::<VALUE, SEVERAL>);
     part_of_for!(z, 32, FOR_TEST)
 });

@@ -411,7 +411,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     /// `var a = 1, {b} = c;` with the keyword at `p`. If this is not a statement it ends in front of the semicolon.
     #[inline(never)]
     unsafe fn variables(&mut self, first: usize, p: usize, kind: VariableDeclarationKind, ctx: u32, statement: bool) -> (Val, usize) {
-        let d = self.declarator(p + 1, true, ctx);
+        let d = self.declarator(p + 1, kind, true, ctx);
         if self.k(d.end) == Comma {
             return self.list_of_variables(first, p, kind, ctx, statement, d);
         }
@@ -439,7 +439,10 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             if self.k(d.end) != Comma {
                 break;
             }
-            d = self.declarator(d.end + 1, false, ctx);
+            d = self.declarator(d.end + 1, kind, false, ctx);
+            if d.name.tag() != BOUND && matches!(kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) {
+                d.end = self.fail(d.start);
+            }
         }
         let q = if statement { self.semicolon(d.end) } else { d.end };
         let node = self.node(40, first, q, id(p, 2), kind as u32);
@@ -456,10 +459,8 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     }
     /// `a: b = c`
     #[inline(always)]
-    unsafe fn declarator(&mut self, start: usize, is_first: bool, ctx: u32) -> Declarator {
+    unsafe fn declarator(&mut self, start: usize, kind: VariableDeclarationKind, is_first: bool, ctx: u32) -> Declarator {
         let (name, mut q) = self.binding(start, ctx);
-        // A pattern needs a value unless it stands in the head of a for-in or for-of loop.
-        let needs_value = name.tag() != BOUND && self.k(q) != Colon;
         let (mut annotation, mut definite) = (std::ptr::null(), false);
         if self.ts {
             if self.k(q) == Bang && self.k(q + 1) == Colon && name.tag() == BOUND && !self.nl(q) {
@@ -473,7 +474,11 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let mut value = Val(NONE_EXPRESSION as u64);
         if self.k(q) == Eq {
             (value, q) = self.binary(q + 1, ctx);
-        } else if needs_value && ctx & AMBIENT == 0 && (ctx & IN != 0 || !is_first || !matches!(self.k(q), KwOf | KwIn)) {
+        } else if (name.tag() != BOUND || !matches!(kind, VariableDeclarationKind::Var | VariableDeclarationKind::Let))
+            && ctx & AMBIENT == 0
+            && (ctx & IN != 0 || !is_first || !matches!(self.k(q), KwOf | KwIn))
+        {
+            // A constant or a pattern needs a value unless it stands in the head of a for-in or for-of loop.
             q = self.fail(q);
         }
         Declarator { start, end: q, name, annotation, definite, value }
@@ -503,6 +508,9 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     unsafe fn using_variables(&mut self, p: usize, ctx: u32, statement: bool) -> (Val, usize) {
         let await_too = self.k(p) == KwAwait;
         if await_too {
+            if ctx & AWAIT == 0 {
+                return self.refuse(p);
+            }
             self.is_module(ctx);
         }
         let kind = if await_too { VariableDeclarationKind::AwaitUsing } else { VariableDeclarationKind::Using };
@@ -547,6 +555,9 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             left = v.with_tag(tag!(ForStatementInit::VariableDeclaration));
             if matches!(self.k(q), KwOf | KwIn) && !self.failed() && !self.is_one_binding(v.node(), self.k(start) == KwVar && self.k(q) == KwIn) {
                 return self.refuse(q);
+            }
+            if self.k(q) == KwIn && !matches!(self.k(start), KwVar | KwLet | KwConst) {
+                return self.refuse(start);
             }
         } else if self.k(q) != Semi {
             (left, q) = self.expression(q, outside);

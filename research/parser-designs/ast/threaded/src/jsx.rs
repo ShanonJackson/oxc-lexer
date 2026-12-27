@@ -250,9 +250,6 @@ impl Core {
                 return (q, entry(x, 0, tag!(JSXElementName::Identifier)));
             }
         }
-        if self.text(p).contains(&b'-') {
-            return self.nothing(p);
-        }
         let mut object = if this {
             self.bare(tag!(JSXMemberExpressionObject::ThisExpression), p, q, id(p, 0))
         } else {

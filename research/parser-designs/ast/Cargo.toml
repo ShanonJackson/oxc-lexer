@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["common", "oracle", "descent", "threaded", "automaton", "inplace", "bench"]
+# So that a build without the default features leaves out the parsers that need unstable Rust.
+default-members = ["bench"]
 
 # Like the other benchmark: one unit, and line numbers for profilers.
 [profile.release]

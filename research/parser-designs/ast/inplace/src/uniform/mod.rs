@@ -62,7 +62,7 @@ impl Design for Uniform {
         "the automaton for JavaScript, every value written where it belongs at once, a loop for each kind of work"
     }
     fn takes(&self, source_type: SourceType) -> bool {
-        source_type.is_javascript()
+        source_type.is_javascript() && !source_type.is_jsx()
     }
     fn parse<'a>(&mut self, input: &Input<'a, '_>) -> Result<Program<'a>, usize> {
         self.run(input, lanes::MOST_TOKENS, &mut |_| {})

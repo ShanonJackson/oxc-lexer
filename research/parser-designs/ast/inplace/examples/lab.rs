@@ -1,6 +1,5 @@
 //! Experiments: what single loops of a builder cost on real lanes.
 #![allow(unsafe_op_in_unsafe_fn, dead_code, clippy::all)]
-use ast_common::kinds as k;
 use ast_common::leaves::{Leaves, most};
 use ast_common::raw::Val;
 use ast_common::{Input, PAD};
@@ -284,7 +283,7 @@ fn main() {
     files.sort_by_cached_key(|f| (hash(f), f.clone()));
     pin(3);
     let c = cycles_per_tick();
-    unsafe {
+    {
         use oxc_ast::ast::*;
         macro_rules! tag { ($x:ident) => { ast_common::tag!(Expression::$x) }; }
         for i in 0..=255u8 {

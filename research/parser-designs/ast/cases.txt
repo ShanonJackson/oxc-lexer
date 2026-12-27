@@ -705,3 +705,90 @@ js ok switch(a) {case from: as: for(;;) break as; case as: case of: from: for(;;
 js ok if (a) from: b; else as: c
 js ok do of: a; while (b)
 js ok \u0061wait: for (;;) break \u0061wait
+
+# Names of elements with hyphens
+jsx ok <a-b.c/>
+jsx ok <a-b.c.d></a-b.c.d>
+jsx ok <this-a.b/>
+jsx ok <a--b.c/>
+jsx ok <a-b:c-d/>
+jsx no <a.b-c/>
+jsx no <a.b-c.d/>
+jsx no <a:b.c/>
+tsx ok <a-b.c<d>/>
+
+# A comma behind the rest parameter where nothing is run
+ts ok declare function a(...b,)
+ts ok declare function a(...[],);b
+ts ok declare function a(c,...{},):d
+ts ok declare function a([...b,])
+ts ok declare class a{b(...c,)}
+ts ok declare namespace a{function b(...[c],)}
+dts ok function a(...b,):c
+dts ok let a:(...b,)=>c
+ts no let a:(...b,)=>c
+ts no interface a{b(...c,)}
+ts no abstract class a{abstract b(...c,)}
+ts no function a(...b,);function a(b){}
+ts ? declare class a{b(c=(...d,)=>e)}
+ts ok declare function a({...b,})
+ts ok declare function a([...[...b,],]=c)
+ts ok declare const [...b,]=c
+ts ok declare namespace a{let {...b,}:c}
+ts ok declare namespace a{let b:([...c,])=>d}
+dts ok let {a:[...b,]}:c
+dts ok type a=([...b,])=>c
+dts ok class a{b([...c,])}
+ts no type a=([...b,])=>c
+ts no let [...b,]=c
+ts no function a([...b,]){}
+ts no function a(...b,){}
+
+# `of` as the name of a `using` declaration
+jsm ok for(await using of of a);
+jsm ok for(await using of of of);
+jsm ok for await(await using of of a);
+jsm ok for(using of=a;;);
+jsm ok for(using of of);
+jsm no for(using of of a);
+jsm no for(await using of a);
+jsm no for await(using of of a);
+js ok for(using of[a]);
+js no for(await using a=b;;);
+js no for(await using a of b);
+jsm no ()=>{for(await using a of b);}
+jsm ok async()=>{for(await using a of b);}
+jsm no for(await\nusing a of b);
+jsm no for(await using a in b);
+jsm no for(using a in b);
+
+# Declarations that need a value
+js no const a
+js no const a,b=1
+js no const a=1,b
+js no const a;
+js no for(const a;;);
+js no for(const a=1,b;;);
+js ok for(const a of b);
+js ok for(const a in b);
+js no let[a]
+js no let{}
+js no var a,{b}
+js no for(let[a];;);
+jsm no using a
+jsm no using a=b,c
+jsm no using a=b,{c}=d
+jsm no await using a
+jsm no for(using a;;);
+ts no const a:b
+ts no let{}:a
+ts no let[a]:b
+ts no for(let{}:a;;);
+ts ok declare const a
+ts ok declare const a,b:c
+ts ok declare const{}:a
+ts ok declare namespace a{const b;let{c};let[d]:e}
+dts ok const a
+dts ok export const a:b,c
+dts ok let{a}
+ts no declare namespace a{const b;}const c

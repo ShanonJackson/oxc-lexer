@@ -235,11 +235,12 @@ impl Core {
         put(self.val(q - 1), x.add(32));
         (q, entry(x, 0, tag!(BindingPattern::AssignmentPattern)))
     }
-    /// `...a` at `p`. It is the last one: no default value and no comma can follow.
+    /// `...a` at `p`. It is the last one: no default value can follow, and a comma only where nothing is run, as in `declare function a([...b,])`.
     unsafe fn rest(&mut self, p: usize, closer: u8, ctx: u32) -> (usize, u64) {
-        let (q, v) = self.binding(p + 1, ctx);
+        let (mut q, v) = self.binding(p + 1, ctx);
         let x = self.make(32, self.from(p), self.end(q - 1), id(p, 2), 0);
         put(&raw const v, x.add(16));
+        q += (ctx & AMBIENT != 0 && self.kind(q) == Comma) as usize;
         if self.kind(q) != closer {
             return self.nothing(q);
         }
@@ -976,20 +977,23 @@ impl Core {
         }
         false
     }
-    /// `using a = b`, `await using a = b` with the first word at `p`.
+    /// `using a = b`, `await using a = b` with the first word at `p`. In `for (using of b)` it is a name.
     #[inline(never)]
     pub(crate) unsafe fn is_using(&self, p: usize) -> bool {
         let q = p + (self.kind(p) == KwAwait) as usize;
         let next = self.kind(q + 1);
         let word = self.kind(q) == KwUsing || !self.ts && self.is_word(q, b"using");
-        word && self.is(q + 1, IDENT) && (next != KwOf || self.kind(q + 2) == Eq) && (q == p || !self.nl(q)) && !self.nl(q + 1)
+        word && self.is(q + 1, IDENT) && (next != KwOf || q > p || self.kind(q + 2) == Eq) && (q == p || !self.nl(q)) && !self.nl(q + 1)
     }
     /// The declaration that starts so: the token behind it, and the declaration.
     unsafe fn using(&mut self, p: usize, ctx: u32) -> (usize, u64) {
         let q = p + (self.kind(p) == KwAwait) as usize;
         let kind = if q == p { VariableDeclarationKind::Using } else { VariableDeclarationKind::AwaitUsing };
-        if q != p && ctx & UNDECIDED != 0 {
-            self.found |= MODULE;
+        if q != p {
+            if ctx & AWAIT_CTX == 0 {
+                return self.nothing(p);
+            }
+            self.found |= if ctx & UNDECIDED != 0 { MODULE } else { 0 };
         }
         let x = self.make(40, self.from(p), 0, id(q, 2), kind as u32);
         let base = self.top;

@@ -466,7 +466,7 @@ step!(for_, z => {
         z.tab = T_FOR_DECL.as_ptr();
         declarator!(z)
     }
-    if unlikely(matches!(k, KwUsing | KwAwait) || k == Ident && is!(next, IDENT)) && (*s).is_using(i + (k == KwAwait) as usize) {
+    if unlikely(matches!(k, KwUsing | KwAwait) || k == Ident && is!(next, IDENT)) && (*s).is_using(i) {
         go!(z, for_using)
     }
     if k == Semi {

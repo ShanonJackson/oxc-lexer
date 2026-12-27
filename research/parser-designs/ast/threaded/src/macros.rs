@@ -296,7 +296,8 @@ macro_rules! params { ($z:ident, $f:expr, $open:expr, $kind:expr) => {{
         }
         $z.p = e;
     } else {
-        let ctx = (*s).ctx;
+        // Whether the function is only declared is known around it.
+        let ctx = (*s).ctx | *$z.fp.sub(3) as u32 & AMBIENT;
         let i = call!($z, parameters(f, open, $kind as u32, ctx));
         w64(f.sub(40), 0, (*s).this);
         if likely(kind!($z, i) == LBrace) {
