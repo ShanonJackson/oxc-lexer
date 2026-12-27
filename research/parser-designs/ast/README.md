@@ -50,6 +50,17 @@ more than 8.3 million tokens. It has to know whether a source is a script or a m
 nesting (3,000 levels, 21 KB: 399 MB, with `descent` 17 MB), and `x = a<b<b<b..` in TypeScript takes such time (8,000 levels, 16 KB: some 8 seconds, with `descent` a tenth of a second). In every design, and in `oxc_parser`, nested parentheses with a
 `/*#__PURE__*/` in front of each take time that grows with the square of their number.
 
+## How it was checked
+
+Enough to trust the timings, not enough to ship it. These parsers gave the tree of `oxc_parser`:
+
+* on all real files I have: 13,331 of TypeScript and 3,920 of JavaScript from npm, and some 13,000 others,
+* on the 2,194 short programs in `cases.txt` and `../generator/cases.txt`, 1.3 million programs from lists of words, operators and constructs, and 39,362 fixtures of other parsers,
+* on 4 million damaged pieces of real files, also under AddressSanitizer and with all assertions (`cargo build` with `-C debug-assertions=on` and the feature `ast-threaded/checks`), which look for reads outside of the lanes and for blocks that are
+  too small.
+
+The last mistakes that turned up were reads of a name whose place had been used again, in programs with some hundred tokens between a name and its use. More of that kind may be left: finish the checks before you build on one of them.
+
 ## Running it
 
 ```bash

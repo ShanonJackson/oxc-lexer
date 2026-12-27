@@ -1,0 +1,31 @@
+[package]
+name = "simflat"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+default = ["unstable"]
+unstable = ["descent/unstable", "dep:threaded-ts"]
+
+[dependencies]
+automaton = { path = "../../../automaton" }
+descent = { path = "../../../descent" }
+joined = { path = "../../../joined" }
+threaded = { path = "../../../threaded" }
+threaded-ts = { path = "../../../threaded-ts", optional = true }
+oxc_lexer = { path = "../../../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../../../crates/oxc_span" }
+
+[profile.release]
+codegen-units = 1
+panic = "abort"
+debug = 1
+
+# The tables of the automatons are made by build scripts, which cargo does not optimise unless they are named.
+[profile.release.package.automaton]
+opt-level = 3
+[profile.release.package.joined]
+opt-level = 3

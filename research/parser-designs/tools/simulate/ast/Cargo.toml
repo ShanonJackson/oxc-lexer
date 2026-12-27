@@ -1,0 +1,29 @@
+[package]
+name = "simast"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[features]
+default = ["descent", "descent-ahead", "threaded", "automaton", "inplace"]
+descent = []
+descent-ahead = []
+threaded = []
+automaton = []
+inplace = []
+[dependencies]
+ast-automaton = { path = "../../../ast/automaton" }
+ast-common = { path = "../../../ast/common" }
+ast-descent = { path = "../../../ast/descent" }
+ast-descent-ahead = { path = "../../../ast/descent-ahead" }
+ast-inplace = { path = "../../../ast/inplace" }
+ast-threaded = { path = "../../../ast/threaded" }
+ast-oracle = { path = "../../../ast/oracle" }
+oxc_allocator = { path = "../../../../../crates/oxc_allocator" }
+oxc_ast = { path = "../../../../../crates/oxc_ast" }
+oxc_lexer = { path = "../../../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../../../crates/oxc_span" }
+[profile.release]
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+debug = 1
