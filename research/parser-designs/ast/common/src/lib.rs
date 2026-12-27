@@ -5,7 +5,7 @@
 //! id for every node that no other node has. `ast/bench --check` compares.
 #![allow(unsafe_op_in_unsafe_fn, non_upper_case_globals, clippy::missing_safety_doc)]
 use oxc_allocator::Allocator;
-use oxc_ast::ast::Program;
+use oxc_ast::ast::{Expression, ObjectExpression, ObjectPropertyKind, Program, PropertyKey};
 use oxc_lexer::Tokens;
 use oxc_span::{SourceType, Span};
 
@@ -74,4 +74,17 @@ pub trait Design {
     fn takes(&self, source_type: SourceType) -> bool;
     /// The tree, or the token at which the program was refused.
     fn parse<'a>(&mut self, input: &Input<'a, '_>) -> Result<Program<'a>, usize>;
+}
+
+/// Whether these are options of an import type, `{with: {a: "b", "c": "d"}}`: one property, and in its object only names and strings as keys.
+pub fn are_options(options: &ObjectExpression) -> bool {
+    let plain = |property: &ObjectPropertyKind| match property {
+        ObjectPropertyKind::ObjectProperty(p) => !p.shorthand && matches!(p.key, PropertyKey::StaticIdentifier(_) | PropertyKey::StaticStringLiteral(_)),
+        _ => false,
+    };
+    let [ObjectPropertyKind::ObjectProperty(only)] = options.properties.as_slice() else { return false };
+    match &only.value {
+        Expression::ObjectExpression(attributes) => !only.shorthand && attributes.properties.iter().all(plain),
+        _ => !only.shorthand,
+    }
 }

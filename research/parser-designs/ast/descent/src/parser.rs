@@ -303,7 +303,7 @@ pub struct Parts<'t> {
     pub cooked: *const u8,
     pub marks: &'t Marks,
     pub comments: *mut [Comment],
-    /// Parts of templates with illegal escapes that the pass over the leaves has found.
+    /// Parts of templates with illegal escapes that the pass over the leaves has found, the first one at the end.
     pub illegal: Vec<u32>,
     /// How far the lexer's tables have been read in front of the first token. Not used with `LEAVES`.
     pub read: Cursors,

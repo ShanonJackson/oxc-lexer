@@ -14,7 +14,8 @@ pub struct Marked {
     pub token: u32,
     field: u32,
 }
-/// A function: its keyword, or the parenthesis or name in front of its arrow; the token behind it; and whether it has an arrow.
+/// A function: the token whose turn makes its node, which is its keyword, the parenthesis of its parameters, or the arrow behind a single name; the token
+/// behind the function; and whether it has an arrow.
 struct Found {
     token: usize,
     end: usize,
@@ -129,14 +130,14 @@ impl Builder<'_, '_, '_> {
     /// The function expression that begins with token `s`.
     unsafe fn function_at(&mut self, s: usize) -> Option<Found> {
         let t = s + self.is(s, ASYNC) as usize;
-        let arrow = match self.role(t) {
+        let (token, arrow) = match self.role(t) {
             FN_EXPR => return Some(self.function_of(t)),
-            ARROW_PARAMS => self.closer(t) + 1,
-            BIND if self.is(t + 1, ARROW) => t + 1,
+            ARROW_PARAMS => (t, self.closer(t) + 1),
+            BIND if self.is(t + 1, ARROW) => (t + 1, t + 1),
             _ => return None,
         };
         let end = if self.is(arrow + 1, FNBODY) { self.closer(arrow + 1) + 1 } else { self.end(arrow) };
-        Some(Found { token: t, end, arrow: true })
+        Some(Found { token, end, arrow: true })
     }
     /// The function whose keyword is token `t`
     unsafe fn function_of(&mut self, t: usize) -> Found {

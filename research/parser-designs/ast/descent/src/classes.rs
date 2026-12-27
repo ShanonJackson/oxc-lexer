@@ -258,7 +258,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         }
         let name = q;
         let (key, mut q) = match self.k(q) {
-            LBracket if self.ts && self.k(q + 2) == Colon && self.is(q + 1, IDENTISH) => {
+            LBracket if self.ts && self.k(q + 2) == Colon && self.is(q + 1, IDENTISH) && q == first => {
                 return self.index_member(p, q, &m, ctx);
             }
             LBracket => self.computed_key(q, ctx),
@@ -289,7 +289,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             let kind = match accessor {
                 Accessor::Get => MethodDefinitionKind::Get,
                 Accessor::Set => MethodDefinitionKind::Set,
-                Accessor::None if plain && !m.is_static && self.is_constructor(name) => MethodDefinitionKind::Constructor,
+                Accessor::None if plain && !m.is_static && self.is_constructor(name, key) => MethodDefinitionKind::Constructor,
                 Accessor::None => MethodDefinitionKind::Method,
             };
             let (function, e) = self.method(q, accessor, inner, ctx, true);
@@ -306,7 +306,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         }
         let mut annotation = null();
         if self.ts && self.k(q) == Colon {
-            (annotation, q) = self.annotation(q, ctx);
+            (annotation, q) = self.annotation(q, if m.is_declare { ctx | AMBIENT } else { ctx });
         }
         let mut value = Val(NONE_EXPRESSION as u64);
         if self.k(q) == Eq {
@@ -331,11 +331,15 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         *node.cast::<u64>().add(10) = more;
         (Val::new(if m.is_accessor { tag!(ClassElement::AccessorProperty) } else { tag!(ClassElement::PropertyDefinition) }, node), q)
     }
-    /// Whether the key at `p`, one token, makes a method the constructor.
+    /// Whether the key at `p`, one token, makes a method the constructor. It may have escapes; behind a string the parameters have to follow.
     #[inline(always)]
-    unsafe fn is_constructor(&self, p: usize) -> bool {
-        let len = self.end(p) - self.start(p);
-        len == 11 && self.k(p) == Ident && self.text(p) == "constructor" || len == 13 && self.k(p) == String && &self.text(p)[1..12] == "constructor"
+    unsafe fn is_constructor(&self, p: usize, key: Val) -> bool {
+        match self.k(p) {
+            Ident => self.end(p) - self.start(p) == 11 && self.text(p) == "constructor",
+            IdentEscaped => (*key.node().cast::<IdentifierName>()).name == "constructor",
+            String => self.k(p + 1) == LParen && (*key.node().cast::<StringLiteral>()).value == "constructor",
+            _ => false,
+        }
     }
 
     /// `static { .. }` with the brace at `open`.
@@ -353,7 +357,8 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
     /// `[a: B]: C;`
     unsafe fn index_member(&mut self, p: usize, open: usize, m: &Modifiers, ctx: u32) -> (Val, usize) {
         let (node, q) = self.index_signature(open, ctx);
-        let q = self.semicolon(q);
+        // Like in an interface, unlike other members of a class
+        let q = if self.k(q) == Comma { q + 1 } else { self.semicolon(q) };
         *node.cast::<u64>() = self.start(p) as u64 | (self.end(q - 1) as u64) << 32;
         if !self.failed() {
             let signature = &mut *node.cast::<TSIndexSignature>();

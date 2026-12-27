@@ -1,4 +1,6 @@
 //! Compares trees with those of `oxc_parser`.
+mod hidden;
+
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast::{AstKind, AstType};
@@ -98,6 +100,9 @@ pub fn differences(mine: &Program, want: &Program, semantic: bool) -> Vec<String
     }
     if mine.source_text.as_ptr() != text.as_ptr() || mine.source_text.len() != text.len() || mine.source_type != want.source_type || mine.span != want.span {
         out.push(format!("the program itself: {:?} {:?}, oxc_parser: {:?} {:?}", mine.span, mine.source_type, want.span, want.source_type));
+    }
+    if out.is_empty() {
+        out.extend(hidden::hidden(mine, want));
     }
     if semantic && out.is_empty() {
         let (x, y) = (SemanticBuilder::new().build(mine), SemanticBuilder::new().build(want));

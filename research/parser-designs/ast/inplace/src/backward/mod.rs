@@ -57,7 +57,8 @@ impl Design for Backward {
         "the automaton for JavaScript, then the nodes from right to left, each at its last token"
     }
     fn takes(&self, source_type: SourceType) -> bool {
-        source_type.is_javascript() && !source_type.is_jsx()
+        // Whether a source is a script or a module has to be known.
+        source_type.is_javascript() && !source_type.is_jsx() && !source_type.is_unambiguous()
     }
     fn parse<'a>(&mut self, input: &Input<'a, '_>) -> Result<Program<'a>, usize> {
         self.run(input, MOST, &mut |_| {})

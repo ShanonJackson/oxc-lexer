@@ -41,7 +41,7 @@ use ast_common::comments::{Marks, comments};
 use ast_common::kinds::KwAwait;
 use ast_common::leaves::Leaves;
 use ast_common::program::program;
-use ast_common::raw::Val;
+use ast_common::raw::{Val, give_back};
 use ast_common::{Design, Input};
 use nodes::Blank;
 use oxc_allocator::Vec as AVec;
@@ -117,7 +117,8 @@ impl Descent {
         // SAFETY: the nodes of a token take less than what `most` counts for it, wherever the parser stops.
         unsafe {
             let nodes = most(n).next_multiple_of(64);
-            let end = input.allocator.alloc_layout(Layout::from_size_align_unchecked(nodes + behind, 64)).as_ptr().add(nodes);
+            let block = input.allocator.alloc_layout(Layout::from_size_align_unchecked(nodes + behind, 64)).as_ptr();
+            let end = block.add(nodes);
             let mut parts = Parts {
                 val: self.val.as_ptr(),
                 bump: end,
@@ -136,6 +137,7 @@ impl Descent {
                 let mut leaves = Leaves::new(input, val, end, parts.illegal);
                 leaves.all(input);
                 (parts.val, parts.illegal) = (val, leaves.illegal);
+                parts.illegal.reverse();
             } else {
                 let cooked = input.tokens.cooked_bytes();
                 end.copy_from_nonoverlapping(cooked.as_ptr(), cooked.len());
@@ -144,11 +146,13 @@ impl Descent {
             let mut directives = MaybeUninit::<AVec<Directive>>::uninit();
             let mut body = MaybeUninit::<AVec<Statement>>::uninit();
             parser.program(script, directives.as_mut_ptr().cast(), body.as_mut_ptr().cast());
-            let (err, found) = (parser.err, parser.found);
+            let (err, found, low) = (parser.err, parser.found, parser.bump);
             self.illegal = parser.finish(&mut self.memory);
             if err != NO_ERROR {
+                give_back(input.allocator, block, end.add(behind));
                 return (Err(err), found);
             }
+            give_back(input.allocator, block, low);
             (Ok(program(input, comments, directives.assume_init(), body.assume_init())), found)
         }
     }

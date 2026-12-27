@@ -28,6 +28,7 @@ dependencies = [
  "ast-automaton",
  "ast-common",
  "ast-descent",
+ "ast-descent-ahead",
  "ast-inplace",
  "ast-oracle",
  "ast-threaded",
@@ -53,6 +54,18 @@ dependencies = [
 
 [[package]]
 name = "ast-descent"
+version = "0.0.0"
+dependencies = [
+ "ast-common",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_span",
+ "oxc_str",
+ "oxc_syntax",
+]
+
+[[package]]
+name = "ast-descent-ahead"
 version = "0.0.0"
 dependencies = [
  "ast-common",

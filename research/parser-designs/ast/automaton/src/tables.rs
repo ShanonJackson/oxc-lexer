@@ -10,6 +10,7 @@ use crate::modules::*;
 use crate::nodes::*;
 use crate::patterns::*;
 use crate::statements::*;
+use ast_common::raw::Val;
 use lanes::roles::*;
 
 type Table = [F; 256];
@@ -251,3 +252,25 @@ tables! {
     FOR_DECLARATIONS = PATTERN { INIT for_initializer::<true>, DSEP for_declarators::<false, true>, FOR_SEMI for_declaration_test::<false, true> }
     FOR_DECLARATIONS_VALUE = EXPRESSION { DSEP for_declarators::<true, true>, FOR_SEMI for_declaration_test::<true, true> }
 }
+
+step!(
+/// Nothing but the jump to the next step, to see what that takes. The store keeps the compiler from making one function out of all of them.
+nothing_to_do<const ROLE: u8>(z) {
+    let then = ahead!(z, z.tab);
+    *scratch!(z) = ROLE;
+    if ROLE == CLOSE && z.i == rest!(z).input.n {
+        return DONE_WELL;
+    }
+    next!(z, then)
+});
+macro_rules! jumps { ($($role:ident)+) => { table(FEW, &[$(($role, nothing_to_do::<$role> as Step)),+]) }; }
+/// Such a step for every event
+pub static JUMPS: Table = const {
+    jumps!(
+        CASE CLOSE TPL_TAIL SEMI TPL_MID ASSIGN ARROW COND_Q BIN UNARY AWAIT NEW ELSE EXPORT DO VAR RETURN THROW BREAK CONTINUE DEBUGGER IF FOR WHILE YIELD
+        IMPORT WITH TRY CATCH FINALLY SWITCH SPREAD POSTFIX DOT SHORT SHORT_BIND TAGGED PREFIX SEP DSEP SEQ FOR_SEMI EMPTY PROP_COLON LABEL_COLON CASE_COLON
+        COND_C REST INIT DEFAULT FIELD META IMPORT_CALL FOR_IN FOR_OF DO_WHILE DEFAULT_CASE CALL NEWARGS INDEX GROUP ARRAY OBJECT ARRAY_BIND OBJECT_BIND
+        ARRAY_TGT OBJECT_TGT TPL_HEAD TAG_HEAD COMPUTED PARAMS ARROW_PARAMS HEAD FOR_HEAD CATCH_HEAD BLOCK FNBODY CLASS_BODY SWITCH_BODY STATIC_BLOCK
+        IMPORT_SPECS EXPORT_SPECS ATTRS FN_DECL FN_EXPR CLASS_DECL CLASS_EXPR ASI OPTIONAL_CALL OPTIONAL_INDEX CHAIN_END
+    )
+};

@@ -30,34 +30,43 @@ const _: () = assert!(
         && size_of::<TSClassImplements>() == 40 && size_of::<TSInterfaceHeritage>() == 40 && size_of::<TSNamespaceExportDeclaration>() == 48
 );
 
-impl Core {
+impl<const LEAVES: bool> Core<LEAVES> {
     // ------------------------------------------------------------------------------------------ statements
 
     /// A statement that starts with a word that only TypeScript knows: `NO` if that is just a name. With `NAMESPACE` the token is the brace of a body that
     /// comes next, whose node is `Core::slot`, and the declaration is the value there.
     #[inline(never)]
     pub(crate) unsafe fn ts_statement(&mut self, p: usize, ctx: u32) -> usize {
+        if self.kind(p) == KwAbstract && self.kind(p + 1) == KwClass && self.goes_on(p + 1) {
+            return self.class_statement(p, self.from(p), Listed::default(), ctx);
+        }
+        let (q, v) = self.ts_declaration(p, ctx);
+        if q != NO {
+            self.set(if q & NAMESPACE != 0 { q & !NAMESPACE } else { q.wrapping_sub(1) }, v);
+        }
+        q
+    }
+    /// The same without classes. The declaration is what comes with the token.
+    #[inline(always)]
+    pub(crate) unsafe fn ts_declaration(&mut self, p: usize, ctx: u32) -> (usize, u64) {
         let next = self.kind(p + 1);
         let named = self.is(p + 1, IDENT);
-        let (q, v) = match self.kind(p) {
+        match self.kind(p) {
             KwType if named && self.goes_on(p + 1) => self.alias(p, ctx),
             KwInterface if named && self.goes_on(p + 1) => self.interface(p, ctx),
             KwEnum => self.enumeration(p, ctx),
             KwConst if next == KwEnum => self.enumeration(p, ctx),
-            KwNamespace if named && self.goes_on(p + 1) => return self.namespace(p, TSNamespaceDeclarationKind::Namespace),
-            KwModule if named && self.goes_on(p + 1) => return self.namespace(p, TSNamespaceDeclarationKind::Module),
-            KwModule if next == String && self.goes_on(p + 1) => return self.external_module(p),
+            KwNamespace if named && self.goes_on(p + 1) => self.namespace(p, TSNamespaceDeclarationKind::Namespace),
+            KwModule if named && self.goes_on(p + 1) => self.namespace(p, TSNamespaceDeclarationKind::Module),
+            KwModule if next == String && self.goes_on(p + 1) => self.external_module(p),
             KwGlobal if next == LBrace => {
                 let x = self.make(96, self.from(p), 0, id(p, 2), 0);
                 w64(x, 16, *self.spans.add(p));
                 w64(x, 88, 0);
-                return self.block_of(entry(x, 0, GLOBAL), x.add(24), p + 1);
+                (self.block_of(x.add(24), p + 1), entry(x, 0, GLOBAL))
             }
-            KwAbstract if next == KwClass && self.goes_on(p + 1) => return self.class_statement(p, self.from(p), Listed::default(), ctx),
-            _ => return NO,
-        };
-        self.set(q.wrapping_sub(1), v);
-        q
+            _ => (NO, 0),
+        }
     }
     /// Whether the `declare` at `p` says something about a declaration behind it.
     #[inline(always)]
@@ -88,7 +97,7 @@ impl Core {
     /// `type A<B> = C`
     unsafe fn alias(&mut self, p: usize, ctx: u32) -> (usize, u64) {
         let x = self.take(80);
-        copy32(node(*self.val(p + 1)), x.add(16));
+        self.leaf_to(x.add(16), p + 1);
         w64(x, 48, 0);
         let mut q = p + 2;
         if self.kind(q) == Lt {
@@ -111,7 +120,7 @@ impl Core {
     /// `interface A<B> extends C { .. }` with a name behind the first word.
     pub(crate) unsafe fn interface(&mut self, p: usize, ctx: u32) -> (usize, u64) {
         let x = self.take(96);
-        copy32(node(*self.val(p + 1)), x.add(16));
+        self.leaf_to(x.add(16), p + 1);
         w64(x, 48, 0);
         let mut q = p + 2;
         if self.kind(q) == Lt {
@@ -161,9 +170,9 @@ impl Core {
             return self.nothing(name);
         }
         let x = self.take(88);
-        copy32(node(*self.val(name)), x.add(16));
+        self.leaf_to(x.add(16), name);
         let mut q = self.close(open, LBrace);
-        let ctx = fresh(ctx) & !(AWAIT_CTX | YIELD_CTX);
+        let ctx = fresh(ctx) & !(AWAIT_CTX | YIELD_CTX | UNDECIDED);
         let base = self.top;
         while !matches!(self.kind(q), RBrace | Eof) {
             let first = q;
@@ -175,11 +184,11 @@ impl Core {
                         _ => return self.nothing(q + 1),
                     };
                     q = self.close(q + 2, RBracket);
-                    with_tag(*self.val(first + 1), tag)
+                    with_tag(self.literal(first + 1), tag)
                 }
                 String => {
                     q += 1;
-                    with_tag(*self.val(first), tag!(TSEnumMemberName::String))
+                    with_tag(self.literal(first), tag!(TSEnumMemberName::String))
                 }
                 _ if self.is(q, NAMED) => {
                     q += 1;
@@ -210,15 +219,15 @@ impl Core {
     // ------------------------------------------------------------------------------------------ namespaces
 
     /// `namespace a.b {`; `namespace` and `module` mean the same. All nodes but their ends and the statements.
-    unsafe fn namespace(&mut self, p: usize, kind: TSNamespaceDeclarationKind) -> usize {
+    unsafe fn namespace(&mut self, p: usize, kind: TSNamespaceDeclarationKind) -> (usize, u64) {
         let x = self.make(72, self.from(p), 0, id(p, 2), 0);
-        copy32(node(*self.val(p + 1)), x.add(16));
+        self.leaf_to(x.add(16), p + 1);
         w64(x, 64, kind as u64);
         let mut last = x;
         let mut q = p + 2;
         while self.kind(q) == Dot {
             if !self.is(q + 1, NAMED) {
-                return self.fail(q + 1);
+                return self.nothing(q + 1);
             }
             // The outer one belongs to the keyword, an inner one to its name.
             let y = self.make(72, self.from(q + 1), 0, id(q + 1, 2), 0);
@@ -230,10 +239,10 @@ impl Core {
         }
         let b = self.take(MODULE_BLOCK);
         put_as(entry(b, 0, 0), last.add(48), BLOCK);
-        self.block_of(entry(x, 0, NAMESPACE_), b, q)
+        (self.block_of(b, q), entry(x, 0, NAMESPACE_))
     }
     /// `module "a" {`, `module "a";`
-    unsafe fn external_module(&mut self, p: usize) -> usize {
+    unsafe fn external_module(&mut self, p: usize) -> (usize, u64) {
         let x = self.make(88, self.from(p), 0, id(p, 2), 0);
         self.string(p + 1, x.add(16));
         w64(x, 64, 0);
@@ -249,20 +258,18 @@ impl Core {
         if self.kind(q) == LBrace {
             let b = self.take(MODULE_BLOCK);
             w64(x, 72, b as u64);
-            return self.block_of(v, b, q);
+            return (self.block_of(b, q), v);
         }
         let q = self.terminated(q);
         w32(x, 4, self.end(q.wrapping_sub(1)));
-        self.set(q.wrapping_sub(1), v);
-        q
+        (q, v)
     }
-    /// The statements of the declaration `v` come next, from the brace at `open` on; `b` is the node of the body.
-    unsafe fn block_of(&mut self, v: u64, b: *mut u8, open: usize) -> usize {
+    /// Statements come next, from the brace at `open` on; `b` is the node of the body.
+    unsafe fn block_of(&mut self, b: *mut u8, open: usize) -> usize {
         if self.kind(open) != LBrace {
             return self.fail(open);
         }
         self.slot = b as u64;
-        self.set(open, v);
         open | NAMESPACE
     }
     /// The declaration `v` of a namespace or module ends at `end` of the text, and so do those in it.
@@ -287,7 +294,8 @@ impl Core {
     /// `[a: B]: C;` with modifiers in front of it.
     pub(crate) unsafe fn class_index(&mut self, open: usize, start: u32, m: &Modifiers, ctx: u32) -> usize {
         let (q, x) = self.index_signature(open, ctx);
-        let q = self.terminated(q);
+        // Like in an interface, unlike other members of a class
+        let q = if self.kind(q) == Comma { q + 1 } else { self.terminated(q) };
         w64(x, 0, start as u64 | (self.end(q.wrapping_sub(1)) as u64) << 32);
         w8(x, 12, m.is_readonly as u8);
         w8(x, 13, m.is_static as u8);
@@ -310,18 +318,18 @@ impl Core {
         is_reserved_keyword(text) && !sometimes.contains(&text)
     }
     /// `import a = b.c;`, `import a = require("b");` with the name at `name`.
-    pub(crate) unsafe fn import_equals(&mut self, p: usize, name: usize) -> usize {
+    pub(crate) unsafe fn import_equals(&mut self, p: usize, name: usize) -> (usize, u64) {
         let kind = if name == p + 1 { ImportOrExportKind::Value } else { ImportOrExportKind::Type };
         let x = self.make(64, self.from(p), 0, id(p, 2), kind as u32);
-        copy32(node(*self.val(name)), x.add(16));
+        self.leaf_to(x.add(16), name);
         let first = name + 2;
         if !self.is(first, IDENT) {
-            return self.fail(first);
+            return self.nothing(first);
         }
         let (mut q, reference);
         if self.kind(first) == KwRequire && self.kind(first + 1) == LParen {
             if self.kind(first + 2) != String || self.kind(first + 3) != RParen {
-                return self.fail(first + 2);
+                return self.nothing(first + 2);
             }
             q = first + 4;
             let y = self.between(64, first, q, id(first, 2), 0);
@@ -332,7 +340,7 @@ impl Core {
             while self.kind(q) == Dot {
                 // Keywords cannot stand here, unlike elsewhere. The lexer takes them for names behind a dot.
                 if self.is_reserved_word(q + 1) {
-                    return self.fail(q + 1);
+                    return self.nothing(q + 1);
                 }
                 q += 2;
             }
@@ -343,12 +351,11 @@ impl Core {
         put(&raw const reference, x.add(48));
         q = self.terminated(q);
         w32(x, 4, self.end(q.wrapping_sub(1)));
-        self.set(q.wrapping_sub(1), entry(x, 0, IMPORT_EQUALS));
-        q
+        (q, entry(x, 0, IMPORT_EQUALS))
     }
     /// `export` at `p` with something behind it, at `q`, that only TypeScript can have there and that is no declaration with a word of its own.
-    pub(crate) unsafe fn ts_export(&mut self, p: usize, q: usize, ctx: u32) -> usize {
-        let (e, v) = match self.kind(q) {
+    pub(crate) unsafe fn ts_export(&mut self, p: usize, q: usize, ctx: u32) -> (usize, u64) {
+        match self.kind(q) {
             Eq => {
                 let (e, v) = self.value(q + 1, fresh(ctx));
                 let e = self.terminated(e);
@@ -357,32 +364,27 @@ impl Core {
             KwAs if self.kind(q + 1) == KwNamespace && self.is(q + 2, IDENT) => {
                 let e = self.terminated(q + 3);
                 let x = self.between(48, p, e, id(p, 2), 0);
-                copy32(node(*self.val(q + 2)), x.add(16));
+                self.leaf_to(x.add(16), q + 2);
                 (e, entry(x, 0, tag!(Statement::TSNamespaceExportDeclaration)))
             }
             KwImport => {
-                let e = self.import(q, ctx);
-                let v = *self.val(e.wrapping_sub(1));
+                let (e, v) = self.import(q, ctx);
                 if self.err != NO || v as u8 != IMPORT_EQUALS {
-                    return self.fail(q);
+                    return self.nothing(q);
                 }
                 (e, self.wrap(tag!(Statement::ExportDeclaration), p, e, id(p, 2), 0, v))
             }
-            _ => return self.fail(q),
-        };
-        self.set(e.wrapping_sub(1), v);
-        e
+            _ => self.nothing(q),
+        }
     }
     /// `export default interface A {}`
-    pub(crate) unsafe fn ts_export_default(&mut self, p: usize, ctx: u32) -> usize {
+    pub(crate) unsafe fn ts_export_default(&mut self, p: usize, ctx: u32) -> (usize, u64) {
         // Even if a line ends in front of the name
         if !self.is(p + 3, IDENT) {
-            return self.fail(p + 3);
+            return self.nothing(p + 3);
         }
         let (q, v) = self.interface(p + 2, ctx);
         let v = with_tag(v, tag!(ExportDefaultDeclarationKind::TSInterfaceDeclaration));
-        let v = self.wrap(tag!(Statement::ExportDefaultDeclaration), p, q, id(p, 2), 0, v);
-        self.set(q.wrapping_sub(1), v);
-        q
+        (q, self.wrap(tag!(Statement::ExportDefaultDeclaration), p, q, id(p, 2), 0, v))
     }
 }

@@ -220,9 +220,9 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let x = TSExternalModuleDeclaration::new(self.span_to(p, q), name, attributes, body, false, &self.with(id(p, 2)));
         (self.put(EXTERNAL_MODULE, x), q)
     }
-    /// The body of a namespace or module, where `import` and `export` are allowed again. `await` is what it is around the declaration.
+    /// The body of a namespace or module, where `import` and `export` are allowed again. `await` and `yield` are what they are around the declaration.
     unsafe fn module_block(&mut self, open: usize, ctx: u32) -> (TSModuleBlock<'a>, usize) {
-        let ctx = ctx & !(YIELD | ALONE | FUNCTION_TOO | UNDECIDED) | OUTER;
+        let ctx = ctx & !(ALONE | FUNCTION_TOO | UNDECIDED) | OUTER;
         let mut directives = MaybeUninit::<AVec<'a, Directive<'a>>>::uninit();
         let mut q = self.expect(open, LBrace);
         let base = self.top;

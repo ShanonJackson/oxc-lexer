@@ -111,12 +111,19 @@ step!(unary, z => {
     then!(z, f)
 });
 step!(await_, z => {
-    if unlikely((*z.s()).ctx & (AWAIT_CTX | UNDECIDED) != AWAIT_CTX) {
-        if (*z.s()).ctx & AWAIT_CTX == 0 {
+    let s = z.s();
+    let ctx = (*s).ctx & (AWAIT_CTX | UNDECIDED);
+    if unlikely(ctx != AWAIT_CTX) {
+        // Behind the name of a decorator there is something else.
+        let surely = z.tab != T_DECORATOR.as_ptr() && (*s).surely_awaits(z.p);
+        if ctx & AWAIT_CTX == 0 && !surely {
             // A name
             after!(z)
         }
-        (*z.s()).awaits(z.p);
+        if ctx & UNDECIDED == 0 {
+            bad!(z, z.p + 1)
+        }
+        (*s).found |= if surely { MODULE } else { AWAITS };
     }
     let e = new!(z, 32);
     w64(e, 0, from!(z, z.p) as u64);
@@ -422,7 +429,7 @@ step!(new_end<const BEHIND: bool>, z => {
         bad!(z, i)
     }
     let e = *z.fp & !LEVEL;
-    let (v, types) = Core::unwrapped(*val!(z, i - 1));
+    let (v, types) = Core::<true>::unwrapped(*val!(z, i - 1));
     if v as u8 == t::UPDATE {
         bad!(z, i)
     }
@@ -442,7 +449,7 @@ step!(new_end<const BEHIND: bool>, z => {
 step!(odd, z => {
     let s = z.s();
     let (k, i) = (kind!(z, z.p), z.p + 1);
-    if likely(k == KwSuper) && matches!(kind!(z, i), LParen | Dot | LBracket) {
+    if likely(k == KwSuper) && (matches!(kind!(z, i), LParen | LBracket) || kind!(z, i) == Dot && !is_private(kind!(z, i + 1))) {
         after!(z)
     }
     if k == KwYield {
@@ -848,11 +855,11 @@ step!(mark_statement, z => {
     let (k, next) = (kind!(z, z.p), kind!(z, z.p + 1));
     let expression = match x as u8 {
         c::LP | c::LB | c::NEW | c::TH => true,
-        c::ASYNC => next != KwFunction,
+        c::ASYNC => !matches!(next, KwFunction | Colon),
         c::IMPORT => matches!(next, LParen | Dot),
         c::LET => !(is!(next, IDENT) || matches!(next, LBrace | LBracket | Colon)),
         // `await` and `yield` as names
-        c::AWAIT | c::ODD => k == KwSuper || is_name(k, (*s).ctx) && next != Colon,
+        c::AWAIT | c::ODD => matches!(k, KwSuper | RegExp) || is_name(k, (*s).ctx) && next != Colon,
         _ => false,
     };
     if expression {
@@ -909,7 +916,13 @@ step!(mark_end<const BEHIND: bool>, z => {
     let s = z.s();
     let v = *val!(z, i - 1);
     shut!(z);
-    (*s).pure(token, v, lv!(z.top) < INFIX && ends!((*s).class_of(i) | SELF));
+    // Nothing belongs to the operand any more: an expression ends there, or what follows starts the next statement.
+    let x = (*s).class_of(i);
+    let alone = ends!(x | SELF) || x > c::TPL || matches!(x, c::BANG | c::INCDEC | c::AS) && !(*s).goes_on(i);
+    (*s).pure(token, v, lv!(z.top) < INFIX && alone);
+    if unlikely(*z.top as u8 == TS_ASSERTION) {
+        (*s).pure_assertions(z.top, v);
+    }
     if BEHIND {
         event_at!(z, i);
         other!(z)

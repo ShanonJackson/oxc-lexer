@@ -11,14 +11,16 @@
 //! * Elements of a list wait on the same stack. Finished values have level 0, where all operators stop, so that no other mark is needed. The bracket
 //!   that closes the list copies them into the arena.
 //!
+//! Types, patterns, JSX and what is rare are read by functions that the steps call. Declaration files consist of little else, see `ambient.rs`.
+//!
 //! The grammar and what is refused are those of the crate `threaded-ts`, which writes a flat tree.
-use crate::lists::{LONG, parameter};
+use crate::lists::{LONG, Paren, parameter};
 use crate::rare::{Member, TS_ASSERTION, TS_INSTANTIATION, What};
 use crate::types::{AGAIN, CONST_ALLOWED};
 use crate::simd::{V, and, b, eq, gt, ld, likely, lut, min, or, sel, sub, unlikely};
 use ast_common::comments::Marks;
 use ast_common::kinds::*;
-use ast_common::leaves::{Leaves, STRETCH, Turn, most_of};
+use ast_common::leaves::{Leaves, STRETCH, Turn, most, most_of};
 use ast_common::{Input, raw::Val};
 use ast_common::raw::{NONE_EXPRESSION, NONE_STATEMENT};
 use ast_common::tag;
@@ -190,9 +192,9 @@ pub(crate) const FRONT: usize = 512;
 /// Bytes between `info` and `val`, so that one register serves both. This is the limit for the length of a program: 16 million tokens. Most of it is never touched.
 pub(crate) const VALUES: usize = 1 << 25;
 
-/// Everything that is not in a register. It lies in front of `info`, so that the same register leads to it.
+/// Everything that is not in a register. It lies in front of `info`, so that the same register leads to it. For `LEAVES` see names.rs.
 #[repr(C)]
-pub(crate) struct Core {
+pub(crate) struct Core<const LEAVES: bool = true> {
     pub k: *const u8,
     /// The third word of every vector.
     pub arena: u64,
@@ -267,6 +269,14 @@ pub(crate) struct Core {
     pub turns: *mut Vec<Turned>,
     /// The parentheses that are known to open parameters, in order.
     pub known: *mut Vec<u32>,
+    /// What `closing` has found out, in order.
+    pub parens: *mut Vec<Paren>,
+    /// So many tokens get their leaves at once.
+    pub ahead: usize,
+    /// A function without leaves has met something that only the steps can read.
+    pub unusual: bool,
+    /// The steps have refused something that such a function has left to them.
+    pub refused: bool,
 }
 /// The start of a stretch: the token, the two values in front of it and what the leaf pass knew.
 pub(crate) type Turned = (usize, [u64; 2], Turn);
@@ -507,6 +517,8 @@ pub(crate) const NEAR: usize = 64;
 /// So many tokens get their leaves and classes at once: all of this and what the engine writes meanwhile fits into the second cache. Programs that are larger
 /// than the caches take a tenth less time than if all of it was made in advance.
 pub(crate) const AHEAD: usize = if cfg!(feature = "checks") { 128 } else { 2048 };
+/// The same where functions read a program and need the steps only here and there.
+pub(crate) const AHEAD_HERE: usize = 128;
 /// So many tokens fit into the lanes of a long program, see `window.rs`. What is left of this behind the tokens that something asks for is as far as the engine
 /// can go back without making leaves again.
 pub(crate) const RING: usize = if cfg!(feature = "checks") { 2048 } else { 4096 };
@@ -514,8 +526,10 @@ pub(crate) const RING: usize = if cfg!(feature = "checks") { 2048 } else { 4096 
 pub(crate) const ROOM: usize = if cfg!(feature = "checks") { 320 } else { RING };
 /// So many tokens behind the last one that is there may be written as well.
 const MORE: usize = 80;
+/// The leaf pass can start at the multiples of this.
+const STRETCH_START: usize = 64;
 
-impl Core {
+impl<const LEAVES: bool> Core<LEAVES> {
     /// `info` and `val` for token `i`, which it gives back. Behind an error nobody goes on: then this is the place in front of the first token, where there is
     /// the end of the program and a value that can be looked at.
     #[cold]
@@ -526,7 +540,7 @@ impl Core {
         }
         // A few behind the end are there with the last ones. The one in front of the first token is always there.
         while i >= self.ready && i < self.n + 8 {
-            self.prepare(AHEAD);
+            self.prepare(self.ahead);
         }
         i
     }
@@ -563,7 +577,7 @@ impl Core {
         let old = from.saturating_sub(NEAR);
         let until = if to == n {
             // Behind the last token the engine looks at the values of a few more, which have to be those of no operand.
-            for i in n..n.next_multiple_of(64) + 16 {
+            for i in n..n + 80 {
                 *val.add(i) = *val.sub(1);
             }
             self.ready = NO;
@@ -624,9 +638,29 @@ impl Core {
         let val = self.base.add(VALUES).cast::<u64>();
         (*val.add(from).sub(2), *val.add(from).sub(1)) = (before[0], before[1]);
         while self.made < p + 8 && self.made < self.n {
-            self.prepare(AHEAD);
+            self.prepare(self.ahead);
         }
         *val.add(p).sub(1) = front;
+    }
+    /// The steps start at token `p`, wherever they have been before.
+    pub(crate) unsafe fn skip_to(&mut self, p: usize) {
+        let from = p.saturating_sub(8) & !(STRETCH_START - 1);
+        let nothing = Leaves::nothing();
+        if self.far == 0 {
+            // They have not been anywhere. If they come back to what lies in between, it is from here on.
+            let input = &*self.input;
+            let block = input.allocator.alloc_layout(Layout::from_size_align_unchecked(most(input), 64));
+            (*self.leaves).move_to(input, block.as_ptr());
+            (*self.turns).push((0, [nothing.0; 2], (*self.leaves).turn()));
+        }
+        if from > self.made {
+            (*self.leaves).skip(&*self.input, self.made, from);
+            let val = self.base.add(VALUES).cast::<Val>().add(from);
+            (*val.sub(1), *val.sub(2)) = (nothing, nothing);
+            (self.made, self.low, self.ready) = (from, from, from);
+        } else {
+            self.back_to(p, nothing.0);
+        }
     }
     /// The comments that say something about what follows.
     #[cold]
@@ -685,7 +719,7 @@ pub(crate) fn address() -> usize {
     std::hint::black_box(&raw const here) as usize
 }
 
-impl Core {
+impl<const LEAVES: bool> Core<LEAVES> {
     /// The same for functions that also give a value.
     #[cold]
     #[inline(never)]
@@ -697,6 +731,9 @@ impl Core {
     pub(crate) unsafe fn fail(&mut self, i: usize) -> usize {
         if self.err == NO {
             self.err = i.min(self.n);
+            if !LEAVES {
+                return self.n;
+            }
             // Whoever asked may still write into what it takes for a node.
             let nowhere = entry(self.bump.sub(NOWHERE), 0, 0);
             *self.base.add(VALUES).cast::<u64>().sub(1) = nowhere;
@@ -747,7 +784,10 @@ impl Core {
     #[cfg_attr(feature = "checks", track_caller)]
     pub(crate) unsafe fn near(&self, i: usize) -> *mut u64 {
         #[cfg(feature = "checks")]
-        self.there(i);
+        {
+            assert!(LEAVES, "there are no leaves");
+            self.there(i);
+        }
         self.base.add(VALUES).cast::<u64>().add(i)
     }
     #[inline(always)]
@@ -1234,14 +1274,14 @@ unsafe fn place(tab: *const F, fp: *mut u64) -> u32 {
     }
 }
 
-impl Core {
+impl<const LEAVES: bool> Core<LEAVES> {
     /// Which statement can stand in a place: the bits of the context that say so.
     unsafe fn stand(&self, tab: *const F, top: *mut u64, fp: *mut u64) -> u32 {
         if tab == T_ALONE.as_ptr() {
             ALONE
         } else if tab == T_ALONE_FN.as_ptr() {
             ALONE | FN_OK
-        } else if (lv!(top) == 0 || lv!(top) == PART && matches!(*top as u8, W_HINT | W_DECLARE))
+        } else if (lv!(top) == 0 || lv!(top) == PART && matches!(*top as u8, W_HINT | W_DECLARE | W_ONE))
             && (*fp as u8 == t::B_NAMESPACE || *fp as u8 == t::B_PROGRAM && (self.module || self.ts))
         {
             OUTER
@@ -1258,14 +1298,15 @@ include!("functions.rs");
 include!("typed.rs");
 include!("tables.rs");
 
-/// Parses the program from token `first` on. Its statements lie on the stack between `top` and `Core::end` then.
-pub(crate) unsafe fn run(core: *mut Core, first: usize, top: *mut u64) {
+/// Parses the program from token `first` on. The statements in front of that lie on the stack between `from` and `top`, and all of them between `from` and
+/// `Core::end` then.
+pub(crate) unsafe fn run(core: *mut Core, first: usize, from: *mut u64, top: *mut u64) {
     let s = core;
-    *top = entry(std::ptr::null(), 0, t::B_PROGRAM);
+    *from = entry(std::ptr::null(), 0, t::B_PROGRAM);
     let w = (*s).info(first);
     let before = first.wrapping_sub(1);
     let t = T_STMT.as_ptr();
-    enter_statement((*s).base, (*s).spans, before, before.wrapping_add((w >> 8) as usize), (w & 0xFF) as usize, top, top, t, (*s).bump);
+    enter_statement((*s).base, (*s).spans, before, before.wrapping_add((w >> 8) as usize), (w & 0xFF) as usize, top, from, t, (*s).bump);
 }
 step!(enter_statement, z => { next!(z, S) });
 
@@ -1275,7 +1316,7 @@ pub(crate) mod place {
 }
 pub(crate) type Place = &'static T;
 
-impl Core {
+impl<const LEAVES: bool> Core<LEAVES> {
     /// Reads an expression from token `i` on. Its value lies in front of the token that this gives. With the level `UNARY` it is only an operand.
     #[inline(never)]
     pub(crate) unsafe fn run(&mut self, i: usize, tab: Place, ctx: u32, level: u8) -> usize {
@@ -1291,6 +1332,23 @@ impl Core {
     pub(crate) unsafe fn run_arrow(&mut self, q: usize, ctx: u32) -> usize {
         self.enter(arrow_typed, q, &T_ONE_TERN, ctx, 0)
     }
+    /// Reads one statement of the program or of a namespace, from token `p` on: the token behind it, and the statement.
+    pub(crate) unsafe fn run_statement(&mut self, p: usize, ctx: u32) -> (usize, u64) {
+        let s = (&raw mut *self).cast::<Core>();
+        let (top, old) = ((*s).top, (*s).ctx);
+        (*s).ctx = ctx & OWN_CTX;
+        let fp = top.add(1);
+        *fp = entry(std::ptr::null(), 0, t::B_NAMESPACE);
+        let t = fp.add(1);
+        *t = entry(std::ptr::null(), PART, W_ONE);
+        let w = (*s).info(p);
+        let before = p.wrapping_sub(1);
+        let tab = T_STMT.as_ptr();
+        let e = enter_statement((*s).base, (*s).spans, before, before.wrapping_add((w >> 8) as usize), (w & 0xFF) as usize, t, fp, tab, (*s).bump);
+        (*s).top = top;
+        (*s).ctx = old;
+        if (*s).err != NO { ((*s).n, 0) } else { (e, *(*s).val(e - 1) & !LEVEL) }
+    }
     /// Takes the first step with token `p` as the event at hand.
     #[inline(always)]
     unsafe fn enter(&mut self, step: Step, p: usize, tab: Place, ctx: u32, level: u8) -> usize {
@@ -1298,7 +1356,7 @@ impl Core {
             return self.n;
         }
         // The steps find all of this through a pointer of their own. It comes from this one, so that the compiler takes nothing in here for unchanged.
-        let s: *mut Core = self;
+        let s = (&raw mut *self).cast::<Core>();
         let (top, old) = ((*s).top, (*s).ctx);
         (*s).ctx = ctx & OWN_CTX;
         let t = top.add(1);

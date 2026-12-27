@@ -651,6 +651,8 @@ const W_DEFAULT: u8 = 4;
 pub(crate) const W_HINT: u8 = 5;
 /// The same with `declare` in front of it, see there.
 pub(crate) const W_DECLARE: u8 = 6;
+/// All that a function has started the engine for.
+const W_ONE: u8 = 7;
 
 step!(try_, z => {
     let e = new!(z, 40);
@@ -674,6 +676,10 @@ step!(part_end, z => {
     let e = *z.top;
     let (part, next) = (e as u8, kind!(z, z.p));
     let e = node(e);
+    if part == W_ONE {
+        (*z.s()).bump = z.bump;
+        return z.p;
+    }
     if part == W_DO {
         put(v, e.add(16));
         if next != KwWhile || kind!(z, z.p + 1) != LParen {
@@ -721,7 +727,7 @@ step!(part_end, z => {
             let mut i = z.p + 1;
             if likely(kind!(z, i) == LParen) {
                 let name = *val!(z, i + 1);
-                if likely(name as u8 == t::IDENT && kind!(z, i + 2) == RParen) {
+                if likely(name as u8 == t::IDENT && kind!(z, i + 2) == RParen && is_name(kind!(z, i + 1), (*z.s()).ctx)) {
                     w64(h, 16, *z.spans.add(i + 1));
                     w64(h, 24, id(i + 1, 3) as u64);
                     put_as(name, h.add(32), t::BIND);
@@ -777,7 +783,7 @@ step!(import, z => {
     if ctx & OUTER == 0 {
         bad!(z, z.p)
     }
-    let i = call!(z, import(z.p, ctx));
+    let i = call!(z, import_statement(z.p, ctx));
     delivered!(z, i)
 });
 step!(import_alone, z => {
@@ -798,10 +804,11 @@ step!(export, z => {
         go!(z, export_default)
     }
     if !(matches!(k, KwConst | KwVar | KwLet | KwFunction | KwClass) || k == KwAsync && kind!(z, i + 1) == KwFunction) {
-        if (*z.s()).ts && matches!(k, KwType | KwInterface | KwEnum | KwDeclare | KwAbstract | KwNamespace | KwModule | KwGlobal) && !matches!(kind!(z, i + 1), LBrace | Star) {
+        let declares = matches!(k, KwInterface | KwEnum | KwDeclare | KwAbstract | KwNamespace | KwModule | KwGlobal);
+        if (*z.s()).ts && (declares || k == KwType && !matches!(kind!(z, i + 1), LBrace | Star)) {
             go!(z, export_typed)
         }
-        let i = call!(z, export(z.p, ctx));
+        let i = call!(z, export_statement(z.p, ctx));
         delivered!(z, i)
     }
     let e = new!(z, 32);
@@ -819,9 +826,12 @@ step!(export, z => {
 });
 step!(export_default, z => {
     let s = z.s();
+    // Such a comment may stand in front of each of the words.
+    hint!(z, z.p + 1);
     let i = z.p + 2;
     let k = kind!(z, i);
-    if k == At || (*s).ts && (k == KwAbstract && kind!(z, i + 1) == KwClass || k == KwInterface) {
+    hint!(z, i - 1);
+    if k == At || (*s).ts && (k == KwAbstract && kind!(z, i + 1) == KwClass && (*s).goes_on(i + 1) || k == KwInterface) {
         let ctx = statement_ctx!(z);
         let i = call!(z, export_default(z.p, ctx));
         delivered!(z, i)

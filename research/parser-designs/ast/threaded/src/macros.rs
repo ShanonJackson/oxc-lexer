@@ -398,7 +398,8 @@ macro_rules! class_method { ($z:ident, $key:expr, $tag:expr, $start:expr, $small
 /// The key of a member by its value, and its tag; 0 if it cannot be one.
 macro_rules! class_key { ($z:ident, $i:expr) => {{
     let v = *val!($z, $i);
-    (v, if is_private(kind!($z, $i)) { tag!(PropertyKey::PrivateIdentifier) } else { *KEY.as_ptr().add(v as u8 as usize) })
+    // Behind a dot a private name is a member of what stands in front of that.
+    (v, if is_private(kind!($z, $i)) && v as u8 != t::PRIVATE { tag!(PropertyKey::PrivateIdentifier) } else { *KEY.as_ptr().add(v as u8 as usize) })
 }}; }
 /// The field with the value in front of token `$i` ends at `$end` of the text. Below its entry lies the context of the class.
 macro_rules! field_end { ($z:ident, $i:expr, $end:expr) => {{

@@ -71,7 +71,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         if self.covers != 0 {
             self.fail(self.cover);
         }
-        if let Some(&part) = self.illegal.first() {
+        if let Some(&part) = self.illegal.iter().min() {
             self.fail(part as usize);
         }
         self.list(base, body);

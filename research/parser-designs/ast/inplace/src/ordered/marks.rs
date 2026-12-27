@@ -61,7 +61,9 @@ impl Builder<'_, '_, '_> {
         loop {
             let node = v.node();
             let behind = v.tag() == expression::UPDATE && *node.add(13) == 0;
-            if !behind && !matches!(v.tag(), expression::BINARY | expression::LOGICAL | expression::ASSIGNMENT | expression::CONDITIONAL) {
+            // In a pattern that is assigned to, `a = b` has the number that a class has elsewhere.
+            let with_default = v.tag() == target::WITH_DEFAULT && node != (*self.val.add(t)).node();
+            if !behind && !with_default && !matches!(v.tag(), expression::BINARY | expression::LOGICAL | expression::ASSIGNMENT | expression::CONDITIONAL) {
                 break;
             }
             v = Val::read(node.add(16));

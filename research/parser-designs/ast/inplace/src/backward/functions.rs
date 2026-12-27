@@ -129,6 +129,7 @@ impl Builder<'_, '_, '_> {
         self.parameters(t, FormalParameterKind::ArrowFormalParameters as u32, node.add(64));
         let arrow = self.closer(t) + 1;
         self.arrow(node, s, t, arrow);
+        *self.ends(t) = node;
     }
     /// `a => b` at its arrow
     #[inline(always)]
@@ -145,6 +146,7 @@ impl Builder<'_, '_, '_> {
         self.value(name).with_tag(target::BOUND_NAME).write(parameter.add(40));
         parameter.add(56).cast::<[u64; 2]>().write([0; 2]);
         self.arrow(node, s, name, t);
+        *self.ends(t) = node;
     }
     /// The function at `node` that begins with token `s`, `async` in front of `t` or `t` itself, and has its arrow at `arrow`. The parameters lie behind it.
     #[inline(always)]
@@ -165,7 +167,6 @@ impl Builder<'_, '_, '_> {
         } else {
             self.want(e, node.add(40), How::Plain, v);
         }
-        *self.ends(t) = node;
     }
 
     // ---- methods and members ----

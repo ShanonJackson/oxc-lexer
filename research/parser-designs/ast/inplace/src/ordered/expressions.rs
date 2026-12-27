@@ -360,7 +360,8 @@ impl Builder<'_, '_, '_> {
     pub unsafe fn key(&mut self, t: usize) -> Val {
         let v = *self.val.add(t);
         let tag = KEYS[v.tag() as usize];
-        if likely(tag != 0 && *self.kinds.add(t) != k::PrivateIdent) { v.with_tag(tag) } else { self.odd_key(t) }
+        // One comparison for both kinds of private names.
+        if likely(tag != 0 && *self.kinds.add(t) | 16 != k::PrivateIdentEscaped) { v.with_tag(tag) } else { self.odd_key(t) }
     }
     /// A reserved word or a private name.
     #[cold]

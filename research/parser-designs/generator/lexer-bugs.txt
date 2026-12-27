@@ -15,6 +15,11 @@ tsm let a:import('b')<<c>()=>d>
 #    Behind a type with `!` or `?`, which only comments should have: the parser of TypeScript reads them everywhere
 tsm a<b<!c>>(d)
 tsm let a:b<c<d?>>
+#    in front of a call the first one is another program, a sequence of comparisons, without an error
+tsm a<!b,c<d>>(f)
+tsm a<?b,c<d,e>>(f)
+#    Behind a function type whose parameter has a default value with `<` or `>` in it
+tsm a<<b>(c=d<e)=>e>(f)
 #    Behind `asserts`, which the parser reads in every type, and behind a name with an escape
 tsm x<y<asserts b>>()
 tsm c<a<a\u{62}<b>>>(d)
@@ -51,6 +56,9 @@ tsm let{a=b<c>>>d}=e
 tsm ({a=b<c>=d}=e)
 tsm function f({a=b<c>>d}){}
 tsm let a:b<{[c<d<e>>f]:g}>
+#    in front of the parenthesis of a shift, behind a comparison
+tsm a<(b)<c>>(d)
+tsm a<new a<b>>(c)
 
 # 3. TSX: `of`, `await` and `yield` as names of types, type arguments behind them are taken for an element.
 tsxm let a:of<b>
@@ -119,3 +127,12 @@ tsm let x:abstract\n/r/g
 jsxs a\n--> b
 #    A block comment whose only line break is U+2028 or U+2029 has the kind `SingleLineBlock`, in `oxc_parser` it is `MultiLineBlock`
 #    (`has_nl_cr`, src/pipeline/carve/comments.rs).
+#    `@license` at the very end of a comment that starts with something else does not count: `comment_content` says `None` and not `Legal`, because
+#    lines 33 and 66 of the same file ask for a byte behind it. The tokens are right.
+js //a@license\nb
+js /*a@license*/b
+#    In scripts, `<<!--` is `<` and a comment to the lexer, and `<<`, `!`, `--` to `oxc_parser`. The specification takes the longest token, `<<`.
+jss a<<!--b\nc
+
+# 8. No bug, but a difference: the lexer takes U+0085 and U+200B for white space, as the scanner of TypeScript does, on purpose (src/pipeline/bytes.rs,
+#    `unicode_ws_len`). For `oxc_parser` and for the specification they are illegal characters.

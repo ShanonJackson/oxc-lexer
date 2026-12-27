@@ -2,7 +2,7 @@
 use crate::events::{self, Lists, Rest, Ring};
 use crate::machine::*;
 use crate::nodes::Blank;
-use crate::tables::PROGRAM;
+use crate::tables::{JUMPS, PROGRAM};
 use ast_common::Input;
 use ast_common::kinds::Hashbang;
 use ast_common::leaves::Leaves;
@@ -55,11 +55,11 @@ impl Default for Memory {
     }
 }
 
-/// The program, or the token at which it was refused.
+/// The program, or the token at which it was refused. With `ONLY_JUMPS` it stays empty, because the steps do nothing.
 ///
 /// # Safety
 /// The lanes have to be those of the program.
-pub unsafe fn build<'a>(memory: &mut Memory, input: &Input<'a, '_>, ast: Ast) -> Result<Program<'a>, usize> {
+pub unsafe fn build<'a, const ONLY_JUMPS: bool>(memory: &mut Memory, input: &Input<'a, '_>, ast: Ast) -> Result<Program<'a>, usize> {
     let n = input.n;
     room(&mut memory.stack, (LISTED * n + 4096) / 8);
     room(&mut memory.ends, 2 * n + 64);
@@ -105,6 +105,11 @@ pub unsafe fn build<'a>(memory: &mut Memory, input: &Input<'a, '_>, ast: Ast) ->
     empty!(z, (&raw mut (*rest).directives).cast());
     events::new_block(&mut z, 0);
     begin!(z, base, first);
+    if ONLY_JUMPS {
+        z.tab = JUMPS.as_ptr();
+        empty!(z, (&raw mut (*rest).body).cast());
+        (*rest).lists.waiting.never = true;
+    }
     events::refill(&mut z);
     let end = pass(z.ev, z.i, z.val, z.spans, z.bump, z.hole, z.fp, z.top, z.tab, z.cx, z.pending);
 
@@ -134,12 +139,20 @@ fn illegal_template(rest: &Rest) -> Option<usize> {
 #[cold]
 #[inline(never)]
 fn find_illegal(rest: &Rest) -> Option<usize> {
-    rest.leaves.illegal.iter().map(|&i| i as usize).find(|&i| {
-        let head = match rest.ast.role(i) {
-            TPL_MID => rest.ast.enclosing(i).unwrap_or(i),
-            TPL_TAIL => rest.ast.open(i),
-            _ => i,
+    let mut illegal = rest.leaves.illegal.iter().map(|&i| i as usize).peekable();
+    let last = *rest.leaves.illegal.last()? as usize;
+    // The roles of the first parts of the templates that are open
+    let mut heads = Vec::new();
+    (0..=last).find(|&i| {
+        let role = rest.ast.role(i);
+        let head = match role {
+            TPL_MID => heads.last().copied(),
+            TPL_TAIL => heads.pop(),
+            _ => Some(role),
         };
-        !matches!(rest.ast.role(head), TAGGED | TAG_HEAD)
+        if matches!(role, TPL_HEAD | TAG_HEAD) {
+            heads.push(role);
+        }
+        illegal.next_if_eq(&i).is_some() && !matches!(head, Some(TAGGED | TAG_HEAD))
     })
 }

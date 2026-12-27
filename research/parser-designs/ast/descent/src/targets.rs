@@ -7,7 +7,7 @@ use crate::nodes::*;
 use crate::parser::*;
 use ast_common::kinds::*;
 use ast_common::leaves::id;
-use ast_common::raw::Val;
+use ast_common::raw::{Val, vector};
 use ast_common::tag;
 use oxc_ast::ast::*;
 
@@ -156,7 +156,8 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
                     self.fail(token(last));
                 }
                 rest = last.node();
-                *node.add(24).cast::<u32>() = len as u32 - 1;
+                // Its place is no room to grow into: an object pattern gets a list of its own, which has none.
+                vector(node.add(16), items, len - 1, self.arena);
             }
         }
         *node.cast::<*mut u8>().add(5) = rest;

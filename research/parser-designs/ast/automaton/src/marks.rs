@@ -17,6 +17,8 @@ pub struct Waiting {
     list: Vec<Mark>,
     /// The first token that one of them waits for.
     pub next: usize,
+    /// Nobody makes calls and functions, so that there is nothing to wait for.
+    pub never: bool,
 }
 struct Mark {
     token: usize,
@@ -38,7 +40,7 @@ enum Place {
 
 impl Default for Waiting {
     fn default() -> Self {
-        Self { list: Vec::new(), next: usize::MAX }
+        Self { list: Vec::new(), next: usize::MAX, never: false }
     }
 }
 impl Waiting {
@@ -58,6 +60,9 @@ impl Waiting {
             }
             if tree.before(i) == ASYNC {
                 // Such a comment stands in front of `async`, not behind it.
+                continue;
+            }
+            if self.never {
                 continue;
             }
             for (content, comments) in [(CommentContent::Pure, m.pure), (CommentContent::NoSideEffects, m.no_side_effects)] {
@@ -196,6 +201,7 @@ impl Tree<'_> {
         match self.role(i) {
             EXPORT if self.role(i + 1) == EXPORT_DEFAULT => self.declared(i + 2).or_else(|| self.expressed(i + 2)),
             EXPORT => self.declared(i + 1).or_else(|| self.constant(i + 1)),
+            EXPORT_DEFAULT => self.declared(i + 1).or_else(|| self.expressed(i + 1)),
             VAR if self.before(i) != FOR_HEAD => self.constant(i),
             GROUP => Some((self.ast.closer(i), Place::Group)),
             _ => self.declared(i).or_else(|| self.expressed(i)),

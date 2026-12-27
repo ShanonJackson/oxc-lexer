@@ -1,25 +1,28 @@
 //! Recursive descent for JavaScript, JSX and TypeScript in steps that jump to each other, writing the tree of `oxc_ast`.
 //!
-//! See `engine.rs`. Guaranteed tail calls and the calling convention `preserve_none` are both unstable: `RUSTC_BOOTSTRAP=1`.
+//! See `engine.rs`, and `ambient.rs` for declaration files, which ordinary functions read. Guaranteed tail calls and the calling convention `preserve_none` are
+//! both unstable: `RUSTC_BOOTSTRAP=1`.
 #![recursion_limit = "256"]
 #![allow(unsafe_op_in_unsafe_fn, unused_unsafe, non_upper_case_globals, private_interfaces, incomplete_features, unused_doc_comments, clippy::missing_safety_doc)]
 #![feature(explicit_tail_calls, rust_cold_cc, rust_preserve_none_cc)]
+mod ambient;
 mod declarations;
 mod engine;
 mod jsx;
 mod lists;
+mod names;
 mod rare;
 mod simd;
 mod types;
 mod window;
 
 use ast_common::comments::{Marks, comments};
-use ast_common::kinds::{Hashbang, KwAwait, TemplateHead, TemplateMiddle, TemplateNoSub, TemplateTail};
+use ast_common::kinds::{Eof, Hashbang, KwAwait, TemplateHead, TemplateNoSub, TemplateTail};
 use ast_common::leaves::{Leaves, most};
 use ast_common::program::program;
-use ast_common::raw::arena;
+use ast_common::raw::{arena, give_back};
 use ast_common::{Design, Input};
-use engine::{AHEAD, AMBIENT, ANY, AWAIT_CTX, AWAITS, Core, FRONT, MODULE, NO, RETURN_CTX, RING, ROOM, Turned, UNDECIDED, VALUES};
+use engine::{AHEAD, AHEAD_HERE, AMBIENT, ANY, AWAIT_CTX, AWAITS, Core, FRONT, IN, MODULE, NO, RETURN_CTX, RING, ROOM, Turned, UNDECIDED, VALUES};
 use oxc_allocator::Vec as AVec;
 use oxc_ast::ast::{CommentContent, Directive, Program, Statement};
 use oxc_span::SourceType;
@@ -57,6 +60,7 @@ pub struct Threaded {
     vain: Vec<(u32, u32)>,
     turns: Vec<Turned>,
     known: Vec<u32>,
+    parens: Vec<lists::Paren>,
     /// The lanes of long programs
     window: Window,
 }
@@ -123,9 +127,14 @@ impl Threaded {
         lap!(t, 0);
         let mut comments = comments(input, &mut self.marks);
         lap!(t, 1);
-        // The leaves go up from the middle of the block, everything else goes down from there.
+        // Declarations are read by functions that make the leaves themselves, unless a comment says something about one or the lexer has found something wrong.
+        let functions = input.dts() && self.marks.is_empty() && input.tokens.diagnostics().is_empty();
+        // The leaves go up from the middle of the block, everything else goes down from there. The functions need no room for leaves, except where they start
+        // the steps; so the nodes of all files lie in the same place, at the end of the arena, and there is a good chance that it is in the cache.
         let nodes = NODES * (n + 16);
-        let memory = input.allocator.alloc_layout(Layout::from_size_align_unchecked(nodes + most(input), 64)).as_ptr().add(nodes);
+        let size = if functions { nodes } else { nodes + most(input) };
+        let block = input.allocator.alloc_layout(Layout::from_size_align_unchecked(size, 64)).as_ptr();
+        let memory = block.add(nodes);
 
         let mut leaves = Leaves::new(input, base.add(VALUES).cast(), memory, std::mem::take(&mut self.illegal));
         let kinds = input.kinds.as_ptr();
@@ -137,6 +146,7 @@ impl Threaded {
         self.vain.clear();
         self.turns.clear();
         self.known.clear();
+        self.parens.clear();
         // What stands for the end behind an error
         *base.cast::<u16>().sub(1) = engine::END;
         core.write(Core {
@@ -189,21 +199,38 @@ impl Threaded {
             far: 0,
             turns: &raw mut self.turns,
             known: &raw mut self.known,
+            parens: &raw mut self.parens,
+            ahead: if functions { AHEAD_HERE } else { AHEAD },
+            unusual: false,
+            refused: false,
         });
         lap!(t, 2);
-        (*core).prepare(AHEAD);
-        // If the leaves are not all there yet, there can be more of these.
-        (*core).escapes = n > AHEAD || !leaves.illegal.is_empty();
         let first = (*kinds == Hashbang) as usize;
-        #[cfg(feature = "clock")]
-        {
-            t = core::arch::x86_64::_rdtsc();
-            INSIDE = 0;
+        if functions {
+            #[cfg(feature = "clock")]
+            {
+                INSIDE = 0;
+            }
+            let s = &mut *core.cast::<Core<false>>();
+            let end = s.declarations(first, ctx | IN);
+            if s.err == NO && input.kinds[end] != Eof {
+                s.fail(end);
+            }
+            s.end = s.top;
+        } else {
+            (*core).prepare(AHEAD);
+            // If the leaves are not all there yet, there can be more of these.
+            (*core).escapes = n > AHEAD || !leaves.illegal.is_empty();
+            #[cfg(feature = "clock")]
+            {
+                t = core::arch::x86_64::_rdtsc();
+                INSIDE = 0;
+            }
+            engine::run(core, first, stack, stack);
+            #[cfg(feature = "checks")]
+            assert!(leaves.bump as usize + 256 <= memory as usize + most(input), "the leaves take more than has been counted");
         }
-        engine::run(core, first, stack);
         lap!(t, 6);
-        #[cfg(feature = "checks")]
-        assert!(leaves.bump as usize + 256 <= memory as usize + most(input), "the leaves take more than has been counted");
         #[cfg(feature = "clock")]
         {
             CLOCK[6] -= INSIDE;
@@ -221,10 +248,11 @@ impl Threaded {
         } else if s.covers != 0 {
             s.cover
         } else {
-            illegal.iter().map(|&i| i as usize).find(|&i| !self.tagged.contains(&(head(input.kinds, i) as u32))).unwrap_or(NO)
+            untagged(input.kinds, &illegal, &mut self.tagged).unwrap_or(NO)
         };
         self.illegal = illegal;
         if err != NO {
+            give_back(input.allocator, block, block.add(size));
             return (Err(err), found);
         }
 
@@ -243,25 +271,40 @@ impl Threaded {
         // SAFETY: both are vectors in the arena of this allocator.
         let directives = lists.as_ptr().cast::<AVec<'a, Directive<'a>>>().read();
         let body = lists.as_ptr().add(3).cast::<AVec<'a, Statement<'a>>>().read();
+        give_back(input.allocator, block, s.bump);
         let program = program(input, comments, directives, body);
         lap!(t, 7);
         (Ok(program), found)
     }
 }
-/// The token that starts the template which token `i` is a part of.
-fn head(kinds: &[u8], mut i: usize) -> usize {
-    let mut depth = 0;
-    loop {
-        match kinds[i] {
-            TemplateNoSub if depth == 0 => return i,
-            TemplateTail => depth += 1,
-            TemplateHead if depth <= 1 => return i,
-            TemplateHead => depth -= 1,
-            TemplateMiddle if depth == 0 => depth = 1,
+/// The first of the parts of templates with illegal escapes whose template has no tag in front of it. `tagged` has the first tokens of those that have one.
+fn untagged(kinds: &[u8], illegal: &[u32], tagged: &mut [u32]) -> Option<usize> {
+    let last = *illegal.last()? as usize;
+    // What has been read again stands there twice.
+    tagged.sort_unstable();
+    let mut has_tag = false;
+    let mut around = Vec::new();
+    let mut illegal = illegal.iter().map(|&i| i as usize);
+    let mut next = illegal.next();
+    for (i, &kind) in kinds[..=last].iter().enumerate() {
+        match kind {
+            TemplateNoSub | TemplateHead => {
+                around.push(has_tag);
+                has_tag = tagged.binary_search(&(i as u32)).is_ok();
+            }
             _ => {}
         }
-        i -= 1;
+        if next == Some(i) {
+            if !has_tag {
+                return next;
+            }
+            next = illegal.next();
+        }
+        if matches!(kind, TemplateNoSub | TemplateTail) {
+            has_tag = around.pop().unwrap_or(false);
+        }
     }
+    None
 }
 
 impl Design for Threaded {

@@ -230,9 +230,10 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             let s = self.input.tokens.atoms()[before];
             self.decoded(s.start(), s.end(), false).as_str().unwrap_or("")
         };
-        let mut x = IdentifierName::new(self.span(p, p + 1), "", &self.with(id(p, 0)));
-        x.name = Name::from(text);
-        copy((&raw const x).cast(), node, 4);
+        *node.cast::<u64>() = *self.spans.add(p);
+        // The upper half is the reference or symbol of other names, which there is none of yet.
+        *node.cast::<u64>().add(1) = id(p, 0) as u64;
+        node.add(16).cast::<Name>().write(Name::from(text));
     }
 
     /// Text that the lexer has decoded.

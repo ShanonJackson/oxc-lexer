@@ -88,17 +88,10 @@ step!(generic, z => {
     w64(e, 0, from!(z, z.p) as u64);
     w64(e, 8, id(z.p, 2) as u64);
     let i = call!(z, assertion(e, z.p, ctx));
-    // A comment in front of the first of several is about what all of them are said of.
     let s = z.s();
-    let mut first = z.p;
-    let mut t = z.top;
-    while unlikely(*t as u8 == TS_ASSERTION && lv!(t) == UNARY) {
-        first = (*s).token(node(*t));
-        t = t.sub(1);
-    }
     push!(z, entry(e, UNARY, TS_ASSERTION));
-    if unlikely((*s).marked) && (*(*s).marks).pure(first).is_some() && !(*s).is_prefix(i) {
-        open!(z, T_PURE, entry(first as *const u8, 0, t::PAREN));
+    if unlikely((*s).marked) && (*s).has_pure_assertion(z.top, i) {
+        open!(z, T_PURE, entry(i as *const u8, 0, t::PAREN));
     }
     from_token!(z, i);
     operand!(z)
@@ -115,7 +108,8 @@ step!(as_type, z => {
     if lv!(z.top) >= REL {
         let end = end!(z, z.p - 1);
         while lv!(z.top) >= REL {
-            last = lv!(z.top);
+            // `#a in b` counts as an operand.
+            last = if *z.top as u8 == t::PRIVATE_IN { 0 } else { lv!(z.top) };
             give!(z, v, end);
         }
     }
@@ -204,7 +198,9 @@ step!(namespace_open, z => {
     *t.add(4) = entry(b, 0, t::B_NAMESPACE);
     z.fp = t.add(4);
     z.top = z.fp;
-    (*s).ctx &= !(AWAIT_CTX | YIELD_CTX | UNDECIDED);
+    // Behind `export`, `await` keeps its meaning; `declare` has seen to that already.
+    let kept = *t as u16 == W_DECLARE as u16 | (PART as u16) << 8 || behind_export(t);
+    (*s).ctx &= !(UNDECIDED | if kept { 0 } else { AWAIT_CTX });
     from_token!(z, z.p + 1);
     statement!(z)
 });
@@ -232,6 +228,11 @@ step!(namespace_end, z => {
 
 // ------------------------------------------------------------------------------------------ `declare`, `export`
 
+/// Whether a statement on top of the entry `t` stands behind `export`. A comment that says something may be between them.
+pub(crate) unsafe fn behind_export(t: *const u64) -> bool {
+    let t = t.sub((*t as u16 == W_HINT as u16 | (PART as u16) << 8) as usize);
+    lv!(t) == PLAIN && *t as u8 == tag!(Statement::ExportDeclaration)
+}
 /// The `declare` at token `p` says something about the statement behind it.
 step!(declare, z => {
     let s = z.s();
@@ -239,9 +240,7 @@ step!(declare, z => {
         bad!(z, z.p)
     }
     // Not a node but a token, and what this changes. Behind `export`, `await` keeps its meaning.
-    let t = z.top.sub((*z.top as u16 == W_HINT as u16 | (PART as u16) << 8) as usize);
-    let exported = lv!(t) == PLAIN && *t as u8 == tag!(Statement::ExportDeclaration);
-    let ctx = if exported { (*s).ctx } else { (*s).ctx & !(AWAIT_CTX | UNDECIDED) } | AMBIENT;
+    let ctx = if behind_export(z.top) { (*s).ctx } else { (*s).ctx & !AWAIT_CTX } | AMBIENT;
     push!(z, entry((z.p << 17 | ((*s).ctx ^ ctx) as usize) as *const u8, PART, W_DECLARE));
     (*s).ctx = ctx;
     from_token!(z, z.p + 1);

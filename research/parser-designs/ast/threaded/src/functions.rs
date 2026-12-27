@@ -53,7 +53,7 @@ step!(function_rare<const DECL: bool, const ASYNC: bool>, z => {
         bad!(z, i)
     }
     function_node!(z, f, from!(z, first), id(first, 2), if DECL { FunctionType::FunctionDeclaration } else { FunctionType::FunctionExpression }, star as u32 | (ASYNC as u32) << 8, 0);
-    if unlikely(kind!(z, i) == Lt) {
+    if unlikely(kind!(z, i) == Lt) && (*s).ts {
         let ctx = (*s).ctx;
         i = call!(z, type_parameters(f.add(48), i, ctx, CONST_ALLOWED));
     }

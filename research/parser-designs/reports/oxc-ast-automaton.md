@@ -112,11 +112,28 @@ build. All earlier versions are archives in $S/ast/work-automaton/keep; the crat
 * No timing in a quiet phase of the machine's memory, so the absolute numbers are too high.
 * Lapses against the rules: six tiny `ast-bench --check` calls early on ran without `heavy`, and a copy of my own sources landed in /tmp/src by mistake and was removed.
 
+## Second look: what a fresh pair of eyes found
+
+Another agent, who had not written it, attacked the automaton and the in-place builders afterwards. All of this is repaired in `ast/automaton` and `ast/inplace`:
+
+* `do if (a) b; else c; while (d)`: an `else` behind a `do` whose body has an inner `if` without one was refused.
+* Comments such as `#__PURE__` behind `async` were attached to the wrong token.
+* Two stack overflows. `stmt_end` followed long chains by calling itself (`do if(a) if(a) ..`), and nested assignment patterns were read again at every level. Both are loops now, with a limit of
+  4,000 brackets (`DEEP` in `lanes/src/rdl.rs`) behind which the parser refuses the file.
+* Quadratic time on long chains `a?.b.a?.b..` and on lists of `yield`.
+* Contextual words as names of parameters of async arrow functions and as labels were refused.
+* A constant without a value was accepted.
+
+After that 248,671 generated programs, 12,992 valid programs from the test suites of other parsers and all real JavaScript files gave no wrong tree.
+
+**The flat designs of the first stage have the same two stack overflows.** `joined` and `automaton` share `lean.rs::stmt_end` and `rd.rs::patch` and overflow the stack on `do ` followed by 300,000 times `if(a)`, and on 40,000 to
+80,000 nested arrow functions or operators in the default values of a pattern that is assigned to. They are left as they were measured.
+
 ## Remarks on shared code
 
 * Compiler bug, important for the tail-calling parsers: with 12 integer arguments, `become` through a function pointer of type `extern "rust-preserve-none"` is
   miscompiled without any warning (rustc 1.100.1, LLVM 23.1.5). The twelfth argument travels in `rax`, and the jump target is put there too. 11 arguments are fine. Small
-  reproduction: $S/ast/work-automaton/t/twelve (gen.py, run.sh).
+  reproduction: `tools/twelve-arguments.rs`.
 * bench, `--fuzz`: `--show` keeps only the most frequent kinds of findings, and `another tree` is sorted among plain refusals. With a small `--show`, a rare wrong tree is
   cut off silently, and the exit code is 1 for mere refusals as well. Better print other trees first and always, or use `--show 1000`.
 * bench, `--cases`: refusals are silent with `?`, and `\n` becomes a real line break even inside of strings, so an escape cannot be written there. Use files for that.

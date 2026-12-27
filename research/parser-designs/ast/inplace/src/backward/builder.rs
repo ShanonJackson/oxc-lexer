@@ -439,7 +439,7 @@ impl<'a, 't, 'm> Builder<'a, 't, 'm> {
     pub unsafe fn set(&mut self, t: usize, v: Val) {
         *self.val.wrapping_add(t) = v;
     }
-    /// For a closer, the place for its list. For a token that has a left side, `new` and the first token of a function, their node.
+    /// For a closer, the place for its list. For a token that has a left side, `new` and the token that makes a function, their node.
     #[inline(always)]
     pub unsafe fn ends(&self, t: usize) -> *mut *mut u8 {
         self.val.wrapping_add(t).wrapping_sub(ENDS).cast()

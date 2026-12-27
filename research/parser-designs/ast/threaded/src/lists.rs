@@ -7,7 +7,7 @@ use oxc_ast::ast::FormalParameterKind;
 /// Answer of `params_ahead`: they are parameters, but not plain ones.
 pub(crate) const LONG: usize = 1;
 
-impl Core {
+impl<const LEAVES: bool> Core<LEAVES> {
     /// The closest `)` behind token `open`, or 31 tokens further.
     #[inline(always)]
     unsafe fn closer(&self, open: usize) -> usize {
@@ -94,6 +94,51 @@ impl Core {
             *w = (c::KNOWN | SELF) as u16 | 1 << 8;
         }
     }
+    /// The token that closes the parenthesis at `open`, or 0 if something is wrong with the brackets. Notes the same for all parentheses in it, so that no token
+    /// is looked at again for each of them.
+    #[inline(never)]
+    pub(crate) unsafe fn closing(&self, open: usize) -> usize {
+        let list = &mut *self.parens;
+        if list.last().is_some_and(|x| x.open >= open as u32) {
+            return match list.binary_search_by_key(&(open as u32), |x| x.open) {
+                Ok(at) => list[at].close as usize,
+                Err(_) => self.matching(open),
+            };
+        }
+        let first = list.len();
+        list.push(Paren { open: open as u32, close: 0, depth: 0, around: 0 });
+        // The innermost one that is open, and how many brackets are open in the first one
+        let (mut last, mut depth) = (first, 0);
+        let mut i = open + 1;
+        while i < self.n {
+            let (opens, closes) = self.brackets(i);
+            let mut m = opens | closes;
+            while m != 0 {
+                let j = m.trailing_zeros();
+                let at = i + j as usize;
+                m &= m - 1;
+                if opens >> j & 1 != 0 {
+                    depth += 1;
+                    if self.kind(at) == LParen {
+                        list.push(Paren { open: at as u32, close: 0, depth, around: last as u32 });
+                        last = list.len() - 1;
+                    }
+                    continue;
+                }
+                let x = &mut list[last];
+                if x.depth == depth {
+                    x.close = at as u32;
+                    if last == first {
+                        return at;
+                    }
+                    last = x.around as usize;
+                }
+                depth -= 1;
+            }
+            i += 32;
+        }
+        0
+    }
     /// The token that closes the bracket at `open`, or 0 if something is wrong with the brackets.
     #[inline(never)]
     pub(crate) unsafe fn matching(&self, open: usize) -> usize {
@@ -124,7 +169,7 @@ impl Core {
         let is = |k: u8| _mm256_movemask_epi8(eq(x, b(k))) as u32;
         (is(LParen) | is(LBrace) | is(LBracket) | is(TemplateHead), is(RParen) | is(RBrace) | is(RBracket) | is(TemplateTail))
     }
-    /// Whether `=>` follows the parenthesis that closes the one at `open`, if that is not too far away. In TypeScript also whether something in it is what only
+    /// Whether `=>` follows the parenthesis that closes the one at `open`. In TypeScript also whether something not too far away in it is what only
     /// parameters have: a `:` behind a pattern or a name that a parameter starts with, or a `?` with nothing behind it. There is also the `:` of `a ? b : c`, that
     /// in front of a return type, and the one in `<a b:c/>`.
     #[inline(never)]
@@ -134,7 +179,8 @@ impl Core {
         let mut questions = 0usize;
         // The last bracket that opened and is not in another one
         let mut bracket = 0usize;
-        while i < open + 200 {
+        let far = (open + 200).min(self.n);
+        while i < far {
             let (opens, closes) = self.brackets(i);
             let mut m = opens | closes;
             if TS {
@@ -176,8 +222,16 @@ impl Core {
             }
             i += 32;
         }
-        0
+        let e = self.closing(open);
+        if e != 0 && self.kind(e + 1) == Arrow { LONG } else { 0 }
     }
+}
+/// A parenthesis that `Core::closing` has seen: its token and the one that closes it, how deep it stands, and which one in the list is around it.
+pub(crate) struct Paren {
+    open: u32,
+    close: u32,
+    depth: u32,
+    around: u32,
 }
 /// A parameter that is a name and nothing else.
 #[inline(always)]

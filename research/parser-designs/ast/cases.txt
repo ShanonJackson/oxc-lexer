@@ -792,3 +792,207 @@ dts ok const a
 dts ok export const a:b,c
 dts ok let{a}
 ts no declare namespace a{const b;}const c
+# What a fresh reader of the TypeScript parts found
+# The name of a constructor may have escapes, and it may be a string
+js ok class a{\u0063onstructor(){}}
+js ok class a{'\x63onstructor'(){}}
+ts ok class a{\u0063onstructor(private b:c){}}
+ts ok class a{'\x63onstructor'(private b:c){}}
+# `#a in b` is an operand of the operators behind it
+ts ok class x{#a;y(){#a in b as c+d}}
+ts ok class x{#a;y(){e&&#a in b as c+d}}
+# `await` in a namespace of a module means what it means around it if the namespace is exported, `yield` always
+ts ok export namespace a{await(c)}
+ts ok export namespace a{await c}
+ts ok function*a(){namespace b{yield}}
+# Comments that say something about a function or a call
+ts ok export/*#__NO_SIDE_EFFECTS__*/default function(){}
+ts ok /* @__PURE__ */ /a/.b()
+ts ok <a>/* @__PURE__ */<b>c()
+ts ok /* @__PURE__ */<a>/* @__PURE__ */<b>c()
+js ok a=/*#__NO_SIDE_EFFECTS__*/function(){}\nb
+js ok a=/*#__NO_SIDE_EFFECTS__*/()=>{}\nlet b
+# A comma may end an index signature of a class
+ts ok class a{[b:string]:c,d:e}
+# Words behind `export` and `export default`
+ts ok export default abstract\nclass a{}
+ts ok export global{}
+ts ok export default abstract class a{}
+# Calls of `import` between angles that are operators, and import types
+ts ok a<import("b",)>(c)
+ts ok new a<b|import("c",)>(d)
+ts ok a<import("b",{})>(c)
+ts no type x=import("a",)
+ts no type x=import("a",{})
+# Members with `declare` are ambient
+ts ok class b{declare a:(...c,)=>d}
+ts no class b{a:(...c,)=>d}
+# `await` and `yield` where they are no names
+js no function*a(){try{}catch(yield){}}
+ts no try{}catch(await){}
+# Private names only belong into classes and behind a dot
+js no class b{#a;c(){super.#a}}
+js no class a{b.#c(){}}
+ts no class a{b.c.#d(){}}
+# TypeScript in JavaScript
+js no function a<b>(){}
+js no (function<b extends c>(){})
+# Import types and type parameters
+ts no import type a,{b}from"c"
+ts no import type a,*as b from"c"
+ts no type a<out extends b>=c
+# In a file of declarations the body of a function is ambient, too
+dts ok const a=function(){const b}.c
+# What a fresh reader of the JavaScript parts found
+js ok class A{c\u006fnstructor(){}}
+js ok class A{"constructor"(){}}
+js ok class A{'c\u006fnstructor'(){}static'constructor'(){}}
+js ok class A{static c\u006fnstructor(){}}
+js ok class A{#g\u0065t}
+js ok class A{#a\u0062=1;b(){this.#ab;#a\u0062 in this}}
+jsm ok export/*#__NO_SIDE_EFFECTS__*/ default function(){}
+jsm ok export/*#__NO_SIDE_EFFECTS__*/ default async function a(){}
+jsm ok export/*#__NO_SIDE_EFFECTS__*/ default()=>a
+js ok ({a: /*#__PURE__*/ b().c = d} = e)
+js ok [/*#__PURE__*/ a().b = d] = c
+js ok /*#__PURE__*/async:{}
+js ok /*#__NO_SIDE_EFFECTS__*/async:a()
+js ok a`\u${b}\u${`c${d}`}\u`
+js no a`\u${`${b}\u`}`
+js ok async(a,async(b,async(c)))
+js ok async(a=async(b=async(c))=>c)=>a
+js ok ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;const a=/*#__NO_SIDE_EFFECTS__*/b=>c
+js ok (a=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])=>a
+js ok (a=(b=(c=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])=>b)=>c,{d}={e:([0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])})=>a
+js ok (a=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],b)
+js ok async(a=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])=>a
+js ok /*#__NO_SIDE_EFFECTS__*/(a)=b
+js ok /*#__NO_SIDE_EFFECTS__*/(a.b)++
+js ok for(/*#__NO_SIDE_EFFECTS__*/(a)of b);
+js ok [/*#__NO_SIDE_EFFECTS__*/(a),/*#__NO_SIDE_EFFECTS__*/(b)=1]=c
+js ok /*#__NO_SIDE_EFFECTS__*/(function(){}).a=b
+js ok new/*#__NO_SIDE_EFFECTS__*/(function(){})
+js ok ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;function f({a0},{a1},{a2},{a3},{a4},{a5},{a6},{a7},{a8},{a9},{a10},{a11},{a12},{a13},{a14},{a15},{a16},{a17},{a18},{a19},{a20},{a21},{a22},{a23},{a24},{a25},{a26},{a27},{a28},{a29},{a30},{a31},{a32},{a33},{a34},{a35},{a36},{a37},{a38},{a39},b){}
+js ok ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;([{a0},{a1},{a2},{a3},{a4},{a5},{a6},{a7},{a8},{a9},{a10},{a11},{a12},{a13},{a14},{a15},{a16},{a17},{a18},{a19},{a20},{a21},{a22},{a23},{a24},{a25},{a26},{a27},{a28},{a29},{a30},{a31},{a32},{a33},{a34},{a35},{a36},{a37},{a38},{a39},b])=>c
+ts ok /*#__PURE__*//a/.b()
+# Trees that tools change: vectors with room, names with escapes
+js ok { using \u0061b = c; }
+js ok ({ a , ...b })=>0
+js ok async ({ a: { b, ...c } = {}, ...d }) => e;
+ts ok ([a, { b = c, ...d } = {}]) => e;
+ts ok ({ a: { b, ...c } = {}, ...d }) => e;
+# Labels and `default` behind a line without a semicolon that ends in `++`, `yield` or a name that is a word of the language as well
+js ok a++\nb: for (;;) break b
+js ok a.b--\nc: d
+js ok a[0]++\nb: c
+js ok (a)++\nb: c
+js ok a++\nb: c++\nd: e
+js ok switch (a) {case 1: b++\ndefault: c}
+js ok switch (a) {case 1: b--\ncase 2: c++\nd: e}
+js ok function* a() {yield\nb: c}
+js ok function* a() {b ? yield c : d}
+js ok function* a() {switch (a) {case 1: yield\ndefault: b}}
+js ok async\na: b
+js ok a = async\nb: c
+js ok a = from\nb: c
+js ok a = of\nb: c
+js ok a = as\nb: c
+js ok async++\na: b
+js ok a ? b : c++\nd: e
+js ok a ? b ? ++c : d : e
+js ok a = b => c++\nd: e
+js ok switch (a) {case b ? ++c : d: e}
+js no a ? b++\nc : d
+js no ({a: b++\nc: d})
+js no function* a() {b ? yield\nc : d}
+# Labels with the name of a word behind a brace
+js ok {}from: for (;;) break from
+js ok function a() {}\nof: b
+# `case` as a name
+js ok a = {case() {}, b}
+js ok a = {case(b = (c), d) {return b}, get case() {}, set case(b) {}, async case() {}, *case() {}}
+js ok a ? {case(b) {c ? d : e}} : f
+js ok class a {case(b) {} static case() {} case = (b); #case; case}
+js ok class a {case; b}
+js ok switch (a) {case (b): c; case (d) + e: {f} case (g) => {}: h}
+js ok a = {case(b, c) {switch (b) {case (c): d}}, e: 1}
+jsm ok export {case} from 'a'
+jsm ok export {case, b} from 'a'
+jsm ok export {a as case, b}
+# A method behind `async` that is named by a bigint
+js ok a = {async 1n() {}}
+# A comma in the clause of a `case`, against the one in front of a key
+js ok switch (a) {case 1, 2: b}
+js ok switch (a) {case 'b', 'c': case 'd', 'e': default: f}
+js ok switch (a) {case b, c: d: for (;;) break d}
+js ok switch (a) {case {b, c: d}, e: f}
+js ok switch (a) {case [b, c], d: f}
+js ok switch (a) {case b, c: x = {c: 1, d: e, f, g: 1}}
+js ok switch (a) {case b: x = {c, d: e}}
+js ok a = {b, case() {switch (b) {case c, d: e}}, f: g}
+js ok a = {case() {}, b: c}
+js ok a = {case: 1, b, c: d}
+js ok a = {b: c.case, d: e}
+js no switch (a) {case b; c, d: e}
+js ok switch (a) {case [b]: c; case []: d; case [e] = f: g}
+# Declaration files, which `threaded` reads with loops
+# Declaration files that are read by functions with loops: what these leave to the steps, alone, in a namespace and behind other statements
+dts ok module \u0061b{class a{}}import a from'm'
+dts ok declare namespace a{namespace \u0062{type c=d}type e=f}
+dts ok declare namespace a{const b=1<<2,c="\u000a";type d=e}type f=g;const h=i+j;interface k{l:m}
+dts ok declare namespace a{namespace b{const c=1+2;type d=e}const f=g.h[0];type i=j}const k=2*3;type l=m
+dts ok if(a)b;type c=d;for(;;);interface e{}
+dts ok @a class b{@c d:e}type f=g
+dts ok export default class{a=b+c}type d=e
+dts ok class a{a()}class b{get[a++]()}
+dts ok class a{b()}class c{d();[e()]:f}interface g{}
+dts ok class a{get b():c}class d{set[e+f](g)}
+dts ok declare namespace a{class b{c()}class d{e();get[f++]()}}
+dts ok class a{b;c=d}class e{[f++]=g}
+dts no declare namespace a{type b=c;const d=1+}
+dts no declare namespace a{const b=1+2;type c=}
+dts no type a=b;declare namespace c{type d=e
+dts no const a=1+2;type b=(c
+# Names and literals that these functions write themselves, and declarations that they know
+dts ok type a=(b:`\n${c}`)=>d;type e=`f${g}h${i}`|`j`
+dts ok type a=(b:{c:`\t`})=>`${d}`
+dts ok const a=1.5,b=0.1,c=12345678901234567890,d=1e3,e=0x1f,f=.5,g=5.;
+dts ok declare class a{static readonly b="c";accessor d=1;private static e=-1;f=g.h;"i"?=j}
+dts ok declare class a extends b(c)<d>{e:f}class g extends h.i<j>implements k,l.m<n>{}
+dts ok export default abstract class{a:b}export default function(a:b):c;export default a.b
+dts ok declare function a({b,c:[d]}:e,...f):g is h;function i(this:j,k?):asserts k
+dts ok const{a}:b;var[c]:d,e
+dts ok export declare const a:unique symbol,b=null;export let c:d;let e
+dts ok let
+dts ok export=a;import b=require('c');import d=e.f;export as namespace g
+dts ok declare global{interface a{b:c}const d=`e`}declare module'f'{'use strict';export*from'g'}
+# The end of a file, and errors in front of what the look-ahead has seen
+# The end of the file behind a dot is not a name: a parser that looks ahead for `. name` must still see where the file ends.
+js no a.
+js no import.
+js no .
+js no import.meta.
+js no a.b.
+js no (a.
+js no {a.
+js no `${a.
+ts no a.
+ts no let b: a.
+ts no type b = a.
+ts no import b = a.
+ts no @a.
+tsx no <a.
+dts no export type b = a.
+# `asserts a` is a type like all others
+ts ok let x:()=>asserts a|b
+ts ok a as()=>asserts a|b
+ts ok a satisfies()=>asserts a&b
+ts ok let x:()=>asserts a[]
+ts ok function f():asserts a|b{}
+ts ok (a):asserts a|b=>c
+ts ok let x:asserts a
+ts ok let x:asserts\na
+ts ok let a:asserts this|b
+ts ok let a:asserts this is b|c
+ts ok let a:()=>asserts b extends c?d:e
+ts no for(let a:asserts of a);

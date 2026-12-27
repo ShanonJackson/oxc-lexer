@@ -58,6 +58,8 @@ pub fn all() -> Vec<Box<dyn Design>> {
     let mut all: Vec<Box<dyn Design>> = vec![];
     #[cfg(feature = "descent")]
     all.extend(ast_descent::all());
+    #[cfg(feature = "descent-ahead")]
+    all.extend(ast_descent_ahead::all());
     #[cfg(feature = "threaded")]
     all.extend(ast_threaded::all());
     #[cfg(feature = "automaton")]

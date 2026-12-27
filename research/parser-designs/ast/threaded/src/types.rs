@@ -7,7 +7,7 @@ use crate::engine::*;
 use crate::rare::{Listed, TS_INSTANTIATION, read, with_tag};
 use crate::simd::{likely, unlikely};
 use ast_common::kinds::*;
-use ast_common::tag;
+use ast_common::{are_options, tag};
 use oxc_ast::ast::*;
 
 // The bits of `TYPES`.
@@ -158,11 +158,11 @@ const _: () = assert!(
         && std::mem::offset_of!(JSDocNullableType, postfix) == 12 && std::mem::offset_of!(JSDocNonNullableType, postfix) == 12
 );
 
-impl Core {
+impl<const LEAVES: bool> Core<LEAVES> {
     // ------------------------------------------------------------------------------------------ attempts
 
     pub(crate) unsafe fn save(&mut self, from: usize) -> Saved {
-        let front = *self.val(from.wrapping_sub(1));
+        let front = if LEAVES { *self.val(from.wrapping_sub(1)) } else { 0 };
         Saved { from, front, bump: self.bump, top: self.top, covers: self.covers, cover: self.cover, lost: self.lost, tagged: (*self.tagged).len(), applied: (*self.applied).len() }
     }
     pub(crate) unsafe fn put_back(&mut self, s: Saved) {
@@ -176,7 +176,9 @@ impl Core {
             self.take_back(s.applied);
         }
         self.err = NO;
-        self.back_to(s.from, s.front);
+        if LEAVES {
+            self.back_to(s.from, s.front);
+        }
     }
     /// Whether the same attempt at `p` has failed before. Without this list the work would double with every level of
     /// `a ? (b, a ? (b, a ? (b, c) : d) : d) : d`: whoever tries to read something around an attempt in another way gets there again.
@@ -248,6 +250,9 @@ impl Core {
     /// The name at `p`, which stands behind a dot, as the 32 bytes at `to`. The leaf pass took it for the last part of a member expression.
     #[inline(always)]
     pub(crate) unsafe fn behind_dot(&mut self, to: *mut u8, p: usize) {
+        if !LEAVES {
+            return self.word_to(to, p);
+        }
         let v = *self.val(p);
         let from = if likely(v as u8 == t::STATIC) { node(v).add(32) } else { node(self.word(p)) };
         copy32(from, to);
@@ -255,6 +260,9 @@ impl Core {
     /// An assignment expression: the token behind it, and the expression.
     #[inline(always)]
     pub(crate) unsafe fn value(&mut self, p: usize, ctx: u32) -> (usize, u64) {
+        if !LEAVES {
+            return self.plain_value(p, ctx);
+        }
         let q = self.one(p, ctx);
         (q, *self.val(q.wrapping_sub(1)))
     }
@@ -324,6 +332,9 @@ impl Core {
     #[inline(always)]
     unsafe fn single(&mut self, p: usize) -> u64 {
         let what = *SHORT.as_ptr().add(self.kind(p) as usize);
+        if !LEAVES {
+            return self.single_in_place(p, what);
+        }
         // Each of them gets the room that the largest one needs, a reference: what stands behind smaller ones is not looked at.
         let x = self.take(40);
         w64(x, 0, *self.spans.add(p));
@@ -334,11 +345,34 @@ impl Core {
         entry(x, 0, what as u8)
     }
 
+    /// The same with the name or literal, for which there is no node yet.
+    #[inline(always)]
+    unsafe fn single_in_place(&mut self, p: usize, what: u32) -> u64 {
+        if what as u8 == REFERENCE {
+            let x = self.take(40 + 32);
+            w64(x, 0, *self.spans.add(p));
+            w64(x, 8, id(p, 1) as u64);
+            w64(x, 16, ONE_NAME as u64);
+            w64(x, 24, x as u64 + 40);
+            w64(x, 32, 0);
+            self.leaf_to(x.add(40), p);
+            return entry(x, 0, REFERENCE);
+        }
+        if likely(what as u8 != LITERAL) {
+            let x = self.take(16);
+            w64(x, 0, *self.spans.add(p));
+            w64(x, 8, id(p, 1) as u64);
+            return entry(x, 0, what as u8);
+        }
+        let v = self.literal(p);
+        self.wrap(LITERAL, p, p + 1, id(p, 1), 0, with_tag(v, (what >> 16) as u8))
+    }
+
     /// `cond`: a conditional type may stand here without parentheses.
     #[inline(never)]
     unsafe fn full_type(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
         // In types `await` and `yield` are names.
-        let ctx = ctx & !(AWAIT_CTX | YIELD_CTX | UNDECIDED);
+        let ctx = ctx & !(AWAIT_CTX | YIELD_CTX);
         if self.is_type(p, ODD) || self.full() {
             return self.odd_type(p, ctx, cond);
         }
@@ -528,7 +562,7 @@ impl Core {
         if !self.is(name, IDENT) {
             return self.nothing(name);
         }
-        let leaf = node(*self.val(name));
+        let leaf = if LEAVES { node(*self.val(name)) } else { std::ptr::null_mut() };
         let mut q = name + 1;
         let mut constraint = NO_TYPE;
         if self.kind(q) == KwExtends && self.err == NO && !(cond && self.in_vain(q, ctx | INFERRED)) {
@@ -542,7 +576,7 @@ impl Core {
             }
         }
         let y = self.between(80, name, q, id(name, 1), 0);
-        copy32(leaf, y.add(16));
+        if LEAVES { copy32(leaf, y.add(16)) } else { self.leaf_to(y.add(16), name) }
         put(&raw const constraint, y.add(48));
         w64(y, 64, NO_TYPE);
         let x = self.between(24, p, q, id(p, 2), 0);
@@ -619,7 +653,8 @@ impl Core {
     /// `=> C`, which is a type annotation as well.
     unsafe fn arrow_and_type(&mut self, arrow: usize, ctx: u32) -> (usize, u64) {
         if self.kind(arrow) != Arrow {
-            return (self.fail(arrow), node(*self.val(self.n.wrapping_sub(1))) as u64);
+            let (q, v) = self.nothing(arrow);
+            return (q, node(v) as u64);
         }
         self.returned_behind(arrow, id(arrow, 3), ctx)
     }
@@ -643,21 +678,18 @@ impl Core {
         w64(x, 40, (new != p) as u64);
         (q, entry(x, 0, tag!(TSType::TSConstructorType)))
     }
-    /// What a function returns: a type or `a is T`, `asserts a`, `asserts a is T`.
+    /// What a function returns: a type or `a is T`. The other predicates, `asserts a` and `asserts a is T`, are types like all others for the grammar.
     #[inline(never)]
     unsafe fn type_or_predicate(&mut self, p: usize, ctx: u32) -> (usize, u64) {
         let next = self.kind(p + 1);
         if next == KwIs && (self.is(p, IDENT) || self.kind(p) == KwThis) && !self.nl(p + 1) {
             return self.predicate(p, p, ctx);
         }
-        if self.kind(p) == KwAsserts && (self.is(p + 1, IDENT) || next == KwThis) && !self.nl(p + 1) {
-            return self.predicate(p, p + 1, ctx);
-        }
         self.full_type(p, ctx, true)
     }
     unsafe fn predicate(&mut self, p: usize, name: usize, ctx: u32) -> (usize, u64) {
         let x = self.take(40);
-        let leaf = *self.val(name);
+        let leaf = if self.kind(name) == KwThis { 0 } else { self.leaf(name) };
         let mut q = name + 1;
         w64(x, 32, 0);
         if self.kind(q) == KwIs {
@@ -742,11 +774,11 @@ impl Core {
             KwImport => self.import_type(p, ctx),
             // `as const`
             KwConst => self.reference(p, ctx),
-            // A predicate, which is no type but where a function returns.
-            KwAsserts if !((self.is(q, IDENT) || self.kind(q) == KwThis) && !self.nl(q)) => self.reference(p, ctx),
+            KwAsserts if (self.is(q, IDENT) || self.kind(q) == KwThis) && !self.nl(q) => self.predicate(p, q, ctx),
+            KwAsserts => self.reference(p, ctx),
             Minus if is_number(self.kind(q)) || self.kind(q) == BigInt => {
-                let v = *self.val(q);
-            let v = self.wrap(tag!(TSLiteral::UnaryExpression), p, q + 1, id(p, 2), UnaryOperator::UnaryNegation as u32, v);
+                let v = self.literal(q);
+                let v = self.wrap(tag!(TSLiteral::UnaryExpression), p, q + 1, id(p, 2), UnaryOperator::UnaryNegation as u32, v);
                 (q + 1, self.wrap(LITERAL, p, q + 1, id(p, 1), 0, v))
             }
             TemplateHead => self.template_type(p, ctx),
@@ -761,8 +793,8 @@ impl Core {
         let x = self.make(64, self.from(head), 0, id(head, 2), 0);
         let base = self.top;
         let mut q = head;
-        // The parts and the types between them take turns on the stack.
-        let v = *self.val(q);
+        // The parts and the types between them take turns on the stack. Parts without a leaf are their token there.
+        let v = if LEAVES { *self.val(q) } else { q as u64 };
         self.push(v);
         while self.kind(q) != TemplateTail {
             let (e, v) = self.ty(q + 1, ctx);
@@ -770,7 +802,7 @@ impl Core {
                 return self.nothing(e);
             }
             self.push(v);
-            let v = *self.val(e);
+            let v = if LEAVES { *self.val(e) } else { e as u64 };
             self.push(v);
             q = e;
         }
@@ -778,9 +810,13 @@ impl Core {
         let parts = self.take(48 * (n + 1) + 16 * n);
         let types = parts.add(48 * (n + 1));
         for i in 0..=n {
-            let part = node(*base.add(1 + 2 * i));
-            copy32(part, parts.add(48 * i));
-            copy32(part.add(16), parts.add(48 * i + 16));
+            let (part, to) = (*base.add(1 + 2 * i), parts.add(48 * i));
+            if LEAVES {
+                copy32(node(part), to);
+                copy32(node(part).add(16), to.add(16));
+            } else {
+                self.write_part(to, part as usize);
+            }
             if i < n {
                 put(base.add(2 + 2 * i), types.add(16 * i));
             }
@@ -801,7 +837,7 @@ impl Core {
                 (q, with_tag(v, tag!(TSTypeQueryExprName::TSImportType)))
             }
             KwThis => {
-                let v = with_tag(*self.val(name), tag!(TSTypeName::ThisExpression));
+                let v = with_tag(self.literal(name), tag!(TSTypeName::ThisExpression));
                 self.qualified(name, v)
             }
             _ if self.is(name, NAMED) => self.type_name(name),
@@ -823,15 +859,16 @@ impl Core {
         let mut q = p + 3;
         w64(x, 64, 0);
         if self.kind(q) == Comma {
-            q += 1;
-            if self.kind(q) == LBrace {
-                let (e, v) = self.value(q, fresh(ctx));
-                if v as u8 != t::OBJECT {
-                    return self.nothing(q);
-                }
-                w64(x, 64, v >> 16);
-                q = e + (self.kind(e) == Comma) as usize;
+            let word = q + 2;
+            if self.kind(q + 1) != LBrace || self.kind(word) != KwWith && !self.is_word(word, b"assert") {
+                return self.nothing(word);
             }
+            let (e, v) = self.value(q + 1, fresh(ctx));
+            if v as u8 != t::OBJECT || !are_options(&*node(v).cast()) {
+                return self.nothing(word);
+            }
+            w64(x, 64, v >> 16);
+            q = e;
         }
         q = self.close(q, RParen);
         let mut qualifier = NO_QUALIFIER;
@@ -873,7 +910,7 @@ impl Core {
             let mut v;
             if self.is(p, NAMED) && self.kind(p + 1 + optional as usize) == Colon {
                 let y = self.make(64, self.from(p), 0, id(p, 1), optional as u32);
-                copy32(node(self.word(p)), y.add(16));
+                self.word_to(y.add(16), p);
                 (q, v) = self.ty(p + 2 + optional as usize, ctx);
                 put(&raw const v, y.add(48));
                 w32(y, 4, self.end(q.wrapping_sub(1)));
@@ -995,7 +1032,7 @@ impl Core {
                 let modifier = match self.kind(q) {
                     KwConst => CONST_ALLOWED,
                     KwIn => 2,
-                    KwOut if self.is(q + 1, IDENT) || self.kind(q + 1) == KwIn => 4,
+                    KwOut if self.is(q + 1, NAMED) => 4,
                     _ => break,
                 };
                 if self.nl(q + 1) {
@@ -1013,7 +1050,7 @@ impl Core {
             let name = q;
             q += 1;
             let y = self.aside(10);
-            copy32(node(*self.val(name)), y.add(16));
+            self.leaf_to(y.add(16), name);
             w64(y, 48, NO_TYPE);
             w64(y, 64, NO_TYPE);
             if self.kind(q) == KwExtends {
@@ -1106,7 +1143,7 @@ impl Core {
         if self.kind(q) != LBracket || !self.is(q + 1, IDENT) || self.kind(q + 2) != KwIn {
             return self.nothing(q);
         }
-        copy32(node(*self.val(q + 1)), x.add(16));
+        self.leaf_to(x.add(16), q + 1);
         let v;
         (q, v) = self.ty(q + 3, ctx);
         put(&raw const v, x.add(48));
@@ -1147,25 +1184,37 @@ impl Core {
             if k == KwReadonly && self.is(q + 1, LEAF_KEY) && self.goes_on(q + 1) {
                 (q, small) = (q + 1, 1 << 8);
             }
-            let key = *self.val(q);
-            // Most keywords have no leaf.
-            let tag = *KEY.as_ptr().add(key as u8 as usize);
+            // Without leaves the usual keys are words, and they are written with the member.
+            let (key, tag) = if LEAVES {
+                // Most keywords have no leaf.
+                let key = *self.val(q);
+                (key, *KEY.as_ptr().add(key as u8 as usize))
+            } else {
+                (0, t::KEY)
+            };
+            let usual = self.is(q, if LEAVES { LEAF_KEY } else { NAMED });
             let optional = self.kind(q + 1) == Question;
             let behind = q + 1 + optional as usize;
             let next = self.kind(behind);
             small |= optional as u32;
-            if likely(next == Colon && tag != 0 && self.is(q, LEAF_KEY)) {
+            if likely(next == Colon && tag != 0 && usual) {
                 // `a: B`, `readonly a?: B`
-                let y = self.make(40, self.from(first), 0, id(first, 3), small);
-                put_as(key, y.add(16), tag);
+                let y = self.make(40 + if LEAVES { 0 } else { 32 }, self.from(first), 0, id(first, 3), small);
+                if LEAVES {
+                    put_as(key, y.add(16), tag);
+                } else {
+                    put_as(entry(y.add(40), 0, 0), y.add(16), t::KEY);
+                    self.word_to(y.add(40), q);
+                }
                 let annotation;
                 (q, annotation) = self.annotation(behind, ctx);
                 w32(y, 4, self.end(q.wrapping_sub(1)));
                 w64(y, 32, annotation);
                 v = entry(y, 0, tag!(TSSignature::TSPropertySignature));
-            } else if likely(next == LParen && tag != 0 && k != KwNew && k != KwReadonly && self.is(q, LEAF_KEY)) {
+            } else if likely(next == LParen && tag != 0 && k != KwNew && k != KwReadonly && usual) {
                 // `a(b: C): D`
-                (q, v) = self.method(q, behind, with_tag(key, tag), small as u64 | (TSMethodSignatureKind::Method as u64) << 8, ctx);
+                let key = if LEAVES { with_tag(key, tag) } else { with_tag(self.word(q), t::KEY) };
+                (q, v) = self.method(q, behind, key, small as u64 | (TSMethodSignatureKind::Method as u64) << 8, ctx);
             } else {
                 (q, v) = self.type_member(first, ctx);
             }
@@ -1281,7 +1330,7 @@ impl Core {
         let name = open + 1;
         let x = self.make(64, self.from(open), 0, id(open, 3), 0);
         // The name and the parameter are one node: the span of the parameter goes up to the end of its type.
-        copy32(node(*self.val(name)), x.add(16));
+        self.leaf_to(x.add(16), name);
         let (q, annotation) = self.annotation(name + 1, ctx);
         self.head(x.add(16), name, q, id(name, 1), 0);
         w64(x, 48, annotation);
@@ -1467,7 +1516,7 @@ const fn level_of(k: u8) -> u8 {
     }
 }
 
-impl Core {
+impl<const LEAVES: bool> Core<LEAVES> {
     /// `a<b>` as what `new` makes or a class extends: the type arguments belong to that. The value without them, and their address.
     #[inline(always)]
     pub(crate) unsafe fn unwrapped(v: u64) -> (u64, u64) {

@@ -52,7 +52,8 @@ impl Design for Ordered {
         "the automaton for JavaScript, every value written where it belongs at once, a handler per role"
     }
     fn takes(&self, source_type: SourceType) -> bool {
-        source_type.is_javascript() && !source_type.is_jsx()
+        // Whether a source is a script or a module has to be known.
+        source_type.is_javascript() && !source_type.is_jsx() && !source_type.is_unambiguous()
     }
     fn parse<'a>(&mut self, input: &Input<'a, '_>) -> Result<Program<'a>, usize> {
         self.run(input, 4096, &mut |_| {})

@@ -735,8 +735,8 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     /// The part of a template at `p` belongs to one with a tag: it may have any escape.
     #[inline(always)]
     unsafe fn legalize(&mut self, p: usize) {
-        if !self.illegal.is_empty() {
-            self.illegal.retain(|&t| t as usize != p);
+        if self.illegal.last() == Some(&(p as u32)) {
+            self.illegal.pop();
         }
     }
 

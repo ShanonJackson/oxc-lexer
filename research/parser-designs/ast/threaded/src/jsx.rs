@@ -1,10 +1,11 @@
 //! JSX, as functions like those in rare.rs. The lexer gives a name with hyphens as one token, and the text between tags as one.
 use crate::engine::*;
 use crate::rare::with_tag;
-use crate::simd::likely;
+use crate::simd::{likely, unlikely};
 use crate::types::fresh;
 use ast_common::kinds::*;
 use ast_common::tag;
+use core::arch::x86_64::*;
 use oxc_ast::ast::*;
 
 const ELEMENT: u8 = tag!(Expression::JSXElement);
@@ -82,11 +83,26 @@ impl Core {
                 return self.nothing(close);
             }
             let closing = self.take(32);
-            let (e, name) = self.jsx_name(close + 2);
-            put(&raw const name, closing.add(16));
-            q = self.close(e, JsxTagEnd);
-            if self.err != NO || !self.same_name(open + 1, end_of_name, close + 2, e) {
-                return self.nothing(close + 2);
+            if likely(end_of_name == open + 2 && self.kind(close + 3) == JsxTagEnd && self.is(close + 2, NAMED) && self.same_text(open + 1, close + 2)) {
+                // One name, and it is what it was in the opening tag. Only that of a variable has a hash.
+                let kind = name as u8;
+                let mut y = self.take(32);
+                if likely(kind != tag!(JSXElementName::ThisExpression)) {
+                    copy32(node(self.word(close + 2)), y);
+                    let hash = *y.add(28).cast::<u32>();
+                    w32(y, 28, if kind == tag!(JSXElementName::Identifier) { 0 } else { hash });
+                } else {
+                    y = self.between(16, close + 2, close + 3, id(close + 2, 0), 0);
+                }
+                put_as(entry(y, 0, 0), closing.add(16), kind);
+                q = close + 4;
+            } else {
+                let (e, name) = self.jsx_name(close + 2);
+                put(&raw const name, closing.add(16));
+                q = self.close(e, JsxTagEnd);
+                if self.err != NO || !self.same_name(open + 1, end_of_name, close + 2, e) {
+                    return self.nothing(close + 2);
+                }
             }
             self.head(closing, close, q, id(close, 2), 0);
             w64(x, 48, closing as u64);
@@ -159,10 +175,10 @@ impl Core {
     }
 
     unsafe fn jsx_attribute(&mut self, p: usize, ctx: u32) -> (usize, u64) {
-        let x = self.make(48, self.from(p), 0, id(p, 3), 0);
+        let x = self.make(48 + 32, self.from(p), 0, id(p, 3), 0);
         let mut q = p + 1;
         if likely(self.kind(q) != Colon) {
-            let name = self.take(32);
+            let name = x.add(48);
             self.jsx_identifier(name, p);
             put_as(entry(name, 0, 0), x.add(16), tag!(JSXAttributeName::Identifier));
         } else {
@@ -234,16 +250,15 @@ impl Core {
         if !self.is(p, NAMED) || self.kind(p) == IdentEscaped {
             return self.nothing(p);
         }
-        let first = *self.src.add(self.from(p) as usize);
         // The lexer has no kinds for words here.
-        let this = first == b't' && self.text(p) == b"this";
+        let text = *self.src.add(self.from(p) as usize).cast::<u32>();
+        let this = text == u32::from_le_bytes(*b"this") && self.end(p) - self.from(p) == 4;
         let mut q = p + 1;
         match self.kind(q) {
             Colon => return (p + 3, with_tag(self.jsx_namespaced(p), tag!(JSXElementName::NamespacedName))),
             Dot => {}
-            _ if this => return (q, self.bare(tag!(JSXElementName::ThisExpression), p, q, id(p, 0))),
-            // A variable starts with something else than a small letter.
-            _ if !first.is_ascii_lowercase() && !self.text(p).contains(&b'-') => return (q, with_tag(self.word(p), tag!(JSXElementName::IdentifierReference))),
+            _ if unlikely(this) => return (q, self.bare(tag!(JSXElementName::ThisExpression), p, q, id(p, 0))),
+            _ if !self.is_element(p) => return (q, with_tag(self.word(p), tag!(JSXElementName::IdentifierReference))),
             _ => {
                 let x = self.take(32);
                 self.jsx_identifier(x, p);
@@ -270,5 +285,24 @@ impl Core {
     /// Whether the names from `a` to `b` and from `c` to `d` are the same.
     unsafe fn same_name(&self, a: usize, b: usize, c: usize, d: usize) -> bool {
         b - a == d - c && (0..b - a).all(|i| self.text(a + i) == self.text(c + i))
+    }
+    /// The same for two tokens.
+    #[inline(always)]
+    unsafe fn same_text(&self, a: usize, b: usize) -> bool {
+        let (x, y) = (self.text(a), self.text(b));
+        let at = |t: &[u8]| _mm256_loadu_si256(t.as_ptr().cast());
+        let same = _mm256_movemask_epi8(_mm256_cmpeq_epi8(at(x), at(y))) as u32;
+        x.len() == y.len() && if likely(x.len() <= 32) { _bzhi_u32(!same, x.len() as u32) == 0 } else { x == y }
+    }
+    /// Whether the name at `p` is that of an element and no variable: then it starts with a small letter or has a `-` in it.
+    #[inline(always)]
+    unsafe fn is_element(&self, p: usize) -> bool {
+        let t = self.text(p);
+        let minus = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256(t.as_ptr().cast()), _mm256_set1_epi8(b'-' as i8))) as u32;
+        let small = t[0].wrapping_sub(b'a') < 26;
+        if unlikely(t.len() > 32) {
+            return small || t.contains(&b'-');
+        }
+        small | (_bzhi_u32(minus, t.len() as u32) != 0)
     }
 }

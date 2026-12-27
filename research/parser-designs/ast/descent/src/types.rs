@@ -11,7 +11,7 @@ use crate::parser::*;
 use ast_common::kinds::*;
 use ast_common::leaves::id;
 use ast_common::raw::{NO_SCOPE, Val, set_end};
-use ast_common::tag;
+use ast_common::{are_options, tag};
 use oxc_ast::ast::*;
 use std::ptr::null;
 
@@ -106,19 +106,6 @@ const RETURNS: u32 = 1 << 20;
 /// The context of the expressions inside of a type, like `[a]: b`: `await` and `yield` are names there.
 const fn in_type(ctx: u32) -> u32 {
     ctx & !(AWAIT | YIELD)
-}
-
-/// Whether these are options of an import type, `{with: {a: "b", "c": "d"}}`: one property, and in its object only names and strings as keys.
-fn are_options(options: &ObjectExpression) -> bool {
-    let plain = |property: &ObjectPropertyKind| match property {
-        ObjectPropertyKind::ObjectProperty(p) => !p.shorthand && matches!(p.key, PropertyKey::StaticIdentifier(_) | PropertyKey::StaticStringLiteral(_)),
-        _ => false,
-    };
-    let [ObjectPropertyKind::ObjectProperty(only)] = options.properties.as_slice() else { return false };
-    match &only.value {
-        Expression::ObjectExpression(attributes) => !only.shorthand && attributes.properties.iter().all(plain),
-        _ => !only.shorthand,
-    }
 }
 
 impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {

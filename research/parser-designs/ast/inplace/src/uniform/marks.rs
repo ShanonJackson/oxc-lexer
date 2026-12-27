@@ -88,13 +88,7 @@ impl Builder<'_, '_, '_> {
         let is_function = |v: &Val| matches!(v.tag(), expression::FUNCTION | expression::ARROW);
         match *self.role.add(t) {
             // In parentheses, whatever follows them
-            GROUP => {
-                let mut v = self.first_part(t);
-                while v.tag() != expression::PAREN {
-                    v = Val::read(v.node().add(16));
-                }
-                Some(Val::read(v.node().add(16))).filter(is_function)
-            }
+            GROUP => Some(Val::read(*self.place.add(t))).filter(is_function),
             ARROW_PARAMS | BIND | ASYNC | ASYNC_ARROW | FN_EXPR if self.begins_operand(t) => {
                 // A function has to be the whole expression, up to a comma.
                 let v = self.first_part(t);

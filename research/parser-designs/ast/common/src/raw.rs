@@ -197,6 +197,16 @@ pub fn arena(allocator: &Allocator) -> u64 {
     unsafe { transmute::<AVec<u64>, [u64; 3]>(v)[2] }
 }
 
+/// Gives the arena back what lies between `from` and `to`, unless it has handed out something else since. Nodes go down in their block, so that the part of it
+/// that they did not need is what the arena would hand out next.
+///
+/// # Safety
+/// `from` is where a block starts that `allocator` has handed out, and nobody uses anything of it that lies in front of `to`.
+pub unsafe fn give_back(allocator: &Allocator, from: *mut u8, to: *const u8) {
+    // An empty vector that lets go of its room
+    AVec::<u64>::from_raw_parts_in(NonNull::new_unchecked(from.cast()), 0, to.offset_from_unsigned(from) / 8, &allocator).shrink_to_fit();
+}
+
 /// Span, node id and small fields.
 #[inline(always)]
 pub unsafe fn head(node: *mut u8, start: u32, end: u32, id: u32, small: u32) {

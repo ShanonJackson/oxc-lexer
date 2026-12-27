@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["common", "oracle", "descent", "threaded", "automaton", "inplace", "bench"]
+members = ["common", "oracle", "descent", "descent-ahead", "threaded", "automaton", "inplace", "bench"]
 # So that a build without the default features leaves out the parsers that need unstable Rust.
 default-members = ["bench"]
 

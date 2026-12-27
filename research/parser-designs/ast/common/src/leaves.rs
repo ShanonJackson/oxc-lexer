@@ -252,6 +252,45 @@ impl Leaves {
     pub fn turn_to(&mut self, turn: Turn) {
         (self.number, self.string, self.read) = (turn.number, turn.string, turn.read);
     }
+    /// The next `stretch` begins with token `to`, although the last one did not go further than to `from`: for parsers that need the leaves of a few places.
+    ///
+    /// # Safety
+    /// As for `stretch`; both are places where one could begin.
+    pub unsafe fn skip(&mut self, input: &Input, from: usize, to: usize) {
+        let mut counts = [0usize; 6];
+        let mut i = from;
+        while i < to {
+            let x = _mm256_loadu_si256(input.kinds.as_ptr().add(i).cast());
+            let is = |k: u8| _mm256_cmpeq_epi8(x, _mm256_set1_epi8(k as i8));
+            let count = |x: __m256i| _mm256_movemask_epi8(x).count_ones() as usize;
+            const _: () = assert!(TemplateNoSub == 7 && TemplateTail == 10);
+            let template = _mm256_and_si256(_mm256_cmpgt_epi8(x, _mm256_set1_epi8(6)), _mm256_cmpgt_epi8(_mm256_set1_epi8(11), x));
+            let atom = _mm256_or_si256(is(IdentEscaped), is(PrivateIdentEscaped));
+            let here = [count(is(Number)), count(is(String)), count(is(BigInt)), count(template), count(atom), count(is(RegExp))];
+            for (sum, n) in counts.iter_mut().zip(here) {
+                *sum += n;
+            }
+            i += 32;
+        }
+        let [numbers, strings, bigints, templates, atoms, regexes] = counts;
+        (self.number, self.string) = (self.number.add(numbers), self.string.add(strings));
+        self.read.bigints += bigints;
+        self.read.templates += templates;
+        self.read.atoms += atoms;
+        self.read.regexes += regexes;
+    }
+    /// The leaves go to another block, which is as large as the one for `new` and has the same place for the lexer's decoded text.
+    ///
+    /// # Safety
+    /// As for `new`.
+    pub unsafe fn move_to(&mut self, input: &Input, bump: *mut u8) {
+        self.cooked = bump;
+        self.bump = bump.add(input.tokens.cooked_bytes().len().next_multiple_of(32));
+    }
+    /// What an entry of `val` holds that belongs to no leaf.
+    pub fn nothing() -> Val {
+        Val::new(0, NOTHING.0.as_ptr())
+    }
     /// The start of the block is for the lexer's decoded text. A parser that sets `bump` before each `stretch` needs a block of `cooked_bytes().len()`
     /// bytes here, and there 512 bytes and 112 for each token, which is what a template takes.
     ///

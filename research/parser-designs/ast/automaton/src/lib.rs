@@ -62,6 +62,7 @@ use oxc_span::SourceType;
 enum Part {
     Lanes,
     Leaves,
+    Jumps,
     All,
 }
 
@@ -86,6 +87,7 @@ impl Design for Automaton {
         match self.part {
             Part::Lanes => "lanes",
             Part::Leaves => "lanes+leaves",
+            Part::Jumps => "lanes+leaves+jumps",
             Part::All => "automaton",
         }
     }
@@ -93,11 +95,13 @@ impl Design for Automaton {
         match self.part {
             Part::Lanes => "the automaton alone, without a tree",
             Part::Leaves => "the automaton, and the names and literals of the tree",
+            Part::Jumps => "the same, and a step for every operator, bracket and keyword that does nothing but jump to the next one",
             Part::All => "a token automaton for JavaScript, then a step for every operator, bracket and keyword that writes its node",
         }
     }
     fn takes(&self, source_type: SourceType) -> bool {
-        source_type.is_javascript() && !source_type.is_jsx()
+        // Whether a source is a script or a module has to be known.
+        source_type.is_javascript() && !source_type.is_jsx() && !source_type.is_unambiguous()
     }
     fn parse<'a>(&mut self, input: &Input<'a, '_>) -> Result<Program<'a>, usize> {
         let n = input.n;
@@ -118,12 +122,12 @@ impl Design for Automaton {
         self.lanes.parse(&tape, &mut self.out).map_err(|e| e.0)?;
         // Steps look a few tokens ahead.
         self.out.role[n..n + 64].fill(0);
-        if self.part != Part::All {
+        if matches!(self.part, Part::Lanes | Part::Leaves) {
             return Ok(self.partly(input));
         }
         let ast = self.lanes.ast(&tape, self.out.role.as_ptr());
         // SAFETY: the lanes are those of the program.
-        unsafe { build(&mut self.memory, input, ast) }
+        unsafe { if self.part == Part::Jumps { build::<true>(&mut self.memory, input, ast) } else { build::<false>(&mut self.memory, input, ast) } }
     }
 }
 impl Automaton {
@@ -157,6 +161,7 @@ pub fn all() -> Vec<Box<dyn Design>> {
     if std::env::var_os("AST_PARTS").is_some() {
         v.push(Box::new(Automaton::new(Part::Lanes)));
         v.push(Box::new(Automaton::new(Part::Leaves)));
+        v.push(Box::new(Automaton::new(Part::Jumps)));
     }
     v
 }
