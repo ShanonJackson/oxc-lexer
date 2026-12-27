@@ -121,6 +121,8 @@ struct State {
     far: u32,
     before: u64,
     carry: bool,
+    /// The `case` among the last 32 tokens
+    cases: u32,
 }
 
 pub struct Pda {
@@ -154,6 +156,8 @@ pub struct Pda {
     pub streams: usize,
     /// Columns and depths in one lane of pairs.
     pub pairs: bool,
+    /// The file has been refused once, and `classify` now asks more about colons and `case`.
+    careful: bool,
 }
 
 macro_rules! at { ($p:expr, $i:expr) => { *$p.add($i) }; }
@@ -190,10 +194,23 @@ pub static LEAD: [u8; 16] = {
 /// Among the keywords, by their low half, some that `label:` or `default:` can follow directly.
 pub static BEFORE: [u8; 16] = {
     let mut t = [0; 16];
-    let on = [k::KwBreak, k::KwContinue, k::KwReturn, k::KwDo, k::KwElse, k::KwNull, k::KwThis, k::KwTrue, k::KwFalse, k::KwDebugger];
+    let on = [k::KwBreak, k::KwContinue, k::KwReturn, k::KwDo, k::KwElse, k::KwNull, k::KwThis, k::KwTrue, k::KwFalse, k::KwDebugger, k::KwYield];
+    // The names among the keywords are in with others.
+    assert!(k::KwAsync % 16 == k::KwNull % 16 && k::KwOf % 16 == k::KwDo % 16 && k::KwFrom % 16 == k::KwElse % 16 && k::KwAs % 16 == k::KwThis % 16);
     let mut i = 0;
     while i < on.len() {
         t[on[i] as usize % 16] = 0xFF;
+        i += 1;
+    }
+    t
+};
+/// What follows `case` only if that is a name, and `(`, which follows both, by the low half of the kind minus 32.
+static NAMED: [u8; 16] = {
+    let mut t = [0; 16];
+    let on = [k::LParen, k::Eq, k::Semi, k::Comma, k::RBrace];
+    let mut i = 0;
+    while i < on.len() {
+        t[(on[i] - 32) as usize % 16] = 0xFF;
         i += 1;
     }
     t
@@ -340,8 +357,15 @@ impl Default for Pda {
             why: None,
             streams,
             pairs: false,
+            careful: false,
         }
     }
+}
+
+/// 1 for a closing bracket, -1 for an opening one
+fn nest(x: u8) -> i32 {
+    matches!(x, k::RParen | k::RBracket | k::RBrace | k::TemplateTail | k::TemplateTailCooked) as i32
+        - matches!(x, k::LParen | k::LBracket | k::LBrace | k::TemplateHead | k::TemplateHeadCooked) as i32
 }
 
 impl Pda {
@@ -382,7 +406,7 @@ impl Pda {
         self.reserve(t.n);
         // SAFETY: as in `parse_timed`.
         unsafe {
-            let mut s = State { run: zero(), deepest: zero(), seen: 0, word: 0, words: 0, marks: 0, far: 0, before: 0, carry: false };
+            let mut s = State { run: zero(), deepest: zero(), seen: 0, word: 0, words: 0, marks: 0, far: 0, before: 0, carry: false, cases: 0 };
             let hot = self.hot.0;
             *hot.add(SLOTS).cast::<u16>() = START;
             *hot.add(D).sub(1) = 0;
@@ -392,7 +416,7 @@ impl Pda {
                 let want = all.min(to + AHEAD);
                 if s.seen < want {
                     let blocks = (want - s.seen).div_ceil(32);
-                    self.classify::<false>(t, base, s.seen, blocks, &mut s);
+                    self.classify::<false, false>(t, base, s.seen, blocks, &mut s);
                     self.settle::<false>(t, base, s.seen, blocks, &mut s).unwrap();
                     s.seen += 32 * blocks;
                 }
@@ -426,9 +450,10 @@ impl Pda {
         Ast { t, role, depth: self.depth(), key: self.key(), span: self.span(), far: &self.far }
     }
 
-    /// Columns and depths of `blocks` times 32 tokens from token `from` on; the chunk begins at token `base`.
+    /// Columns and depths of `blocks` times 32 tokens from token `from` on; the chunk begins at token `base`. With `CAREFUL` also right for colons and `case`
+    /// in rare places, a label in the line behind `a++`, `case a, b:` and methods called `case`, which cost others about 2 %.
     #[inline(never)]
-    unsafe fn classify<const PAIRS: bool>(&mut self, t: &Tape, base: usize, from: usize, blocks: usize, s: &mut State) {
+    unsafe fn classify<const PAIRS: bool, const CAREFUL: bool>(&mut self, t: &Tape, base: usize, from: usize, blocks: usize, s: &mut State) {
         unsafe {
             let kinds = t.padded_kinds();
             let hot = self.hot.0;
@@ -449,21 +474,47 @@ impl Pda {
                 let other = or(or(gt(xb, b(31)), eq(xb, b(k::TemplateNoSubCooked))), lut16(&TAILS, xb));
                 let lead = lut16(&LEAD, adds(max(xbb, b(k::RBrace)), b(80)));
                 let mut free = and(andnot(other, lead), colon);
-                // `] :`, `: x :`, and keywords behind which a label or `default` may stand.
-                let odd = or(eq(xb, b(k::RBracket)), or(eq(xbb, b(k::Colon)), lut16(&BEFORE, xor(xbb, b(128)))));
+                // `] :`, `: x :`, and `++` and keywords behind which a label or `default` may stand.
+                let mut odd = or(eq(xb, b(k::RBracket)), or(eq(xbb, b(k::Colon)), lut16(&BEFORE, xor(xbb, b(128)))));
+                if CAREFUL {
+                    odd = or(odd, or(eq(xbb, b(k::PlusPlus)), eq(xbb, b(k::MinusMinus))));
+                }
                 let odd = mask(and(odd, colon));
                 if unlikely(odd != 0) {
                     let last = hot.add(C + i - base).sub(2);
-                    free = Self::colons(kinds, i, free, odd, [at!(last, 0) == col::COLON, at!(last, 1) == col::COLON], &mut self.searched);
+                    free = Self::colons(t, i, free, odd, [at!(last, 0) == col::COLON, at!(last, 1) == col::COLON], &mut self.searched);
+                }
+                let case = eq(x, b(k::KwCase));
+                if CAREFUL {
+                    // `case a, b:` against `{ a, b: c }`
+                    let cases = mask(case);
+                    if unlikely((cases | s.cases) != 0) {
+                        let listed = mask(and(free, eq(xbb, b(k::Comma))));
+                        if listed != 0 {
+                            free = Self::listed(kinds, i, free, listed);
+                        }
+                    }
+                    s.cases = cases;
                 }
                 v = add(v, and(free, b(col::COLON - k::Colon)));
 
                 let low = and(x, b(15));
                 let high = and(_mm256_srli_epi16::<4>(x), b(15));
                 let set = and(lut16(&BRACKETS.0, low), lut16(&BRACKETS.1, high));
-                // `.case` and `case:` open nothing.
-                let named = or(eq(xb, b(k::Dot)), eq(xa, b(k::Colon)));
-                let set = andnot(or(free, and(named, eq(x, b(k::KwCase)))), set);
+                // `.case`, `case:` and `case(a) {` open nothing.
+                let mut named = or(eq(xb, b(k::Dot)), eq(xa, b(k::Colon)));
+                if CAREFUL {
+                    let doubt = mask(and(case, lut16(&NAMED, sub(xa, b(32)))));
+                    if unlikely(doubt != 0) {
+                        named = or(named, Self::named(kinds, i, doubt));
+                    }
+                }
+                let named = and(named, case);
+                if CAREFUL {
+                    // Behind the other `case` stands an expression, so the table must not take these for one of them. `enum` is always a name.
+                    v = sel(v, b(k::KwEnum), named);
+                }
+                let set = andnot(or(free, named), set);
                 let delta = or(min(set, b(1)), gt(set, b(15)));
                 let d = sum(delta, &mut run);
                 // On a common tape a bracket may not stay open where a file ends.
@@ -489,19 +540,79 @@ impl Pda {
         }
     }
 
+    /// Which of the `case` in `m` are names of methods and fields. The others open a clause.
+    #[cold]
+    #[inline(never)]
+    unsafe fn named(kinds: *const u8, i: usize, mut m: u32) -> V {
+        unsafe {
+            let mut lane = [0u8; 32];
+            while m != 0 {
+                let at = m.trailing_zeros() as usize;
+                m &= m - 1;
+                lane[at] = Self::is_name(kinds, i + at) as u8 * 0xFF;
+            }
+            ld(lane.as_ptr())
+        }
+    }
+    /// Whether the `case` at `i` is a name, as in `case(a) {`, `case = 1` and `case;`, and does not open a clause, as in `case (a):`.
+    unsafe fn is_name(kinds: *const u8, i: usize) -> bool {
+        unsafe {
+            let mut j = i + 1;
+            if at!(kinds, j) != k::LParen {
+                return matches!(at!(kinds, j), k::Eq | k::Semi | k::Comma | k::RBrace);
+            }
+            // Nobody has more parameters than that.
+            let end = j + 256;
+            let mut open = 0;
+            while j < end && at!(kinds, j) != k::Eof {
+                open += (at!(kinds, j) == k::LParen) as i32 - (at!(kinds, j) == k::RParen) as i32;
+                j += 1;
+                if open == 0 {
+                    return at!(kinds, j) == k::LBrace;
+                }
+            }
+            false
+        }
+    }
+    /// Takes the colons of `case a, b:` out of `free`. `m` are those behind a comma and one more token. A clause with more than 32 tokens may be missed.
+    #[cold]
+    #[inline(never)]
+    unsafe fn listed(kinds: *const u8, i: usize, free: V, mut m: u32) -> V {
+        unsafe {
+            let mut lane = [0u8; 32];
+            sv(lane.as_mut_ptr(), free);
+            while m != 0 {
+                let at = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let mut j = i + at - 2;
+                let mut open = 0;
+                while j > i.saturating_sub(32) {
+                    j -= 1;
+                    let x = at!(kinds, j);
+                    open += nest(x);
+                    if open < 0 || open == 0 && matches!(x, k::Colon | k::Semi) {
+                        break;
+                    }
+                    if open == 0 && x == k::KwCase && !matches!(at!(kinds.add(j).sub(1), 0), k::Dot | k::OptionalChain) && !Self::is_name(kinds, j) {
+                        lane[at] = 0;
+                        break;
+                    }
+                }
+            }
+            ld(lane.as_ptr())
+        }
+    }
+
     /// `[key]: value` against `a ? [b] : c`, `case a: label:` against `a ? b ? c : d : e`, `else label:`. Adds the colons
     /// that close nothing to `free`. `last` says it for the two tokens in front of token `i`. Counts in `steps` how far it had to go back, and gives
     /// up with `TOO_MANY` if that is too much.
     #[cold]
     #[inline(never)]
-    pub unsafe fn colons(kinds: *const u8, i: usize, free: V, mut m: u32, last: [bool; 2], steps: &mut usize) -> V {
+    pub unsafe fn colons(t: &Tape, i: usize, free: V, mut m: u32, last: [bool; 2], steps: &mut usize) -> V {
         unsafe {
+            let kinds = t.padded_kinds();
             let mut lane = [0u8; 32];
             sv(lane.as_mut_ptr(), free);
-            let nest = |x: u8| {
-                matches!(x, k::RParen | k::RBracket | k::RBrace | k::TemplateTail | k::TemplateTailCooked) as i32
-                    - matches!(x, k::LParen | k::LBracket | k::LBrace | k::TemplateHead | k::TemplateHeadCooked) as i32
-            };
             while m != 0 {
                 let at = m.trailing_zeros() as usize;
                 m &= m - 1;
@@ -541,7 +652,19 @@ impl Pda {
                 }
                 if before != k::Colon {
                     use k::*;
-                    let label = matches!(before, KwBreak | KwContinue | KwReturn | KwDo | KwElse | KwNull | KwThis | KwTrue | KwFalse | KwDebugger);
+                    let label = match before {
+                        KwBreak | KwContinue | KwReturn | KwDo | KwElse | KwNull | KwThis | KwTrue | KwFalse | KwDebugger => true,
+                        // Names, which only the end of a line can separate from another one
+                        KwAsync | KwOf | KwFrom | KwAs => true,
+                        // `yield` and a label in the next line, against `a ? yield b : c`
+                        KwYield => breaks(t, colon - 2),
+                        // `a++` and a label in the next line, against `a ? ++b : c`
+                        PlusPlus | MinusMinus => {
+                            let target = at!(kinds.add(colon).sub(3), 0);
+                            matches!(target, Ident | IdentEscaped | PrivateIdent | PrivateIdentEscaped | RParen | RBracket | KwAsync | KwOf | KwFrom | KwAs)
+                        }
+                        _ => false,
+                    };
                     lane[at] = label as u8 * 0xFF;
                     continue;
                 }
@@ -667,6 +790,14 @@ impl Pda {
                 }
             };
             let (x, before, behind) = (at!(kinds, i), at!(kinds.add(i).sub(1), 0), at!(kinds, i + 1));
+            // `break of`, and neither `for (a.break of b)` nor `break continue`.
+            let jump = matches!(before, k::KwBreak | k::KwContinue)
+                && !matches!(x, k::KwBreak | k::KwContinue)
+                && !matches!(at!(kinds.add(i).sub(2), 0), k::Dot | k::OptionalChain);
+            if jump && !breaks(t, i - 1) {
+                set(0, col::LBL);
+                return;
+            }
             match x {
                 k::KwBreak | k::KwContinue => {
                     if !breaks(t, i) {
@@ -675,9 +806,9 @@ impl Pda {
                     return;
                 }
                 // `for (x of (..))`
-                k::KwOf if matches!(before, k::Ident | k::IdentEscaped | k::RBracket | k::RBrace | k::RParen) => return,
+                k::KwOf if behind != k::Colon && matches!(before, k::Ident | k::IdentEscaped | k::RBracket | k::RBrace | k::RParen) => return,
                 // `export {} from`, where no semicolon can be missing
-                k::KwFrom if before == k::RBrace => return,
+                k::KwFrom if behind != k::Colon && before == k::RBrace => return,
                 k::KwAs => {
                     // In lists of imports and exports only: `{ a as b, c as d }`, and not in `[a, typeof as in b]`.
                     let named = |x: u8| matches!(x, k::Ident | k::IdentEscaped | k::String | k::StringCooked) || x >= 128;
@@ -690,11 +821,13 @@ impl Pda {
                 }
                 k::KwAsync => {
                     let member = matches!(before, k::LBrace | k::Comma | k::Semi | k::RBrace | k::KwStatic);
+                    // A name that is looked at after this one, or a word of the language as the name of a method.
+                    let word = behind >= 128 || behind == k::IdentEscaped;
                     let own = !breaks(t, i)
                         && match at!(c, 1) {
-                            k::KwFunction | col::IDA | col::LPA | col::IDP | k::String | k::StringCooked | k::Number | k::PrivateIdent => true,
+                            k::KwFunction | col::IDA | col::LPA | col::IDP | k::String | k::StringCooked | k::Number | k::BigInt | k::PrivateIdent | k::PrivateIdentEscaped => true,
                             k::LBracket | k::Star => member,
-                            _ => member && behind >= 128 && at!(kinds, i + 2) == k::LParen,
+                            _ => word && (member && at!(kinds, i + 2) == k::LParen || at!(kinds, i + 2) == k::Arrow),
                         };
                     if own {
                         return;
@@ -704,8 +837,7 @@ impl Pda {
             }
             let plain = if matches!(x, k::KwOf | k::KwFrom | k::KwAs) { x } else { k::Ident };
             let x = match behind {
-                k::Colon if x == k::IdentEscaped => col::IDC,
-                k::Colon => col::CWC,
+                k::Colon => col::IDC,
                 k::Arrow => col::IDA,
                 k::LParen => col::IDP,
                 _ => plain,
@@ -1073,8 +1205,17 @@ impl Pda {
         self.parse_timed(t, out, &mut |_| {})
     }
 
-    #[inline(always)]
     pub fn parse_timed(&mut self, t: &Tape, out: &mut Out, mark: &mut dyn FnMut(usize)) -> Result<(), Stop> {
+        self.careful = false;
+        let first = self.once(t, out, mark);
+        if likely(first.is_ok()) {
+            return first;
+        }
+        self.careful = true;
+        self.once(t, out, mark)
+    }
+    #[inline(always)]
+    fn once(&mut self, t: &Tape, out: &mut Out, mark: &mut dyn FnMut(usize)) -> Result<(), Stop> {
         if self.pairs { self.go::<true>(t, out, mark) } else { self.go::<false>(t, out, mark) }
     }
     fn go<const PAIRS: bool>(&mut self, t: &Tape, out: &mut Out, mark: &mut dyn FnMut(usize)) -> Result<(), Stop> {
@@ -1094,14 +1235,18 @@ impl Pda {
             self.slots = [self.far.to.len() as u32 - 1; 256];
             self.blocks.clear();
             self.searched = 0;
-            let mut s = State { run: zero(), deepest: zero(), seen: 0, word: 0, words: 0, marks: 0, far: 0, before: 0, carry: false };
+            let mut s = State { run: zero(), deepest: zero(), seen: 0, word: 0, words: 0, marks: 0, far: 0, before: 0, carry: false, cases: 0 };
             let mut base = 0;
             loop {
                 let to = all.min(base + STEP);
                 let want = all.min(to + AHEAD);
                 if s.seen < want {
                     let blocks = (want - s.seen).div_ceil(32);
-                    self.classify::<PAIRS>(t, base, s.seen, blocks, &mut s);
+                    if unlikely(self.careful) {
+                        self.classify::<PAIRS, true>(t, base, s.seen, blocks, &mut s)
+                    } else {
+                        self.classify::<PAIRS, false>(t, base, s.seen, blocks, &mut s)
+                    }
                     mark(1);
                     if mask(eq(min(s.deepest, b(MAX_DEPTH)), s.deepest)) != !0 {
                         return Err(Stop(base, "depth"));

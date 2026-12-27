@@ -378,7 +378,7 @@ impl Jl {
                     }
                 }
             }
-            or(Pda::colons(t.padded_kinds(), i, gt(zero(), free), odd, last, &mut self.searched), ld(first.as_ptr()))
+            or(Pda::colons(t, i, gt(zero(), free), odd, last, &mut self.searched), ld(first.as_ptr()))
         }
     }
 
@@ -511,9 +511,9 @@ impl Jl {
             let (x, before, behind) = (at!(kinds, i), at!(kinds.add(i).sub(1), 0), at!(kinds, i + 1));
             match x {
                 // `for (x of (..))`
-                k::KwOf if matches!(before, k::Ident | k::IdentEscaped | k::RBracket | k::RBrace | k::RParen) => return,
+                k::KwOf if behind != k::Colon && matches!(before, k::Ident | k::IdentEscaped | k::RBracket | k::RBrace | k::RParen) => return,
                 // `export {} from`, where no semicolon can be missing
-                k::KwFrom if before == k::RBrace => return,
+                k::KwFrom if behind != k::Colon && before == k::RBrace => return,
                 k::KwAs => {
                     // In lists of imports and exports only: `{ a as b, c as d }`, and not in `[a, typeof as in b]`.
                     let named = |x: u8| matches!(x, k::Ident | k::IdentEscaped | k::String | k::StringCooked) || x >= 128;
@@ -529,11 +529,11 @@ impl Jl {
                     let third = at!(kinds, i + 2);
                     let own = !breaks(t, i)
                         && match behind {
-                            k::KwFunction | k::String | k::StringCooked | k::Number | k::PrivateIdent => true,
-                            k::Ident if matches!(third, k::Arrow | k::LParen) => true,
+                            k::KwFunction | k::String | k::StringCooked | k::Number | k::BigInt | k::PrivateIdent => true,
+                            k::Ident | k::IdentEscaped if matches!(third, k::Arrow | k::LParen) => true,
                             k::LParen if at!(c, 1) == LPA => true,
                             k::LBracket | k::Star => member,
-                            _ => member && behind >= 128 && third == k::LParen,
+                            _ => behind >= 128 && (member && third == k::LParen || third == k::Arrow),
                         };
                     if own {
                         return;
@@ -542,8 +542,7 @@ impl Jl {
                 _ => {}
             }
             *c = match behind {
-                k::Colon if x == k::IdentEscaped => IDC,
-                k::Colon => CWC,
+                k::Colon => IDC,
                 k::Arrow => IDA,
                 k::LParen => IDP,
                 _ if matches!(x, k::KwOf | k::KwFrom | k::KwAs) => NUMBER[x as usize],

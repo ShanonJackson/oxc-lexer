@@ -14,7 +14,7 @@
 #          function or yield
 #
 # Classes that depend on neighbours:
-#   IDC, IDP, IDA  a name in front of `:`, `(`, `=>`          CWC    `from`, `of`, `as` .. in front of `:`
+#   IDC, IDP, IDA  a name in front of `:`, `(`, `=>`          CWC    a name in front of `:` that is no label (not used any more)
 #   IDAS           what stands in front of `as`               LBL    the name behind `break` or `continue`
 #   COLC           the `:` that ends a `?` or a `case`        COLON  every other `:`
 #   LPA            the `(` of arrow function parameters

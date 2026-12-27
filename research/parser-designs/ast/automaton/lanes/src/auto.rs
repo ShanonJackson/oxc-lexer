@@ -131,6 +131,8 @@ pub struct Pda {
     starts: [[u16; 144]; STREAMS],
     /// How many tokens `colons` went back over in this file.
     searched: usize,
+    /// The file has been refused once, and `classify` now asks more about colons and `case`.
+    careful: bool,
 }
 
 macro_rules! at { ($p:expr, $i:expr) => { *$p.add($i) }; }
@@ -318,6 +320,7 @@ impl Default for Pda {
             events: [0; ROOM / 32 + 2],
             starts: [[0; 144]; STREAMS],
             searched: 0,
+            careful: false,
         }
     }
 }
@@ -346,9 +349,10 @@ impl Pda {
         Ast { t, role, depth: self.depth(), key: self.key() }
     }
 
-    /// Columns and depths of `blocks` times 32 tokens from token `from` on; the chunk begins at token `base`.
+    /// Columns and depths of `blocks` times 32 tokens from token `from` on; the chunk begins at token `base`. With `CAREFUL` also right for colons and `case`
+    /// in rare places, a label in the line behind `a++`, `case a, b:` and methods called `case`, which cost others about 2 %.
     #[inline(never)]
-    unsafe fn classify(&mut self, t: &Tape, base: usize, from: usize, blocks: usize, s: &mut State) {
+    unsafe fn classify<const CAREFUL: bool>(&mut self, t: &Tape, base: usize, from: usize, blocks: usize, s: &mut State) {
         unsafe {
             let kinds = t.padded_kinds();
             let hot = self.hot.0;
@@ -369,23 +373,27 @@ impl Pda {
                 let lead = lut16(&LEAD, adds(max(xbb, b(k::RBrace)), b(80)));
                 let mut free = and(andnot(other, lead), colon);
                 // `] :`, `: x :`, and `++` and keywords behind which a label or `default` may stand.
-                let odd = or(eq(xb, b(k::RBracket)), or(eq(xbb, b(k::Colon)), lut16(&BEFORE, xor(xbb, b(128)))));
-                let odd = or(odd, or(eq(xbb, b(k::PlusPlus)), eq(xbb, b(k::MinusMinus))));
+                let mut odd = or(eq(xb, b(k::RBracket)), or(eq(xbb, b(k::Colon)), lut16(&BEFORE, xor(xbb, b(128)))));
+                if CAREFUL {
+                    odd = or(odd, or(eq(xbb, b(k::PlusPlus)), eq(xbb, b(k::MinusMinus))));
+                }
                 let odd = mask(and(odd, colon));
                 if unlikely(odd != 0) {
                     let last = hot.add(C + i - base).sub(2);
                     free = Self::colons(t, i, free, odd, [at!(last, 0) == col::COLON, at!(last, 1) == col::COLON], &mut self.searched);
                 }
-                // `case a, b:` against `{ a, b: c }`
                 let case = eq(x, b(k::KwCase));
-                let cases = mask(case);
-                if unlikely((cases | s.cases) != 0) {
-                    let listed = mask(and(free, eq(xbb, b(k::Comma))));
-                    if listed != 0 {
-                        free = Self::listed(kinds, i, free, listed);
+                if CAREFUL {
+                    // `case a, b:` against `{ a, b: c }`
+                    let cases = mask(case);
+                    if unlikely((cases | s.cases) != 0) {
+                        let listed = mask(and(free, eq(xbb, b(k::Comma))));
+                        if listed != 0 {
+                            free = Self::listed(kinds, i, free, listed);
+                        }
                     }
+                    s.cases = cases;
                 }
-                s.cases = cases;
                 v = add(v, and(free, b(col::COLON - k::Colon)));
 
                 let low = and(x, b(15));
@@ -393,11 +401,18 @@ impl Pda {
                 let set = and(lut16(&BRACKETS.0, low), lut16(&BRACKETS.1, high));
                 // `.case`, `case:` and `case(a) {` open nothing.
                 let mut named = or(eq(xb, b(k::Dot)), eq(xa, b(k::Colon)));
-                let doubt = mask(and(case, lut16(&NAMED, sub(xa, b(32)))));
-                if unlikely(doubt != 0) {
-                    named = or(named, Self::named(kinds, i, doubt));
+                if CAREFUL {
+                    let doubt = mask(and(case, lut16(&NAMED, sub(xa, b(32)))));
+                    if unlikely(doubt != 0) {
+                        named = or(named, Self::named(kinds, i, doubt));
+                    }
                 }
-                let set = andnot(or(free, and(named, case)), set);
+                let named = and(named, case);
+                if CAREFUL {
+                    // Behind the other `case` stands an expression, so the table must not take these for one of them. `enum` is always a name.
+                    v = sel(v, b(k::KwEnum), named);
+                }
+                let set = andnot(or(free, named), set);
                 let delta = or(min(set, b(1)), gt(set, b(15)));
                 let d = sum(delta, &mut run);
                 // On a common tape a bracket may not stay open where a file ends.
@@ -654,8 +669,10 @@ impl Pda {
         unsafe {
             let set = |by: isize, x: u8| *c.offset(by) = x;
             let (x, before, behind) = (at!(kinds, i), at!(kinds.add(i).sub(1), 0), at!(kinds, i + 1));
-            // `break of`, and not `for (a.break of b)`.
-            let jump = matches!(before, k::KwBreak | k::KwContinue) && !matches!(at!(kinds.add(i).sub(2), 0), k::Dot | k::OptionalChain);
+            // `break of`, and neither `for (a.break of b)` nor `break continue`.
+            let jump = matches!(before, k::KwBreak | k::KwContinue)
+                && !matches!(x, k::KwBreak | k::KwContinue)
+                && !matches!(at!(kinds.add(i).sub(2), 0), k::Dot | k::OptionalChain);
             if jump && !breaks(t, i - 1) {
                 set(0, col::LBL);
                 return;
@@ -966,6 +983,15 @@ impl Pda {
     }
 
     pub fn parse(&mut self, t: &Tape, out: &mut Out) -> Result<(), Stop> {
+        self.careful = false;
+        let first = self.once(t, out);
+        if likely(first.is_ok()) {
+            return first;
+        }
+        self.careful = true;
+        self.once(t, out)
+    }
+    fn once(&mut self, t: &Tape, out: &mut Out) -> Result<(), Stop> {
         let all = t.n + 1;
         assert!(t.kinds.len() >= t.n + 8 && t.spans.len() >= t.n + 8 && out.role.len() >= t.n + 64);
         if all >= MAX_TOKENS {
@@ -987,7 +1013,11 @@ impl Pda {
                 let want = all.min(to + AHEAD);
                 if s.seen < want {
                     let blocks = (want - s.seen).div_ceil(32);
-                    self.classify(t, base, s.seen, blocks, &mut s);
+                    if unlikely(self.careful) {
+                        self.classify::<true>(t, base, s.seen, blocks, &mut s)
+                    } else {
+                        self.classify::<false>(t, base, s.seen, blocks, &mut s)
+                    }
                     if mask(eq(min(s.deepest, b(MAX_DEPTH)), s.deepest)) != !0 {
                         return Err(Stop(base, "depth"));
                     }

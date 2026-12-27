@@ -42,9 +42,11 @@
 //! # Limits
 //!
 //! * AVX2 and BMI2. Files up to 8 million tokens.
-//! * Not known to the table, so left to recursive descent: `++(a.b)`, `case a, b:`, `new new a`, `new import.meta`, `new super.a`, a class that extends
+//! * Not known to the table, so left to recursive descent: `++(a.b)`, `new new a`, `new import.meta`, `new super.a`, a class that extends
 //!   `import.meta`, `super.a` or a function, `let`, `yield`, `await`, `static`, `async` and `of` as names in unusual places, more than 120 open brackets.
 //!   Also programs whose second looks take more than a fixed amount of work per token.
+//! * `case a, b:`, methods called `case` and a label in the line behind `a++`: `pda` refuses a file with one of these at first and then reads it once more
+//!   with other questions, so that no other file has to pay for them. `jl` leaves them to recursive descent.
 //! * Not checked here, as in the recursive descent it is compared with: whatever needs scopes, strict mode or the text of names.
 #![recursion_limit = "256"]
 #![allow(unused_unsafe, non_upper_case_globals)]

@@ -1188,3 +1188,58 @@ tsm ? function a(){async(a=async(b=await(c))=>d)=>e}
 tsm ? function a(){async(a=async(b=await(c))=>d,e:f)=>g}
 tsm ? function a(){async(b=function(){await},a:d)=>a}
 tsm ? function a(){async({[await(a)]:b},c:d)=>e}
+# The automaton for JavaScript alone (`single`) reads the following ones, the one for all languages leaves some of them to recursive descent
+# Labels and `default` behind a line without a semicolon that ends in `++`, `yield` or a name that is a word of the language as well
+js fb a++\nb: for (;;) break b
+js fb a.b--\nc: d
+js fb a[0]++\nb: c
+js fb (a)++\nb: c
+js fb a++\nb: c++\nd: e
+js ok switch (a) {case 1: b++\ndefault: c}
+js fb switch (a) {case 1: b--\ncase 2: c++\nd: e}
+js fb function* a() {yield\nb: c}
+js ok function* a() {b ? yield c : d}
+js ok function* a() {switch (a) {case 1: yield\ndefault: b}}
+js fb async\na: b
+js fb a = async\nb: c
+js ok a = from\nb: c
+js ok a = of\nb: c
+js ok a = as\nb: c
+js fb async++\na: b
+js fb a ? b : c++\nd: e
+js ok a ? b ? ++c : d : e
+js fb a = b => c++\nd: e
+js ok switch (a) {case b ? ++c : d: e}
+js no a ? b++\nc : d
+js no ({a: b++\nc: d})
+js no function* a() {b ? yield\nc : d}
+# Labels with the name of a word behind a brace
+js fb {}from: for (;;) break from
+js fb function a() {}\nof: b
+# `case` as a name
+js fb a = {case() {}, b}
+js fb a = {case(b = (c), d) {return b}, get case() {}, set case(b) {}, async case() {}, *case() {}}
+js fb a ? {case(b) {c ? d : e}} : f
+js fb class a {case(b) {} static case() {} case = (b); #case; case}
+js fb class a {case; b}
+js ok switch (a) {case (b): c; case (d) + e: {f} case (g) => {}: h}
+js fb a = {case(b, c) {switch (b) {case (c): d}}, e: 1}
+jsm fb export {case} from 'a'
+jsm fb export {case, b} from 'a'
+jsm fb export {a as case, b}
+# A method behind `async` that is named by a bigint
+js ok a = {async 1n() {}}
+# A comma in the clause of a `case`, against the one in front of a key
+js fb switch (a) {case 1, 2: b}
+js fb switch (a) {case 'b', 'c': case 'd', 'e': default: f}
+js fb switch (a) {case b, c: d: for (;;) break d}
+js fb switch (a) {case {b, c: d}, e: f}
+js fb switch (a) {case [b, c], d: f}
+js fb switch (a) {case b, c: x = {c: 1, d: e, f, g: 1}}
+js ok switch (a) {case b: x = {c, d: e}}
+js fb a = {b, case() {switch (b) {case c, d: e}}, f: g}
+js fb a = {case() {}, b: c}
+js ok a = {case: 1, b, c: d}
+js ok a = {b: c.case, d: e}
+js no switch (a) {case b; c, d: e}
+js ok switch (a) {case [b]: c; case []: d; case [e] = f: g}
