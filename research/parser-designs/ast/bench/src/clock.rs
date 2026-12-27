@@ -14,29 +14,58 @@ pub fn tick() -> u64 {
     }
 }
 
-/// Cycles per tick, from a chain of multiplications that each wait 3 cycles for the one before, on every Intel core since Nehalem and every Zen.
-/// The best of many short runs, so that it is the clock rate the core reaches when nothing disturbs it.
-pub fn cycles_per_tick() -> f64 {
-    let mut best = f64::MAX;
-    for _ in 0..300 {
-        let n: u64 = 4000;
-        let t = tick();
-        // SAFETY: only registers are touched.
-        unsafe {
-            asm!(
-                "2:",
-                "imul {x}, {x}", "imul {x}, {x}", "imul {x}, {x}", "imul {x}, {x}",
-                "imul {x}, {x}", "imul {x}, {x}", "imul {x}, {x}", "imul {x}, {x}",
-                "dec {n}",
-                "jnz 2b",
-                x = inout(reg) 3u64 => _,
-                n = inout(reg) n => _,
-                options(nomem, nostack)
-            );
-        }
-        best = best.min((tick() - t) as f64 / (n as f64 * 24.0));
+/// Ticks that `n` times eight multiplications take. Each waits 3 cycles for the one before, on every Intel core since Nehalem and every Zen.
+fn chain(n: u64) -> u64 {
+    let t = tick();
+    // SAFETY: only registers are touched.
+    unsafe {
+        asm!(
+            "2:",
+            "imul {x}, {x}", "imul {x}, {x}", "imul {x}, {x}", "imul {x}, {x}",
+            "imul {x}, {x}", "imul {x}, {x}", "imul {x}, {x}", "imul {x}, {x}",
+            "dec {n}",
+            "jnz 2b",
+            x = inout(reg) 3u64 => _,
+            n = inout(reg) n => _,
+            options(nomem, nostack)
+        );
     }
-    1.0 / best
+    tick() - t
+}
+
+/// The clock rate of the core, which is not constant. Dense 256-bit multiplications and blends (`vpblendvb`) take a Cascade Lake from 3.4 to 2.9 GHz, for 0.7 ms
+/// behind the last of them, and neighbours on the same processor slow a core down, too. So it is measured next to everything that is timed.
+pub struct Rate {
+    /// Ticks of a chain without its multiplications
+    empty: f64,
+    /// Cycles per tick when nothing disturbs the core
+    pub best: f64,
+}
+impl Rate {
+    pub fn new() -> Self {
+        let shortest = |n: u64| (0..300).map(|_| chain(n)).min().unwrap() as f64;
+        let (one, many) = (shortest(1), shortest(4001));
+        let round = (many - one) / 4000.0;
+        Rate { empty: one - round, best: 24.0 / round }
+    }
+    /// Cycles per tick right now: the fastest of three chains, so that an interrupt in one of them does no harm. Takes about 1 microsecond and touches no memory.
+    #[inline(never)]
+    pub fn now(&self) -> f64 {
+        let t = chain(40).min(chain(40)).min(chain(40));
+        40.0 * 24.0 / (t as f64 - self.empty)
+    }
+}
+/// What something took: ticks, which are time, and core cycles.
+#[derive(Clone, Copy, Default)]
+pub struct Took {
+    pub ticks: f64,
+    pub cycles: f64,
+}
+impl std::ops::AddAssign for Took {
+    fn add_assign(&mut self, b: Took) {
+        self.ticks += b.ticks;
+        self.cycles += b.cycles;
+    }
 }
 
 pub fn ticks_per_ns() -> f64 {

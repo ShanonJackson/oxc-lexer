@@ -315,7 +315,18 @@ mod avx2 {
         min(a: V, b: V) -> V { _mm256_min_epu8(a, b) }
         eq(a: V, b: V) -> V { _mm256_cmpeq_epi8(a, b) }
         from_128(a: V) -> V { _mm256_cmpgt_epi8(_mm256_setzero_si256(), a) }
-        pick(m: V, a: V, b: V) -> V { _mm256_blendv_epi8(b, a, m) }
+        pick(m: V, a: V, b: V) -> V { select(b, a, m) }
+        // `m ? c : a` by the top bit of each byte of `m`. That is `vpblendvb`, but a loop full of it takes the clock of a Xeon (Cascade Lake) from 3.4 to
+        // 2.9 GHz, until 0.7 ms behind it. Four plain instructions do not. Zen keeps its clock: there the feature `blend` may be a little faster.
+        select(a: V, c: V, m: V) -> V {
+            if cfg!(feature = "blend") {
+                return _mm256_blendv_epi8(a, c, m);
+            }
+            let mut m = _mm256_cmpgt_epi8(_mm256_setzero_si256(), m);
+            // Without this LLVM makes a blend of it again.
+            core::arch::asm!("/* {0} */", inout(ymm_reg) m, options(pure, nomem, nostack, preserves_flags));
+            _mm256_or_si256(_mm256_and_si256(m, c), _mm256_andnot_si256(m, a))
+        }
         further<const I>(v: V, w: V) -> V { _mm256_alignr_epi8::<I>(_mm256_permute2x128_si256::<0x21>(v, w), v) }
         // `CLASS[kind]`: one row of 16 entries for each upper half of a kind, picked by its bits. Kinds are below 96 or in 128..208; `Invalid`,
         // which is 255, gets the class of 207, which is no kind and thus `ERR`, too.
@@ -323,10 +334,10 @@ mod avx2 {
             let low = and(kind, all(15));
             let row = |i: usize| _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(_mm_loadu_si128(CLASS.as_ptr().add(16 * i).cast())), low);
             let (bit4, bit5, bit6) = (_mm256_slli_epi16::<3>(kind), _mm256_slli_epi16::<2>(kind), _mm256_slli_epi16::<1>(kind));
-            let two = |i: usize| _mm256_blendv_epi8(row(i), row(i + 1), bit4);
-            let lower = _mm256_blendv_epi8(_mm256_blendv_epi8(two(0), two(2), bit5), two(4), bit6);
-            let upper = _mm256_blendv_epi8(_mm256_blendv_epi8(two(8), two(10), bit5), row(12), bit6);
-            _mm256_blendv_epi8(lower, upper, kind)
+            let two = |i: usize| select(row(i), row(i + 1), bit4);
+            let lower = select(select(two(0), two(2), bit5), two(4), bit6);
+            let upper = select(select(two(8), two(10), bit5), row(12), bit6);
+            select(lower, upper, kind)
         }
         // `a[0] | b[0] << 8` and so on
         store_pairs(p: *mut u16, a: V, b: V) {

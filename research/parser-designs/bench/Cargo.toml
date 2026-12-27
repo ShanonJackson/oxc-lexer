@@ -9,6 +9,8 @@ publish = false
 [features]
 # Adds the threaded parsers that need guaranteed tail calls: a nightly compiler or RUSTC_BOOTSTRAP=1.
 unstable = ["descent/unstable", "dep:threaded-ts"]
+# `vpblendvb` in all designs. On Zen it may be a little faster, on a Xeon it lowers the clock rate.
+blend = ["automaton/blend", "descent/blend", "joined/blend", "threaded/blend", "threaded-ts?/blend"]
 
 [dependencies]
 automaton = { path = "../automaton" }

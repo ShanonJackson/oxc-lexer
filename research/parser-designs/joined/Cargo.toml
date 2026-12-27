@@ -13,6 +13,10 @@ oxc_span = { path = "../../../crates/oxc_span" }
 [build-dependencies]
 oxc_lexer = { path = "../../../crates/oxc_lexer" }
 
+[features]
+# `vpblendvb` to choose between bytes, for processors that keep their clock rate with it (Zen): see `sel` in `src/simd.rs`.
+blend = []
+
 [profile.release]
 opt-level = 3
 lto = false

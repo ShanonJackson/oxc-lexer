@@ -7,6 +7,8 @@ publish = false
 [workspace]
 
 [features]
+# `vpblendvb` to choose between bytes, for processors that keep their clock rate with it (Zen): see `sel` in `src/simd.rs`.
+blend = []
 # `ra`, which needs a nightly compiler or RUSTC_BOOTSTRAP=1
 unstable = []
 

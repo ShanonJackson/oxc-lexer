@@ -9,7 +9,7 @@ mod input;
 mod leaves;
 mod programs;
 use ast_common::{Design, Input};
-use clock::{cycles_per_tick, pin, processor, tick, ticks_per_ns};
+use clock::{Rate, Took, pin, processor, tick, ticks_per_ns};
 use input::{File, Lang, collect};
 use oxc_allocator::Allocator;
 use oxc_lexer::Tokens;
@@ -101,9 +101,9 @@ fn main() {
     }
     let untimed = o.check || o.fuzz > 0;
     let pinned = !untimed && pin(o.core);
-    let (cycles, ns) = if untimed { (1.0, 1.0) } else { (cycles_per_tick(), ticks_per_ns()) };
+    let (rate, ns) = (Rate::new(), if untimed { 1.0 } else { ticks_per_ns() });
     if !untimed {
-        println!("{}, {:.2} GHz{}", processor(), cycles * ns, if pinned { "" } else { ", not tied to a core" });
+        println!("{}, {:.2} GHz{}", processor(), rate.best * ns, if pinned { "" } else { ", not tied to a core" });
     }
     let paths = collect(&o.paths);
     let mut quiet = o.quiet.iter().copied();
@@ -163,7 +163,7 @@ fn main() {
                 wrong |= t.different + t.stricter > 0;
             }
         } else {
-            time(&files, &lengths, &mut designs, &o, quiet.next(), cycles, ns);
+            time(&files, &lengths, &mut designs, &o, quiet.next(), &rate, ns);
         }
     }
     if wrong {
@@ -175,24 +175,28 @@ const SIZES: [usize; 4] = [6_000, 60_000, 600_000, usize::MAX];
 /// The lexer does the same in every round. One in which it takes so many times as long as at best was disturbed: there will be another.
 const DISTURBED: f64 = 1.07;
 
-/// Lexes and parses one file; what each of the two took.
-fn once(f: &File, d: &mut dyn Design, tokens: &mut Tokens, pad: &mut Vec<u8>, allocator: &mut Allocator) -> (u64, u64, bool) {
+/// Lexes and parses one file; what each of the two took. The rate of the clock is measured in front of the parser and behind it.
+fn once(f: &File, d: &mut dyn Design, tokens: &mut Tokens, pad: &mut Vec<u8>, allocator: &mut Allocator, rate: &Rate) -> (Took, Took, bool) {
     allocator.reset();
-    let a = tick();
+    let t = tick();
     f.lex(tokens);
-    let b = tick();
+    let lexed = (tick() - t) as f64;
+    let before = rate.now();
+    let t = tick();
     // SAFETY: the file has zeros at its end, and these are its tokens.
     let input = unsafe { Input::new(f.text(), allocator, tokens, f.source_type, pad) };
     let ok = std::hint::black_box(&d.parse(&input)).is_ok();
-    (b - a, tick() - b, ok)
+    let parsed = (tick() - t) as f64;
+    let mean = (before + rate.now()) / 2.0;
+    (Took { ticks: lexed, cycles: lexed * before }, Took { ticks: parsed, cycles: parsed * mean }, ok)
 }
 
-fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &Options, quiet: Option<f64>, cycles: f64, ns: f64) {
+fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &Options, quiet: Option<f64>, rate: &Rate, ns: f64) {
     let (mut tokens, mut pad) = (Tokens::new(), Vec::new());
     // The arena is used again for every file, so that its memory has been touched before.
     let mut allocator = Allocator::default();
     // Only what every design accepts; all of them know the file afterwards, which does not matter before the first round.
-    let good: Vec<bool> = files.iter().map(|f| designs.iter_mut().all(|d| once(f, &mut **d, &mut tokens, &mut pad, &mut allocator).2)).collect();
+    let good: Vec<bool> = files.iter().map(|f| designs.iter_mut().all(|d| once(f, &mut **d, &mut tokens, &mut pad, &mut allocator, rate).2)).collect();
     let refused = good.iter().filter(|g| !**g).count();
     if refused > 0 {
         println!("({refused} files left out that not every design accepts)");
@@ -204,27 +208,29 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
         class_tokens[class(i)] += lengths[i];
     }
     let total: usize = class_tokens.iter().sum();
-    let kept_bytes: usize = list.iter().map(|&i| files[i].len).sum();
-    // By design, round and class of size.
-    let mut times: Vec<Vec<[u64; SIZES.len()]>> = vec![Vec::new(); designs.len()];
+    // Core cycles by design, round and class of size, and the ticks of whole rounds.
+    let mut times: Vec<Vec<[f64; SIZES.len()]>> = vec![Vec::new(); designs.len()];
+    let mut ticks: Vec<Vec<f64>> = vec![Vec::new(); designs.len()];
     let mut lexing: Vec<Vec<f64>> = vec![Vec::new(); designs.len()];
     let mut round = 0;
     let start = std::time::Instant::now();
     let patience = if quiet.is_some() { 240 } else { 0 };
-    let known = quiet.map_or(f64::MAX, |c| c * total as f64 / cycles);
+    let known = quiet.map_or(f64::MAX, |c| c * total as f64);
     let (quiet, loudest) = loop {
         for turn in 0..designs.len() {
             let at = (turn + round) % designs.len();
             let d = &mut designs[at];
-            times[at].push([0; SIZES.len()]);
-            let mut lex = 0;
+            times[at].push([0.0; SIZES.len()]);
+            let (mut lex, mut parse) = (Took::default(), Took::default());
             for &i in &list {
-                let (a, b, ok) = once(&files[i], &mut **d, &mut tokens, &mut pad, &mut allocator);
+                let (a, b, ok) = once(&files[i], &mut **d, &mut tokens, &mut pad, &mut allocator, rate);
                 assert!(ok);
                 lex += a;
-                times[at][round][class(i)] += b;
+                parse += b;
+                times[at][round][class(i)] += b.cycles;
             }
-            lexing[at].push(lex as f64);
+            lexing[at].push(lex.cycles);
+            ticks[at].push(parse.ticks);
         }
         round += 1;
         // By design: how much longer than at best the lexer took next to it and next to the first design, the quietest rounds first.
@@ -245,22 +251,23 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
     if round > o.rounds {
         println!("of {round} rounds the {} quietest count for each design; in these the lexer took up to {loudest:.2} times as long as at best", o.rounds);
     }
-    let per = |ticks: f64, tokens: usize| ticks * cycles / tokens as f64;
-    let sum = |c: &[u64; SIZES.len()]| c.iter().sum::<u64>() as f64;
+    let per = |cycles: f64, tokens: usize| cycles / tokens as f64;
+    let sum = |c: &[f64; SIZES.len()]| c.iter().sum::<f64>();
     // What design `of` took in the rounds that count for design `at`.
     let lexer = |of: usize, at: usize| median(quiet[at].iter().map(|&r| lexing[of][r]).collect());
     let took = |of: usize, at: usize| -> Vec<f64> { quiet[at].iter().map(|&r| sum(&times[of][r])).collect() };
     println!("the lexer takes {:.1} cycles per token", per(median((0..designs.len()).map(|at| lexer(at, at)).collect()), total));
-    println!("\n  {:<17} {:>12} {:>9} {:>7}   {:<22} {}", "", "cycles/token", "ns/token", "GB/s", "speed (10% to 90%)", "lexer and parser");
+    println!("\n  {:<17} {:>12} {:>9} {:>7}   {:<22} {}", "", "cycles/token", "ns/token", "GHz", "speed (10% to 90%)", "lexer and parser");
     for (at, d) in designs.iter().enumerate() {
         let mid = median(took(at, at));
+        let nanos = median(quiet[at].iter().map(|&r| ticks[at][r]).collect()) / ns;
         let r = ratios(&took(0, at), &took(at, at));
         println!(
             "  {:<17} {:>12.2} {:>9.2} {:>7.2}   {:<22} {}",
             d.name(),
             per(mid, total),
-            mid / ns / total as f64,
-            kept_bytes as f64 / (mid / ns),
+            nanos / total as f64,
+            mid / nanos,
             format!("{:.2}x ({:.2} to {:.2})", r.1, r.0, r.2),
             format!("{:.1} + {:.1}, {:.2}x", per(lexer(at, at), total), per(mid, total), (median(took(0, at)) + lexer(0, at)) / (mid + lexer(at, at))),
         );
@@ -280,7 +287,7 @@ fn time(files: &[File], lengths: &[usize], designs: &mut [Box<dyn Design>], o: &
         for (at, d) in designs.iter().enumerate() {
             print!("  {:<17}", d.name());
             for &c in &used {
-                let column = |of: usize| quiet[at].iter().map(|&r| times[of][r][c] as f64).collect::<Vec<_>>();
+                let column = |of: usize| quiet[at].iter().map(|&r| times[of][r][c]).collect::<Vec<_>>();
                 print!(" {:>10.2} {:>5.2}x", per(median(column(at)), class_tokens[c]), ratios(&column(0), &column(at)).1);
             }
             println!();

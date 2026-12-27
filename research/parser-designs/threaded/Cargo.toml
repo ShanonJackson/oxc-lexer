@@ -11,6 +11,10 @@ publish = false
 oxc_lexer = { path = "../../../crates/oxc_lexer" }
 oxc_span = { path = "../../../crates/oxc_span" }
 
+[features]
+# `vpblendvb` to choose between bytes, for processors that keep their clock rate with it (Zen): see `select` in `src/tail.rs`.
+blend = []
+
 [profile.release]
 codegen-units = 1
 panic = "abort"

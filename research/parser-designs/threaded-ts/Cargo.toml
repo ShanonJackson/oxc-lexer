@@ -12,6 +12,8 @@ oxc_lexer = { path = "../../../crates/oxc_lexer" }
 oxc_span = { path = "../../../crates/oxc_span" }
 
 [features]
+# `vpblendvb` to choose between bytes, for processors that keep their clock rate with it (Zen): see `sel` in `src/simd.rs`.
+blend = []
 # Remember short attempts that failed as well, so that small programs show mistakes in that.
 tiny = []
 # Parse as if the program was loaded at a low address.

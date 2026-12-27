@@ -87,9 +87,20 @@ pub fn up<const N: i32>(a: V) -> V {
     unsafe { _mm256_slli_epi16::<N>(a) }
 }
 /// `m ? c : a` by the top bit of each byte of `m`.
+///
+/// That is `vpblendvb`, but a loop full of it takes the clock of a Xeon (Cascade Lake) from 3.4 to 2.9 GHz, until 0.7 ms behind it. Four plain instructions do not.
+/// Zen keeps its clock and does the blend in one step: there the feature `blend` may be a little faster.
 #[inline(always)]
 pub fn sel(a: V, c: V, m: V) -> V {
-    unsafe { _mm256_blendv_epi8(a, c, m) }
+    unsafe {
+        if cfg!(feature = "blend") {
+            return _mm256_blendv_epi8(a, c, m);
+        }
+        let mut m = _mm256_cmpgt_epi8(_mm256_setzero_si256(), m);
+        // Without this LLVM makes a blend of it again.
+        std::arch::asm!("/* {0} */", inout(ymm_reg) m, options(pure, nomem, nostack, preserves_flags));
+        _mm256_or_si256(_mm256_and_si256(m, c), _mm256_andnot_si256(m, a))
+    }
 }
 #[inline(always)]
 pub fn mask(v: V) -> u32 {
