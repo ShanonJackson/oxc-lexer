@@ -67,6 +67,13 @@ macro_rules! unmark { ($z:ident) => {
     }
 }; }
 // ------------------------------------------------------------------------------------------ statements
+/// If there are comments `/* @__NO_SIDE_EFFECTS__ */` in front of token `$i`, somebody has to look at the statement that starts there when it is complete.
+macro_rules! hint { ($z:ident, $i:expr) => {{
+    let (i, s) = ($i, $z.s());
+    if unlikely((*s).marked) && (*(*s).marks).no_side_effects(i).is_some() {
+        push!($z, entry(i as *const u8, PART, W_HINT));
+    }
+}}; }
 /// The elements behind the entry `$t`, `$size` bytes each, as a vector at `$to`, which holds them itself and no pointers. A single one stays where it is.
 macro_rules! gathered { ($z:ident, $t:expr, $size:literal, $to:expr) => {{
     let (t, to): (*mut u64, *mut u8) = ($t, $to);

@@ -113,12 +113,15 @@ impl Core {
         (is(LParen) | is(LBrace) | is(LBracket) | is(TemplateHead), is(RParen) | is(RBrace) | is(RBracket) | is(TemplateTail))
     }
     /// Whether `=>` follows the parenthesis that closes the one at `open`, if that is not too far away. In TypeScript also whether something in it is what only
-    /// parameters have: a `:` that belongs to no `?` and is not the start of a return type, or a `?` with nothing behind it.
+    /// parameters have: a `:` behind a pattern or a name that a parameter starts with, or a `?` with nothing behind it. There is also the `:` of `a ? b : c`, that
+    /// in front of a return type, and the one in `<a b:c/>`.
     #[inline(never)]
     unsafe fn far_ahead<const TS: bool>(&self, open: usize) -> usize {
         let mut i = open + 1;
         let mut depth = 0usize;
         let mut questions = 0usize;
+        // The last bracket that opened and is not in another one
+        let mut bracket = 0usize;
         while i < open + 200 {
             let (opens, closes) = self.brackets(i);
             let mut m = opens | closes;
@@ -130,6 +133,9 @@ impl Core {
                 let j = m.trailing_zeros();
                 m &= m - 1;
                 if opens >> j & 1 != 0 {
+                    if TS && depth == 0 {
+                        bracket = i + j as usize;
+                    }
                     depth += 1;
                 } else if TS && closes >> j & 1 == 0 {
                     let e = i + j as usize;
@@ -144,7 +150,10 @@ impl Core {
                     } else if questions != 0 {
                         questions -= 1;
                     } else if self.kind(e - 1) != RParen {
-                        return LONG;
+                        let start = if matches!(self.kind(e - 1), RBrace | RBracket) { bracket } else { e - 1 };
+                        if matches!(self.kind(start - 1), LParen | Comma | Ellipsis) {
+                            return LONG;
+                        }
                     }
                 } else if depth == 0 {
                     let e = i + j as usize;

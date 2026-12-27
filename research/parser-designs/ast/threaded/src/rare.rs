@@ -521,7 +521,7 @@ impl Core {
     /// which the value is.
     #[inline(never)]
     pub(crate) unsafe fn arrow_head(&mut self, p: usize, ctx: u32) -> usize {
-        self.arrow_parameters(p, p, 0, false, ctx & (YIELD_CTX | AWAIT_CTX | AMBIENT))
+        self.arrow_parameters(p, p, 0, false, arrow_ctx(ctx, false))
     }
     /// The function starts with token `first` and has the type parameters `types`; `inside`: the words that are no names in there.
     pub(crate) unsafe fn arrow_parameters(&mut self, first: usize, open: usize, types: u64, is_async: bool, inside: u32) -> usize {
@@ -556,7 +556,7 @@ impl Core {
         if self.kind(e + 1) != Arrow {
             return 0;
         }
-        self.arrow_parameters(open - 1, open, 0, true, AWAIT_CTX | ctx & (YIELD_CTX | AMBIENT))
+        self.arrow_parameters(open - 1, open, 0, true, arrow_ctx(ctx, true))
     }
 
     // ------------------------------------------------------------------------------------------ targets
@@ -1057,7 +1057,9 @@ impl Core {
             At => self.decorated(p, ctx),
             KwAwait => NO,
             _ if self.ts => {
-                let q = self.ts_statement(p, ctx);
+                // `await` is a name in there, but not in `export declare abstract class`.
+                let exported = *self.top as u8 == W_DECLARE && *self.top >> 8 & 0xFF == PART as u64 && *self.top.sub(1) as u8 == tag!(Statement::ExportDeclaration);
+                let q = self.ts_statement(p, if exported { ctx } else { ctx & !(AWAIT_CTX | UNDECIDED) });
                 if q != NO && ctx & ALONE != 0 { self.fail(p) } else { q }
             }
             _ => NO,
@@ -1450,7 +1452,9 @@ impl Core {
         let mut flags = 0;
         let mut inside = 0;
         let mut kind = MethodDefinitionKind::Method;
-        if self.kind(q) == KwAsync && !Self::ends_name(self.kind(q + 1)) && !self.nl(q + 1) {
+        // Behind `accessor` JavaScript has only a name.
+        let words = self.ts || !m.accessor;
+        if words && self.kind(q) == KwAsync && !Self::ends_name(self.kind(q + 1)) && !self.nl(q + 1) {
             flags = 1 << 8;
             inside = AWAIT_CTX;
             q += 1;
@@ -1459,7 +1463,7 @@ impl Core {
             flags |= 1;
             inside |= YIELD_CTX;
             q += 1;
-        } else if self.kind(q) == Ident && q == first && !Self::ends_name(self.kind(q + 1)) && self.kind(q + 1) != Star {
+        } else if words && self.kind(q) == Ident && q == first && !Self::ends_name(self.kind(q + 1)) && self.kind(q + 1) != Star {
             if self.is_text(q, b"get") {
                 kind = MethodDefinitionKind::Get;
                 q += 1;
@@ -1587,6 +1591,10 @@ impl Core {
     unsafe fn modifiers(&mut self, q: &mut usize, m: &mut Modifiers, ctx: u32) -> Listed {
         let mut decorators = Listed::default();
         loop {
+            if !self.ts && m.accessor {
+                // In JavaScript this is the last word.
+                return decorators;
+            }
             let k = self.kind(*q);
             if k == At {
                 let base = self.top;

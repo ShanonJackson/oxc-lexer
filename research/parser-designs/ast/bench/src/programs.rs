@@ -1,4 +1,4 @@
-//! Small programs instead of files: a list of cases, and damaged pieces of real files by the million.
+//! Small programs instead of files: a list of cases, programs made from the grammar, and damaged pieces of real files by the million.
 use crate::check::{Verdict, verdicts};
 use crate::input::File;
 use ast_common::Design;
@@ -99,7 +99,7 @@ pub fn fuzz(files: &[File], designs: &mut [Box<dyn Design>], seconds: u64, seed:
     let start = std::time::Instant::now();
     let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut tokens = Tokens::new();
-    let mut found: BTreeMap<(String, String), (usize, String)> = BTreeMap::new();
+    let mut found = Found::default();
     let mut arenas: [Allocator; 2] = Default::default();
     let (mut n, mut valid) = (0usize, 0usize);
     while start.elapsed().as_secs() < seconds {
@@ -109,18 +109,7 @@ pub fn fuzz(files: &[File], designs: &mut [Box<dyn Design>], seconds: u64, seed:
         if count < 2 {
             continue;
         }
-        let pieces: Vec<&str> = {
-            // Each token with what stands in front of it.
-            let mut end = 0;
-            tokens.spans()[..count]
-                .iter()
-                .map(|s| {
-                    let piece = &f.text()[end as usize..s.end as usize];
-                    end = s.end;
-                    piece
-                })
-                .collect()
-        };
+        let pieces = pieces(f, &tokens);
         for _ in 0..200.min(count) {
             let most = if random.below(4) == 0 { 120 } else { 30 };
             let len = 2 + random.below(most);
@@ -174,24 +163,116 @@ pub fn fuzz(files: &[File], designs: &mut [Box<dyn Design>], seconds: u64, seed:
                 }
             }
             n += 1;
-            for (at, key) in judge(&program, f.source_type, designs, &mut arenas, &mut valid) {
-                let name = designs[at].name().to_string();
-                let entry = found.entry((name, key.clone())).or_insert((0, String::new()));
-                entry.0 += 1;
-                if entry.0 == 1 {
-                    let short = shorten(program.clone(), |p| judge(p, f.source_type, designs, &mut arenas, &mut 0).contains(&(at, key.clone())));
-                    entry.1 = join(&short);
-                }
-            }
+            found.look(&program, f.source_type, designs, &mut arenas, &mut valid);
         }
     }
     println!("{n} pieces, {valid} of them valid");
-    let mut list: Vec<_> = found.into_iter().collect();
-    list.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
-    for ((name, key), (count, text)) in list.iter().take(show) {
-        println!("  {name}: {count} times {key}\n      {text:?}");
+    found.print(show)
+}
+
+/// What `generator/src/bin/gram.rs` writes with DUMP=1: programs behind lines `--- <language> <number>`. A crash is one of the findings here.
+pub fn generated(path: &str, designs: &mut [Box<dyn Design>], show: usize) -> bool {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| crate::stop(&format!("{path}: {e}")));
+    let mut programs: Vec<(SourceType, String)> = Vec::new();
+    for line in String::from_utf8_lossy(&bytes).split_inclusive('\n') {
+        let mut words = line.strip_prefix("--- ").into_iter().flat_map(|l| l.trim_end().split(' '));
+        if let (Some(t), Some(number), None) = (words.next().and_then(language), words.next(), words.next())
+            && number.bytes().all(|b| b.is_ascii_digit())
+        {
+            programs.push((t, String::new()));
+        } else if let Some((_, text)) = programs.last_mut() {
+            text.push_str(line);
+        }
     }
-    list.iter().any(|((_, k), _)| !k.starts_with("accepts"))
+    programs.retain(|(t, _)| takes(designs, *t));
+    let mut tokens = Tokens::new();
+    let mut found = Found::default();
+    let mut arenas: [Allocator; 2] = Default::default();
+    let mut valid = 0;
+    for some in programs.chunks_mut(64) {
+        let some: Vec<(SourceType, File)> = some
+            .iter_mut()
+            .map(|(t, text)| {
+                // The line break in front of the next headline
+                text.pop();
+                (*t, File::program(std::mem::take(text), *t))
+            })
+            .collect();
+        let mut look = |f: &File, t: SourceType, alone: bool, found: &mut Found, valid: &mut usize| {
+            f.lex(&mut tokens);
+            let all = pieces(f, &tokens);
+            if alone && !survives(|| drop(judge(&all, t, designs, &mut arenas, &mut 0))) {
+                let entry = found.0.entry(("one of them".into(), "crashes".into())).or_default();
+                entry.0 += 1;
+                let short = shorten(all, |p| !survives(|| drop(judge(p, t, designs, &mut arenas, &mut 0))));
+                if entry.0 == 1 || short.len() < entry.1.len() {
+                    entry.1 = join(&short);
+                }
+                return;
+            }
+            found.look(&all, t, designs, &mut arenas, valid);
+        };
+        let crash = !survives(|| some.iter().for_each(|(t, f)| look(f, *t, false, &mut Default::default(), &mut 0)));
+        some.iter().for_each(|(t, f)| look(f, *t, crash, &mut found, &mut valid));
+    }
+    println!("{} programs, {valid} of them valid", programs.len());
+    found.print(show)
+}
+
+/// Whether `work` comes to its end, tried in a copy of this process.
+fn survives(work: impl FnOnce()) -> bool {
+    unsafe extern "C" {
+        fn fork() -> i32;
+        fn alarm(seconds: u32) -> u32;
+        fn waitpid(id: i32, status: *mut i32, options: i32) -> i32;
+        fn _exit(code: i32) -> !;
+    }
+    // SAFETY: this process has one thread, so that its copy can do whatever it can.
+    unsafe {
+        let id = fork();
+        if id == 0 {
+            alarm(20);
+            work();
+            _exit(0);
+        }
+        let mut status = 0;
+        waitpid(id, &mut status, 0) == id && status == 0
+    }
+}
+
+/// Each token with what stands in front of it.
+fn pieces<'t>(f: &'t File, tokens: &Tokens) -> Vec<&'t str> {
+    let mut end = 0;
+    let piece = |s: &oxc_span::Span| {
+        let piece = &f.text()[end as usize..s.end as usize];
+        end = s.end;
+        piece
+    };
+    tokens.spans()[..tokens.token_count()].iter().map(piece).collect()
+}
+
+/// What went wrong, by design and kind: how often, and the first such program after it was shortened.
+#[derive(Default)]
+struct Found(BTreeMap<(String, String), (usize, String)>);
+impl Found {
+    fn look(&mut self, program: &[&str], t: SourceType, designs: &mut [Box<dyn Design>], arenas: &mut [Allocator; 2], valid: &mut usize) {
+        for (at, key) in judge(program, t, designs, arenas, valid) {
+            let entry = self.0.entry((designs[at].name().to_string(), key.clone())).or_default();
+            entry.0 += 1;
+            if entry.0 == 1 {
+                entry.1 = join(&shorten(program.to_vec(), |p| judge(p, t, designs, arenas, &mut 0).contains(&(at, key.clone()))));
+            }
+        }
+    }
+    /// True if a tree was wrong or a valid program refused.
+    fn print(self, show: usize) -> bool {
+        let mut list: Vec<_> = self.0.into_iter().collect();
+        list.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
+        for ((name, key), (count, text)) in list.iter().take(show) {
+            println!("  {name}: {count} times {key}\n      {text:?}");
+        }
+        list.iter().any(|((_, k), _)| !k.starts_with("accepts"))
+    }
 }
 
 fn join(program: &[&str]) -> String {
@@ -210,13 +291,15 @@ fn join(program: &[&str]) -> String {
 /// What is wrong with which design. The kind of the difference is the first line of it without its numbers.
 fn judge(program: &[&str], t: SourceType, designs: &mut [Box<dyn Design>], arenas: &mut [Allocator; 2], valid: &mut usize) -> Vec<(usize, String)> {
     let f = File::program(join(program), t);
-    // After a crash the last program is in this file, as a line for `--cases`.
-    thread_local!(static KEEP: Option<String> = std::env::var("KEEP").ok());
+    // After a crash the last program is in this file, for `--programs`.
+    thread_local!(static KEEP: Option<std::fs::File> = std::env::var("KEEP").ok().and_then(|path| std::fs::File::create(path).ok()));
     KEEP.with(|k| {
-        if let Some(path) = k {
+        if let Some(file) = k {
             let language = if t.is_typescript_definition() { "dts" } else { ["js", "jsx", "ts", "tsx"][t.is_typescript() as usize * 2 + t.is_jsx() as usize] };
             let module = if t.is_typescript_definition() || t.is_typescript() == t.is_module() { "" } else { ["s", "m"][t.is_module() as usize] };
-            let _ = std::fs::write(path, format!("{language}{module} ? {}\n", f.text().replace('\n', "\\n")));
+            let text = format!("--- {language}{module} 0\n{}\n", f.text());
+            let _ = std::os::unix::fs::FileExt::write_all_at(file, text.as_bytes(), 0);
+            let _ = file.set_len(text.len() as u64);
         }
     });
     let mut out = Vec::new();
@@ -228,7 +311,7 @@ fn judge(program: &[&str], t: SourceType, designs: &mut [Box<dyn Design>], arena
                 let words: Vec<&str> = d.split_whitespace().filter(|w| w.chars().all(|c| c.is_alphabetic() || c == ':')).take(7).collect();
                 format!("another tree: {}", words.join(" "))
             }
-            Verdict::Stricter(_) => "refuses what oxc_parser accepts".into(),
+            Verdict::Stricter(d) => format!("refuses what oxc_parser accepts, at {}", place(&d)),
             Verdict::Laxer(why) => format!("accepts what oxc_parser refuses: {}", why.split('`').step_by(2).collect::<Vec<_>>().join("..")),
         };
         out.push((at, key));
@@ -236,16 +319,96 @@ fn judge(program: &[&str], t: SourceType, designs: &mut [Box<dyn Design>], arena
     out
 }
 
-fn shorten<'t>(mut program: Vec<&'t str>, mut still: impl FnMut(&[&'t str]) -> bool) -> Vec<&'t str> {
-    let mut size = program.len() / 2;
-    while size > 0 {
-        let mut i = 0;
-        while i + size <= program.len() {
-            let mut less = program.clone();
-            less.drain(i..i + size);
-            if still(&less) { program = less } else { i += size.div_ceil(2) }
-        }
-        size /= 2;
+/// The first two tokens of the text where a design stopped, `refused at token 7, line 1: "= > b"`, with the same letter for all names.
+fn place(refusal: &str) -> String {
+    let text = refusal.split_once(": \"").map_or("", |(_, rest)| rest).replace("\\n", " ").replace('\\', "");
+    let mut words = Vec::new();
+    let mut rest = text.trim_start();
+    while words.len() < 2 && !rest.is_empty() {
+        let first = rest.chars().next().unwrap();
+        let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+        let end = if is_word(first) { rest.find(|c| !is_word(c)).unwrap_or(rest.len()) } else { first.len_utf8() };
+        let word = &rest[..end];
+        words.push(match first {
+            '0'..='9' => "0",
+            '"' | '\'' | '`' => "''",
+            _ if is_word(first) && !WORDS.contains(&word) && !TYPES.contains(&word) => "a",
+            _ => word,
+        });
+        rest = rest[end..].trim_start();
     }
-    program
+    if words.is_empty() { "the end".into() } else { words.join(" ") }
+}
+
+/// Less of the program, as long as it is `still` wrong.
+fn shorten<'t>(mut program: Vec<&'t str>, mut still: impl FnMut(&[&'t str]) -> bool) -> Vec<&'t str> {
+    loop {
+        let before = program.clone();
+        // Pieces of any length ..
+        let mut size = program.len() / 2;
+        while size > 0 {
+            let mut i = 0;
+            while i + size <= program.len() {
+                let mut less = program.clone();
+                less.drain(i..i + size);
+                if still(&less) { program = less } else { i += size.div_ceil(2) }
+            }
+            size /= 2;
+        }
+        // .. what is in brackets, with them or without, and only the brackets, ..
+        let mut i = 0;
+        while i < program.len() {
+            if let Some(end) = closer(&program, i) {
+                for (from, to, inside) in [(i, end + 1, false), (i + 1, end, false), (i, end, true)] {
+                    let mut less = program.clone();
+                    if inside {
+                        less.remove(to);
+                        less.remove(from);
+                    } else {
+                        less.drain(from..to);
+                    }
+                    if less.len() < program.len() && still(&less) {
+                        program = less;
+                        break;
+                    }
+                }
+            }
+            i += 1;
+        }
+        // .. and simpler tokens.
+        for i in 0..program.len() {
+            let bare = program[i].trim_start();
+            let is_name = bare.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$' || c == '\\');
+            for simple in [if is_name { "a" } else { bare }, bare] {
+                if simple != program[i] {
+                    let mut other = program.clone();
+                    other[i] = simple;
+                    if still(&other) {
+                        program = other;
+                        break;
+                    }
+                }
+            }
+        }
+        if program == before {
+            return program;
+        }
+    }
+}
+
+/// The bracket that closes the one which piece `i` ends with.
+fn closer(program: &[&str], i: usize) -> Option<usize> {
+    let open = |p: &str| p.ends_with(['(', '[', '{']);
+    let mut depth = 0;
+    for (at, p) in program.iter().enumerate().skip(i) {
+        if open(p) {
+            depth += 1;
+        } else if p.trim_start().starts_with([')', ']', '}']) {
+            depth -= 1;
+        }
+        if depth <= 0 {
+            return if at > i { Some(at) } else { None };
+        }
+    }
+    None
 }

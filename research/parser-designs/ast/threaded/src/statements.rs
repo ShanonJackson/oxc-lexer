@@ -578,7 +578,8 @@ step!(for_each_declared, z => {
 });
 step!(for_each_declared_behind, z => {
     // `of` starts a simple operand like any name.
-    event_at!(z, (*z.s()).before(z.p));
+    let i = behind!(z);
+    event_at!(z, i);
     go!(z, for_each_declared)
 });
 /// The same behind an expression, which has to be a target. Everything else is wrong here.
@@ -599,7 +600,7 @@ step!(for_target, z => {
         tag = t::TO_IDENT;
         put_as(x, node(*z.fp).add(16), tag);
     } else {
-        *val!(z, z.p - 1) = x;
+        replace!(z, z.p - 1, x);
         if tag.wrapping_sub(t::COMPUTED) > t::PRIVATE - t::COMPUTED {
             let ctx = (*z.s()).ctx | IN;
             call!(z, assign_target(z.p, ctx));
@@ -645,7 +646,7 @@ const W_DEFAULT: u8 = 4;
 /// No part of a statement but all of one, with a comment `/* @__NO_SIDE_EFFECTS__ */` in front of it: the address is its first token.
 const W_HINT: u8 = 5;
 /// The same with `declare` in front of it, see there.
-const W_DECLARE: u8 = 6;
+pub(crate) const W_DECLARE: u8 = 6;
 
 step!(try_, z => {
     let e = new!(z, 40);
@@ -689,19 +690,17 @@ step!(part_end, z => {
         deliver!(z, entry(e, 0, tag!(Statement::ExportDefaultDeclaration)), z.p)
     }
     if part == W_HINT {
-        let v = *v;
+        let v = *v & !LEVEL;
         z.top = z.top.sub(1);
         (*z.s()).pure_statement(e as usize, v);
         deliver!(z, v, z.p)
     }
     if part == W_DECLARE {
-        let (v, s, x) = (*v, z.s(), e as usize);
+        let (v, s, x) = (*v & !LEVEL, z.s(), e as usize);
         z.top = z.top.sub(1);
-        if x & 1 == 0 {
-            (*s).ctx &= !AMBIENT;
-        }
-        if !(*s).declared(v, x >> 1) {
-            bad!(z, x >> 1)
+        (*s).ctx ^= x as u32 & 0x1FFFF;
+        if !(*s).declared(v, x >> 17) {
+            bad!(z, x >> 17)
         }
         deliver!(z, v, z.p)
     }
@@ -805,6 +804,7 @@ step!(export, z => {
     w64(e, 0, from!(z, z.p) as u64);
     w64(e, 8, id(z.p, 2) as u64);
     push!(z, entry(e, PLAIN, tag!(Statement::ExportDeclaration)));
+    hint!(z, i);
     event_at!(z, i);
     match k {
         KwFunction => go!(z, function::<true>),
@@ -830,6 +830,7 @@ step!(export_default, z => {
         // A declaration that needs no name
         (*s).nameless = i;
         push!(z, entry(e, PART, W_DEFAULT));
+        hint!(z, i);
         event_at!(z, i);
         match k {
             KwClass => go!(z, class_decl),

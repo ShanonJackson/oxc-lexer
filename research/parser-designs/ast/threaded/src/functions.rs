@@ -353,6 +353,15 @@ step!(computed_end, z => {
     if kind!(z, i) == LParen {
         object_method!(z, v, v as u8, start, ObjectMethodKind::Method, 0, 0, i, 0, from!(z, i))
     }
+    if kind!(z, i) == Lt && (*z.s()).ts {
+        let s = z.s();
+        let from = from!(z, i);
+        let i = call!(z, type_parameters((&raw mut (*s).slot).cast(), i, (*s).ctx | IN, CONST_ALLOWED));
+        if kind!(z, i) == LParen {
+            object_method!(z, v, v as u8, start, ObjectMethodKind::Method, 0, 0, i, (*s).slot, from)
+        }
+        bad!(z, i)
+    }
     bad!(z, i)
 });
 /// A keyword as a key, or something rare.
@@ -419,7 +428,7 @@ step!(member_rare<const LEAF: bool>, z => {
     } else if is!(k, KEYED) {
         tag = *KEY.as_ptr().add(*val!(z, i) as u8 as usize);
         if tag == 0 {
-            *val!(z, i) = (*s).name(i, z.bump);
+            replace!(z, i, (*s).name(i, z.bump));
             z.bump = z.bump.add(32);
             tag = t::KEY;
         }

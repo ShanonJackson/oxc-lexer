@@ -84,6 +84,9 @@ jsm import a\nfrom'm'\n/r/
 jsm import*as a\nfrom'm'\n/r/
 jsm export*as a\nfrom'm'\n/r/
 jsxm import a\nfrom'm'\n<b/>
+#    behind a declaration whose name is `as` or `satisfies`
+tsm interface as{}/a/g.b
+tsm class satisfies{}\n/a/g.b
 #    elsewhere
 tsm a++\n<b>/c/
 tsm let x:abstract\n/r/g

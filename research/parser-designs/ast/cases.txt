@@ -1,0 +1,235 @@
+# Programs that a parser which writes the tree of oxc has got wrong at some time, besides those in ../generator/cases.txt: contexts of `await` and
+# `yield`, comments, what `accessor` changes, nodes that a second reading left behind. `ast-bench --check --cases cases.txt` compares the trees.
+# language, with a trailing `m` or `s` for module or script | expected (ok / no / ?) | text with \n escapes
+js ok a, b++\n(c)
+js ok a, b++\n[c]
+js ok a, b++\n`c`
+js ok a, b++\n++c
+js ok a, b++\n/c/g
+js ok return a, b--\n(c)
+js ok for (;;) a, b++\n(c)
+js ok if (a) b, c++\n(d)
+js ok if (a) b, c++\nelse d
+js ok a = b, c++\n(d)
+js ok a = b++\n(c)
+js ok a = b ? c++ : d++\n(e)
+js ok a => b++\n(c)
+js ok a = b, c => d++\n(e)
+js ok var a = b, c = d++\n(e)
+js ok var a = b++, c = d++\n[e] = f
+js ok let a = b--\n[c]
+js ok !a++\n(b)
+js ok void a, b++\n(c)
+js ok a || b++\n(c)
+js ok a || (b, c++)\n(d)
+js ok do a++\nwhile (b)
+js ok do a, b++\nwhile (b)
+js no a, ++b\n(c)
+js no a, ++b.c\n(d)
+js no ++a.b\n(c)
+js ok throw a, b++\n(c)
+js ok a, b++
+js ok a ? b : c, d++\n(e)
+js ok a, b ? c : d++\n(e)
+js ok a, b++ in c
+js ok a, b++ - c
+js ok a, b++ < c
+js ok a, ++b < c
+js ok a, b++\n< c
+js ok /* @__PURE__ */ a++\n(b)
+js no /* @__PURE__ */ a()++\n(b)
+js ok a = /* @__PURE__ */ b++\n[c]
+js ok /* @__PURE__ */ a, b++\n(c)
+js ok /* @__PURE__ */ a = b()
+js ok /* @__PURE__ */ a => b()
+js ok /* @__PURE__ */ a.b += c()
+js ok /* @__PURE__ */ a()\n++b
+js ok /* @__PURE__ */ a().b\n`c`
+js no a,b++.c
+js no (a),b.c++.d
+js no new--a
+js no new++a.b
+js no a++.b
+js no a++()
+js no (s),this.a++.b.c
+js no new a++
+ts ? let a:[...b<c>?]
+ts ok type a = [...b, c?, d?: e, ...f: g[], h.i<j>?]
+ts ok a = { [b]<c>(this: d<c>) { return e }, [f]() {}, [g]<h>(): i {} }
+ts ok type a=unique.a
+ts ok type a=keyof.a
+ts ok type a=readonly.a
+ts ok type a=infer.a
+ts ok a<unique.a>()
+ts ok type a=b extends unique.c?d:e
+ts ok type a=[unique.b]
+ts ok type a=unique.b<c>
+ts ok type a=unique.b[]
+ts ok type a=unique.b.c
+ts ok type a=keyof unique.b.c[]
+ts ok let a:infer.b|c
+js ok function*a(){with(yield of);}
+js ok function*a(){yield of}
+js ok function*a(){for(var b of yield of);}
+js ok function*a(){yield of=>b}
+js no function*a(){yield in b}
+ts ok export{};declare class a extends[await(b)]{}
+ts ok export{};declare class a extends{a:await(a)}{}
+ts ok export{};abstract class a{[await(b)]:c}
+ts ok export{};let a:{[await(b)]:c}
+ts ok export{};type a={[await(b)]:c}
+ts ok export{};interface a{[await(b)]:c}
+ts ok export{};interface a extends b<{[await(b)]:c}>{}
+ts ok export{};a<{[await(b)]:c}>()
+ts ok export{};async function a(){let a:{[await(b)]:c}}
+ts ok export{};async function a(){type a={[await(b)]:c}}
+ts ok export{};async function a(){interface a{[await(b)]:c}}
+ts ok export{};async function a(){abstract class a{[await(b)]:c}}
+ts ok export{};async function a(){declare class a{[await(b)]:c}await(b)}
+ts ok export{};async function a(){declare let a:{[await(b)]:c};await(b)}
+ts ok export{};async function a(){x as{[await(b)]:c}}
+ts ok export{};function*a(){let a:{[yield]:c}}
+ts ok export{};function*a(){let a:{[yield]:c};yield b}
+ts ok export{};function*a(){abstract class a{[yield b]:c}}
+ts ok export{};export declare class a{[await(b)]:c}
+ts ok export{};export abstract class a{[await(b)]:c}
+ts ok export{};export interface a{[await(b)]:c}
+ts ok export{};declare let a:b;await(c)
+ts ok export{};declare function a();await(c)
+ts ok export{};let a:(b:{[await(c)]:d})=>e
+ts ok export{};let a:({[await(c)]:d}:b)=>e
+ts ok export{};let a:<b extends{[await(c)]:d}>()=>e
+ts ok x=(a=await(b))=>c
+ts ok export{};x=(a=await(b))=>c
+ts ok x=(a=await(b)):c=>d
+ts ok x=<a,>(b=await(c))=>d
+ts ok declare let a:b;await(c)
+ts ok declare let a:b;declare class b extends[await(c)]{};await(d)
+dts ok declare class a extends[await(b)]{}
+dts ok abstract class a{[-await[ abc **{}]]}
+dts ok type a={[await(b)]:c}
+dts ok export type a={[await(b)]:c}
+jsx ok <a b/**/in/>
+jsx ok <a b/**/instanceof={c}/>
+jsx ok <a b="c"/**/in/>
+jsx ok <a b={c}/**/in/>
+jsx ok <a b={c}/**/int/>
+jsx ok <a/**/in/>
+jsx ok <a in/**/in/>
+jsx ok <a.in/**/in/>
+jsx ok <a:in/**/in/>
+jsx ok <in/**/in></in>
+ts ok export{};export declare abstract class a{[await class a<a>{}]}
+ts ok export{};export declare abstract class a{[await delete a]}
+ts ok export{};declare abstract class a{[await(b)]:c}
+ts ok export{};declare abstract class a extends{b:await(c)}{}
+ts ok export{};export declare abstract class a extends{b:await(c)}{}
+js ok class a{accessor static\nthis}
+js ok class a{accessor static\nb}
+js ok class a{accessor static}
+js ok class a{accessor static;b}
+js ok class a{accessor static=1}
+js ok class a{accessor\nstatic b}
+js ok class a{static accessor\nb}
+js ok class a{static accessor b}
+js ok class a{accessor static\n1}
+js ok class a{accessor static\n"a"}
+js ok class a{accessor static\n[a]}
+js ok class a{accessor static\n#a}
+js ok class a{accessor accessor\n#a}
+js ok class a{accessor async\nb(){}}
+js ok class a{accessor get\nb(){}}
+js ok class a{accessor set\nb(){}}
+js ok class a{accessor get\n[b](){}}
+js ok class a{accessor static\nget b(){}}
+ts ok function a(this:b,c:(this:d)=>e):f{}
+ts ok function a(b:c):(this:d)=>e{}
+ts ok function a(b:(this:d)=>e){}
+ts ok function a(this:b):(this:d)=>e{}
+ts ok function a(this:b):(d:f)=>e{}
+ts ok class a{a(b:c):(this:d)=>e{}}
+ts ok class a{a(this:b):(d:c)=>e{}}
+ts ok class a{a(this:(d:c)=>e){}}
+ts ok class a{a(this:(this:c)=>e):{(this:f):g}{}}
+ts ok x={a(b:c):(this:d)=>e{}}
+ts ok x={a(this:b):(d:c)=>e{}}
+ts ok x={a<b extends(this:c)=>d>(this:b):(d:c)=>e{}}
+ts ok x={a<b extends(this:c)=>d>(e:b):(d:c)=>e{}}
+ts ok x=function(b:c):(this:d)=>e{}
+ts ok x=function(this:b):(d:c)=>e{}
+ts ok x=async function(this:b,...c):Promise<(d:c)=>e>{}
+ts ok type a=(b:c)=>(this:d)=>e
+ts ok type a=(this:b)=>(d:c)=>e
+ts ok type a=new(b:c)=>(this:d)=>e
+ts ok type a={(b:c):(this:d)=>e}
+ts ok type a={(this:b):(d:c)=>e}
+ts ok type a={b(b:c):(this:d)=>e}
+ts ok type a={b(this:b):(d:c)=>e}
+ts ok type a={new(b:c):(this:d)=>e}
+ts ok type a={b<f extends(this:g)=>h>(b:c):(this:d)=>e}
+ts ok type a={b<f extends(this:g)=>h>(this:c):(e:d)=>e}
+ts ok interface a{b<f extends(this:g)=>h>(this:c):(e:d)=>e;(this:c):d;new(c:d):(this:e)=>f}
+ts ok declare function a(b:c):(this:d)=>e;
+ts ok declare function a(this:b):(d:c)=>e;
+ts ok declare class a{b(c:d):(this:d)=>e}
+ts ok declare class a{b(this:d):(c:d)=>e}
+ts ok abstract class a{abstract b(this:d):(c:d)=>e;abstract c(d:e):(this:f)=>g}
+ts ok x=(b:c):(this:d)=>e=>f
+ts ok x=(b=function(this:c){}):d=>e
+ts ok x={a<b extends(c=d<e>)=>f>(){}}
+ts ok x={a<b extends(c=d<e>(g))=>f>(){}}
+ts ok x={async a<b extends(c=d<e>)=>f>(){}}
+ts ok x={"a"<b extends(c=d<e>)=>f>(){}}
+ts ok x={a<b=(c=d<e>)=>f>(){}}
+ts ok x={a<b,c extends(c=d<e>)=>f>(){}}
+ts ok x=a<(b=c<d>)=>e>(f)
+ts ok x=a<(b=c<d>(g))=>e>(f)
+ts ok x=new a<(b=c<d>(g))=>e>(f)
+ts ok x=a<(b=c<d>(g))=>e>`f`
+ts ok x=a?.<(b=c<d>(g))=>e>(f)
+ts ok class a extends b<(b=c<d>(g))=>e>{}
+ts ok x=<b extends(c=d<e>(f))=>g>(h)=>i
+tsx ok x=<b,>(c=<d<(e=f<g>(h))=>i>/>)=>j
+tsx ok ({}=<a f:g/>).i
+tsx ok ({}=<f:g/>).i
+tsx ok (a=<a f:g/>).i
+tsx ok (b,<a f:g/>).i
+tsx ok ({}=<a f:g/>)
+tsx ok ({b:c}=<a f:g/>).i
+tsx ok ({b:c}=<a f="g"/>).i
+tsx ok ([]=<a f:g/>).i
+tsx ok ({}=<a f:g/>);
+tsx ok ({}=<a f:g/>)+b
+tsx ok ({}=<a f:g/>)=>b
+tsx ok ({}=<a f:g/>):c=>b
+tsx ok ({}=<a f:g/>,b:c)=>b
+tsx ok (b,c:d)=>e
+tsx ok (b,...c:d)=>e
+tsx ok (b=c?d:e,...{c}:d)=>e
+tsx ok (b=c?d:e,[c]:d)=>e
+tsx ok (b=c?d:e,f?:d)=>e
+tsx no (b=c?d:e,f:g?)
+tsx ok (b=(c):d=>e,f:g)=>h
+tsx ok (b=(c):d=>e,f)
+tsx ok (b=c?(d):e=>f:g)
+tsx ok (b=c?(d):e=>f:g,h:i)=>j
+ts ok ([]?async():b=>{}:c)
+ts ok ({}?async():b=>{}:c)
+ts ok ([]?(d):b=>{}:c)
+ts ok ([]?(d):b=>[]:c)
+ts ok ([]?d:c)
+ts ok ([]?d:{},e)
+ts ok ({}?d:e?f:g,h)
+ts ok ({}?:d)=>e
+ts ok ([]?:d)=>e
+ts ok ({}:d)=>e
+ts ok ([]:d)=>e
+ts ok ([a,{b}]:d)=>e
+ts ok ({a:b}:d,c:e)=>e
+ts ok ({a:b}=[],c:e)=>e
+ts ok (a={b:c},c:e)=>e
+ts ok (a=b?c:{},{d}:e)=>e
+ts ok (a=b?c:{},[d]:e)=>e
+ts ok (a=b?c:{},...[d]:e)=>e
+ts ok (a=b?(c)=>d:{},...d:e)=>e
+ts ok (a=b?(c):f=>d:{},d:e)=>e

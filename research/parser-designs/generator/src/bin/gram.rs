@@ -2,7 +2,7 @@
 //! Languages: comma separated out of js, jsx, ts, tsx, dts, with `m` or `s` behind them for module or script.
 //! SIZE=<tokens> (30), SHOW=<n> (60), SMALL=<tries> (how long to shrink, 1500), PER=<n> examples per kind (3), OUT=<file>,
 //! SKIP=<text>,.. (kinds not to list), MUT=<percent> (of the programs that get damaged), TIGHT=1 (`>>`, `>=`, `<<` where types
-//! end), DUMP=1 (print the programs), NOOXC=1
+//! end), DUMP=1 (print the programs), DUMP=2 (only those that rdt takes, which leaves out nearly all of what is known), NOOXC=1
 use generator::check::{Check, LAST_WORDS, Lang, watch};
 use generator::grammar::{Gen, Piece};
 use generator::rng::Rng;
@@ -94,7 +94,7 @@ fn main() {
     let (size, show, small, per, mutants) = (env("SIZE", 30), env("SHOW", 60), env("SMALL", 1500), env("PER", 3), env("MUT", 0));
     let tight = env("TIGHT", 0) != 0;
     let skip: Vec<String> = std::env::var("SKIP").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default();
-    let dump = env("DUMP", 0) != 0;
+    let dump = env("DUMP", 0);
     watch(env("WATCH", 8) as u64);
     *LAST_WORDS.lock().unwrap() = Some(Box::new(move || report(show)));
     let mut checks: Vec<Check> = langs.iter().map(|&l| Check::new(l)).collect();
@@ -118,11 +118,14 @@ fn main() {
                 p = damage(&p, &mut g.r, c.text.lang.ts);
             }
             let text = render(&p);
-            if dump {
+            if dump == 1 {
                 println!("--- {} {seed}\n{text}", c.text.lang.name());
             }
             programs += 1;
             let list = c.all(text.as_bytes());
+            if dump == 2 && c.last.0 {
+                println!("--- {} {seed}\n{text}", c.text.lang.name());
+            }
             for (x, y) in COUNT.lock().unwrap().iter_mut().zip([1, c.text.n, c.last.0 as usize, c.last.1 as usize, (c.last.0 && c.last.2) as usize]) {
                 *x += y;
             }

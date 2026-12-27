@@ -248,6 +248,10 @@ pub(crate) struct Core {
 const _: () = assert!(size_of::<Core>() <= FRONT - 64);
 /// What of the context goes with the code and not with the place.
 pub(crate) const OWN_CTX: u32 = YIELD_CTX | AWAIT_CTX | RETURN_CTX | ANY | AMBIENT | UNDECIDED;
+/// The context for the parameters of an arrow function: `await` and `yield` mean there what they do around it.
+pub(crate) const fn arrow_ctx(ctx: u32, is_async: bool) -> u32 {
+    if is_async { AWAIT_CTX | ctx & (YIELD_CTX | AMBIENT) } else { ctx & (YIELD_CTX | AWAIT_CTX | UNDECIDED | AMBIENT) }
+}
 // On the stack a context lies between entries, where nothing may take it for an operator that waits.
 const _: () = assert!((OWN_CTX >> 8) as u8 & 0xFF < LOW);
 
@@ -687,7 +691,7 @@ const PLAIN: u8 = 1;
 /// The same, but an `else` may follow.
 const IF_THEN: u8 = 2;
 /// `try`, `catch`, `finally` and `do`: more may follow the statement in it.
-const PART: u8 = 3;
+pub(crate) const PART: u8 = 3;
 /// `return` and others that wait for a value which ends with the statement.
 const OWN: u8 = 4;
 /// Whatever ends where an assignment expression ends, then the infix operators by ascending precedence.
@@ -770,6 +774,11 @@ macro_rules! other { ($z:ident) => { go!($z, (*$z.tab).0) }; }
 macro_rules! again { ($z:ident) => {{
     let x = *CLASS[(*$z.s()).ts as usize].as_ptr().add(kind!($z, $z.p) as usize) as usize;
     go!($z, (*$z.tab.add(D + x)).0)
+}}; }
+/// The same behind something that no call, member or `=` can follow.
+macro_rules! after_tail { ($z:ident) => {{
+    let x = *CLASS[(*$z.s()).ts as usize].as_ptr().add(kind!($z, $z.p) as usize) as usize;
+    go!($z, (*$z.tab.add(E + x)).0)
 }}; }
 /// Room for a node.
 macro_rules! new { ($z:ident, $size:expr) => {{ let node = $z.bump; $z.bump = node.add($size); node }}; }
@@ -922,7 +931,7 @@ macro_rules! class { ($z:ident) => {
 macro_rules! whole { ($z:ident, $i:expr) => {{
     let i = $i;
     from_token!($z, i);
-    if ends!($z.c) || unlikely($z.c as u8 == c::MARK | SELF) && ends!((*$z.s()).class_of(i)) {
+    if ends!($z.c) || unlikely($z.c as u8 == c::MARK | SELF) && ends!((*$z.s()).class_of(i) | SELF) {
         after!($z)
     }
     event_at!($z, i);

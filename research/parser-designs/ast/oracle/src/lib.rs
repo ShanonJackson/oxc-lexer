@@ -30,10 +30,13 @@ impl Nodes {
         n.visit_program(p);
         n
     }
-    /// How many ids occur more than once.
-    fn doubled(&mut self) -> usize {
-        self.ids.sort_unstable();
-        self.ids.windows(2).filter(|w| w[0] == w[1]).count()
+    /// How many ids occur more than once, and the first two nodes with the same.
+    fn doubled(&self) -> Option<(usize, u32, [(u8, Span, u32); 2])> {
+        let mut ids: Vec<_> = self.ids.iter().copied().zip(0..).collect();
+        ids.sort_unstable();
+        let mut pairs = ids.windows(2).filter(|w| w[0].0 == w[1].0);
+        let first = pairs.next()?;
+        Some((pairs.count() + 1, first[0].0, [self.all[first[0].1], self.all[first[1].1]]))
     }
 }
 
@@ -51,7 +54,7 @@ pub fn differences(mine: &Program, want: &Program, semantic: bool) -> Vec<String
     let mut out = Vec::new();
     let text = want.source_text;
     let cut = |s: Span| text.get(s.start as usize..s.end as usize).map_or("?".into(), |t| format!("{:?}", t.chars().take(70).collect::<String>()));
-    let (mut a, b) = (Nodes::of(mine), Nodes::of(want));
+    let (a, b) = (Nodes::of(mine), Nodes::of(want));
     if let Some(i) = (0..a.all.len().max(b.all.len())).find(|&i| a.all.get(i) != b.all.get(i)) {
         let show = |n: &Nodes| match n.all.get(i) {
             // SAFETY: the number comes from a kind.
@@ -64,12 +67,14 @@ pub fn differences(mine: &Program, want: &Program, semantic: bool) -> Vec<String
         };
         out.push(format!("node {i}: {}\n      oxc_parser: {}", show(&a), show(&b)));
     }
-    if !mine.content_eq(want) {
+    // In a tree with other nodes, names and values may be anything.
+    if out.is_empty() && !mine.content_eq(want) {
         out.push("the content differs".into());
     }
-    let doubled = a.doubled();
-    if doubled > 0 {
-        out.push(format!("{doubled} node ids are not unique"));
+    if let Some((doubled, id, nodes)) = a.doubled() {
+        // SAFETY: the numbers come from kinds.
+        let show = nodes.map(|(k, s, _)| format!("{:?} {}..{}", unsafe { std::mem::transmute::<u8, AstType>(k) }, s.start, s.end));
+        out.push(format!("{doubled} node ids are not unique: {id} is {} and {}", show[0], show[1]));
     }
     let comments = |p: &Program| -> Vec<Comment> { p.comments.iter().map(|c| Comment { node_id: Default::default(), ..c.clone() }).collect() };
     let (x, y) = (comments(mine), comments(want));

@@ -74,14 +74,45 @@ fn ends_expression(k: u8) -> bool {
         k,
         Ident | IdentEscaped | PrivateIdent | PrivateIdentEscaped | Number | BigInt | Decimal | Float | Binary | Octal | Hex | String | StringCooked | RegExp
             | TemplateNoSub | TemplateNoSubCooked | TemplateTail | TemplateTailCooked | JsxText | KwNull | KwTrue | KwFalse | KwThis | KwSuper
-            | RParen | RBracket | RBrace | Gt | PlusPlus | MinusMinus
-    ) || (k >= KwYield && k != Invalid)
+            | RParen | RBracket | RBrace | Gt | JsxTagEnd | PlusPlus | MinusMinus
+    ) || (k > KwYield && k != KwAwait && k != Invalid)
 }
+/// `a.delete`, `<a class="b">`: for the lexer these are names, `oxc_parser` goes by the word, and none of these words ends an expression.
+#[cold]
+#[inline(never)]
+fn is_reserved(word: &str) -> bool {
+    let plain;
+    let word = match word.contains('\\') {
+        true => {
+            // Every escape stands for one letter.
+            let mut parts = word.split('\\');
+            let mut s = parts.next().unwrap_or("").to_string();
+            for part in parts {
+                let (digits, rest) = match part.strip_prefix("u{") {
+                    Some(x) => x.split_once('}').unwrap_or((x, "")),
+                    None => part.get(1..).and_then(|x| x.split_at_checked(4)).unwrap_or(("", "")),
+                };
+                s.extend(u32::from_str_radix(digits, 16).ok().and_then(char::from_u32));
+                s += rest;
+            }
+            plain = s;
+            &plain
+        }
+        false => word,
+    };
+    matches!(
+        word,
+        "await" | "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do" | "else" | "enum" | "export" | "extends"
+            | "finally" | "for" | "function" | "if" | "import" | "in" | "instanceof" | "new" | "return" | "switch" | "throw" | "try" | "typeof" | "var" | "void"
+            | "while" | "with" | "yield"
+    )
+}
+/// The regular expressions and elements among them start with an operator, which is what `oxc_parser` reads first.
 fn continues_expression(k: u8) -> bool {
     matches!(
         k,
         EqEq | EqEqEq | BangEq | BangEqEq | Lt | Le | Gt | Ge | LShift | RShift | URShift | Plus | Minus | Star | Slash | Percent | Pipe | Caret | Amp
-            | KwIn | KwInstanceof | StarStar | PipePipe | AmpAmp | Nullish | Eq | PlusEq | MinusEq | StarEq | SlashEq | PercentEq | LShiftEq | RShiftEq
+            | JsxLt | JsxTagEnd | RegExp | KwIn | KwInstanceof | StarStar | PipePipe | AmpAmp | Nullish | Eq | PlusEq | MinusEq | StarEq | SlashEq | PercentEq | LShiftEq | RShiftEq
             | URShiftEq | PipePipeEq | AmpAmpEq | PipeEq | CaretEq | AmpEq | NullishEq | StarStarEq
     )
 }
@@ -199,7 +230,13 @@ fn gap(input: &Input, comments: &mut [Comment], next: usize) {
         }
     }
     let (kind, start) = (input.kinds[next], input.spans[next].start);
-    let backwards = next > 0 && (next == input.n || ends_expression(before) && continues_expression(kind));
+    let word = |i: usize| &input.text[input.spans[i].start as usize..input.spans[i].end as usize];
+    let backwards = next > 0
+        && (next == input.n
+            || ends_expression(before)
+                // `<a b/* */in>`: also the name of an attribute
+                && (continues_expression(kind) || matches!(kind, Ident | IdentEscaped) && matches!(word(next), "in" | "instanceof"))
+                && !(matches!(before, Ident | IdentEscaped) && is_reserved(word(next - 1))));
     for c in &mut comments[waiting..] {
         if !c.preceded_by_newline() && !stays(c) && backwards {
             c.position = CommentPosition::Trailing;

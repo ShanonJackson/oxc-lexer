@@ -20,7 +20,7 @@ const END: u8 = 2;
 const START: u8 = 4;
 /// With `SINGLE`: a name, which can have type arguments.
 const NAME: u8 = 8;
-/// Behind a type of one token that is itself in type arguments: more of them, or more of the type.
+/// Behind a type of one token that is itself in type arguments: more of them, or more of the type, also in `abstract new () => a`.
 const LONGER: u8 = 16;
 
 const fn is_number(k: u8) -> bool {
@@ -47,17 +47,18 @@ static TYPES: [u8; 256] = {
         {
             t[i] |= START;
         }
-        if matches!(k, Comma | Gt | LBracket | Dot | Lt | Pipe | Amp | KwExtends) {
+        if matches!(k, Comma | Gt | LBracket | Dot | Lt | Pipe | Amp | KwExtends | KwNew) {
             t[i] |= LONGER;
         }
         i += 1;
     }
     t
 };
-/// The node that a token with `SINGLE` is: its tag, its size, and the tag of what it holds. That is always the leaf, if anything at all.
+/// The node that a token with `SINGLE` is: its tag, its size, the tag of what it holds, which is always the leaf, if anything at all, and which of the ids of
+/// the token it has. A statement that ends with a template has the first one.
 static SHORT: [u32; 256] = {
     const fn node(tag: u8, size: u32, holds: u8) -> u32 {
-        tag as u32 | size << 8 | (holds as u32) << 16
+        tag as u32 | size << 8 | (holds as u32) << 16 | 1 << 24
     }
     let mut t = [0; 256];
     let mut i = 0;
@@ -76,6 +77,7 @@ static SHORT: [u32; 256] = {
         KwVoid TSVoidKeyword, KwNull TSNullKeyword, KwThis TSThisType }
     macro_rules! literals { ($($k:ident $v:ident),+) => { $(t[$k as usize] = node(LITERAL, 32, tag!(TSLiteral::$v));)+ } }
     literals! { String StringLiteral, BigInt BigIntLiteral, KwTrue BooleanLiteral, KwFalse BooleanLiteral, TemplateNoSub TemplateLiteral }
+    t[TemplateNoSub as usize] += 1 << 24;
     t
 };
 
@@ -286,7 +288,7 @@ impl Core {
         let x = self.bump;
         self.bump = x.add((what >> 8 & 0xFF) as usize);
         w64(x, 0, *self.spans.add(p));
-        w64(x, 8, id(p, 1) as u64);
+        w64(x, 8, (id(p, 0) + (what >> 24)) as u64);
         w64(x, 16, (what >> 16) as u64);
         w64(x, 24, *self.val(p) >> 16);
         w64(x, 32, 0);
@@ -296,6 +298,8 @@ impl Core {
     /// `cond`: a conditional type may stand here without parentheses.
     #[inline(never)]
     unsafe fn full_type(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
+        // In types `await` and `yield` are names.
+        let ctx = ctx & !(AWAIT_CTX | YIELD_CTX | UNDECIDED);
         if self.full() {
             return self.nothing(p);
         }
@@ -370,6 +374,7 @@ impl Core {
     #[inline(never)]
     unsafe fn operator_type(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
         let operator = match self.kind(p) {
+            _ if self.kind(p + 1) == Dot => return self.primary_type(p, ctx),
             KwKeyof => TSTypeOperatorOperator::Keyof,
             KwUnique => TSTypeOperatorOperator::Unique,
             KwReadonly => TSTypeOperatorOperator::Readonly,
@@ -587,6 +592,9 @@ impl Core {
                     w32(x, 4, self.end(q.wrapping_sub(1)));
                 }
             }
+        } else if self.kind(p + 1) == Dot && self.is(p, IDENT) {
+            // `keyof.a`
+            (q, v) = self.reference(p, ctx);
         } else {
             (q, v) = self.other_type(p, ctx);
         }
@@ -764,8 +772,18 @@ impl Core {
                 v = entry(y, 0, tag!(TSTupleElement::TSNamedTupleMember));
             } else {
                 (q, v) = self.ty(p, ctx);
-                // `infer a?` is no type.
-                if self.kind(q) == Question && !self.nl(q) && self.kind(q - 2) != KwInfer {
+                // In `keyof a?` or `a | b?` the `?` belongs to the last type in there, where it means nothing, like in `...a?`.
+                const OPEN: [u8; 7] = [
+                    tag!(TSType::TSTypeOperatorType),
+                    tag!(TSType::TSInferType),
+                    tag!(TSType::TSUnionType),
+                    tag!(TSType::TSIntersectionType),
+                    tag!(TSType::TSConditionalType),
+                    tag!(TSType::TSFunctionType),
+                    tag!(TSType::TSConstructorType),
+                ];
+                let whole = !OPEN.contains(&(v as u8));
+                if self.kind(q) == Question && whole && !rest && !self.nl(q) {
                     q += 1;
                     v = self.wrap(tag!(TSTupleElement::TSOptionalType), p, q, id(q - 1, 2), 0, v);
                 }
@@ -860,7 +878,6 @@ impl Core {
     pub(crate) unsafe fn type_parameters(&mut self, to: *mut u8, open: usize, ctx: u32, allowed: u8) -> usize {
         let x = self.bump;
         self.bump = x.add(40);
-        w64(to, 0, x as u64);
         let base = self.top;
         let mut q = open + 1;
         while self.kind(q) != Gt {
@@ -910,6 +927,8 @@ impl Core {
         }
         self.nodes(base, 10, x.add(16));
         self.head(x, open, q + 1, id(open, 2), 0);
+        // Not before the end: `to` can be a place that is also used in there.
+        w64(to, 0, x as u64);
         self.close(q, Gt)
     }
 
@@ -1234,7 +1253,7 @@ impl Core {
         let mut types = 0u64;
         let mut q = self.type_parameters((&raw mut types).cast(), lt, ctx, CONST_ALLOWED);
         if self.kind(q) == LParen {
-            q = self.arrow_parameters(first, q, types, is_async, ctx & (YIELD_CTX | AWAIT_CTX | AMBIENT) | is_async as u32 * AWAIT_CTX);
+            q = self.arrow_parameters(first, q, types, is_async, arrow_ctx(ctx, is_async));
             q = self.arrow_ends(q, ctx);
             if self.err == NO && (q & WHOLE != 0 || ctx & TERN == 0) {
                 return q;
@@ -1256,7 +1275,7 @@ impl Core {
         self.covers = covers;
         self.restore(open);
         self.bump = group;
-        let q = self.arrow_parameters(open, open, 0, false, ctx & (YIELD_CTX | AWAIT_CTX | AMBIENT));
+        let q = self.arrow_parameters(open, open, 0, false, arrow_ctx(ctx, false));
         let q = self.arrow_ends(q, ctx);
         if self.is_arrow(q, ctx) {
             // If a group around this one is read again, this is known already.
@@ -1276,7 +1295,7 @@ impl Core {
             return 0;
         }
         let saved = self.save();
-        let q = self.arrow_parameters(open - 1, open, 0, true, AWAIT_CTX | ctx & (YIELD_CTX | AMBIENT));
+        let q = self.arrow_parameters(open - 1, open, 0, true, arrow_ctx(ctx, true));
         let q = self.arrow_ends(q, ctx);
         if self.is_arrow(q, ctx) {
             return q;

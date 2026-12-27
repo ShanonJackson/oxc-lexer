@@ -226,11 +226,18 @@ step!(declare, z => {
     if z.tab != T_STMT.as_ptr() {
         bad!(z, z.p)
     }
-    // Not a node but a token, and whether this holds already
-    let x = z.p << 1 | ((*s).ctx & AMBIENT != 0) as usize;
-    push!(z, entry(x as *const u8, PART, W_DECLARE));
-    (*s).ctx |= AMBIENT;
+    // Not a node but a token, and what this changes. Behind `export`, `await` keeps its meaning.
+    let exported = lv!(z.top) == PLAIN && *z.top as u8 == tag!(Statement::ExportDeclaration);
+    let ctx = if exported { (*s).ctx } else { (*s).ctx & !(AWAIT_CTX | UNDECIDED) } | AMBIENT;
+    push!(z, entry((z.p << 17 | ((*s).ctx ^ ctx) as usize) as *const u8, PART, W_DECLARE));
+    (*s).ctx = ctx;
     from_token!(z, z.p + 1);
+    if unlikely(z.c as u8 == c::MARK | SELF) {
+        // Comments here say nothing.
+        event_at!(z, z.q);
+        z.tab = T_STMT.as_ptr();
+        go!(z, marked_start)
+    }
     statement!(z)
 });
 /// `export` at `p` in front of a declaration that only TypeScript has.
@@ -241,6 +248,7 @@ step!(export_typed, z => {
     w64(e, 8, id(z.p, 2) as u64);
     push!(z, entry(e, PLAIN, tag!(Statement::ExportDeclaration)));
     z.p += 1;
+    hint!(z, z.p);
     if (*z.s()).is_declare(z.p) {
         go!(z, declare)
     }

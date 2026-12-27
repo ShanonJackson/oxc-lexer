@@ -181,9 +181,7 @@ step!(prefix_end<const BEHIND: bool>, z => {
         event_at!(z, i);
         other!(z)
     }
-    // No call, member or `=` can follow, and none of them did.
-    let x = *CLASS[(*z.s()).ts as usize].as_ptr().add(kind!(z, z.p) as usize) as usize;
-    go!(z, (*z.tab.add(E + x)).0)
+    after_tail!(z)
 });
 step!(primary, z => {
     let free = lv!(z.top) < INFIX;
@@ -414,6 +412,9 @@ step!(new_end<const BEHIND: bool>, z => {
     }
     let e = *z.fp & !LEVEL;
     let (v, types) = Core::unwrapped(*val!(z, i - 1));
+    if v as u8 == t::UPDATE {
+        bad!(z, i)
+    }
     put(&raw const v, node(e).add(16));
     w64(node(e), 32, types);
     nothing!(z, node(e).add(40));
@@ -444,10 +445,10 @@ step!(odd, z => {
         let e = new!(z, 32);
         w64(e, 0, from!(z, z.p) as u64);
         w64(e, 8, id(z.p, 2) as u64);
-        if !(*s).goes_on(i) || matches!(kind!(z, i), RParen | RBracket | RBrace | Comma | Semi | Colon | Eof | KwIn | KwOf | TemplateMiddle | TemplateTail) {
+        if !(*s).goes_on(i) || matches!(kind!(z, i), RParen | RBracket | RBrace | Comma | Semi | Colon | Eof | KwIn | TemplateMiddle | TemplateTail) {
             w32(e, 4, end!(z, z.p));
             w64(e, 16, NONE_EXPRESSION as u64);
-            *val!(z, z.p) = entry(e, 0, t::YIELD);
+            replace!(z, z.p, entry(e, 0, t::YIELD));
             whole!(z, i)
         }
         push!(z, entry(e, LOW, t::YIELD));
@@ -486,7 +487,7 @@ step!(import_operand, z => {
         let e = new!(z, 16);
         w64(e, 0, from!(z, z.p) as u64 | (end!(z, i + 1) as u64) << 32);
         w64(e, 8, id(z.p, 2) as u64);
-        *val!(z, i + 1) = entry(e, 0, tag!(Expression::ImportMeta));
+        replace!(z, i + 1, entry(e, 0, tag!(Expression::ImportMeta)));
         (*z.s()).found |= MODULE;
         from_token!(z, i + 2);
         after!(z)
@@ -677,7 +678,8 @@ step!(seq_end<const BEHIND: bool>, z => {
         event_at!(z, i);
         other!(z)
     }
-    again!(z)
+    // No call or member can follow. One that seems to do so starts a statement in the next line: `a, b++⏎(c)`.
+    after_tail!(z)
 });
 /// `in` ends an expression in the head of `for`.
 step!(seq_relation, z => {
@@ -801,10 +803,8 @@ step!(mark, z => {
 /// The same at the start of a statement, which need not be an expression.
 step!(mark_statement, z => {
     let s = z.s();
-    if (*(*s).marks).no_side_effects(z.p).is_some() {
-        // The statement as a whole may be what the comment is about.
-        push!(z, entry(z.p as *const u8, PART, W_HINT));
-    }
+    // The statement as a whole may be what the comment is about.
+    hint!(z, z.p);
     let x = (*s).class_of(z.p) as usize;
     if x.wrapping_sub(c::TPL as usize) <= (c::NAME - c::TPL) as usize {
         let e = (*s).operand_end(z.p);
@@ -863,7 +863,7 @@ step!(mark_end<const BEHIND: bool>, z => {
     let s = z.s();
     let v = *val!(z, i - 1);
     shut!(z);
-    (*s).pure(token, v, lv!(z.top) < INFIX && ends!((*s).class_of(i)));
+    (*s).pure(token, v, lv!(z.top) < INFIX && ends!((*s).class_of(i) | SELF));
     if BEHIND {
         event_at!(z, i);
         other!(z)

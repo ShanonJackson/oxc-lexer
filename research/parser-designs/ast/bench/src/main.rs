@@ -17,6 +17,7 @@ use oxc_lexer::Tokens;
 const HELP: &str = "ast-bench [options] <file or directory>...
   --check          compare all trees with those of oxc_parser instead of timing. LAX=1 lists what is accepted against its will
   --cases <file>   the same for a list of small programs, one in a line
+  --programs <file> the same for programs from the grammar: DUMP=2 NOOXC=1 gram js,ts,tsx,dts <seconds> <seed> > file (`generator/src/bin/gram.rs`)
   --fuzz <seconds> the same for damaged pieces of the files; --seed <n> starts elsewhere
   --show <n>       at most so many differences for each design (default 5)
   --oxc            time oxc_parser as well, which includes its own lexer
@@ -31,6 +32,7 @@ const HELP: &str = "ast-bench [options] <file or directory>...
 struct Options {
     check: bool,
     cases: Vec<String>,
+    programs: Vec<String>,
     fuzz: usize,
     seed: usize,
     show: usize,
@@ -47,13 +49,14 @@ struct Options {
 
 fn options() -> Options {
     let mut o =
-        Options { check: false, cases: vec![], fuzz: 0, seed: 1, show: 5, oxc: false, rounds: 9, quiet: vec![], only: vec![], tokens: 20_000_000, min: 0, max: usize::MAX, core: 3, paths: vec![] };
+        Options { check: false, cases: vec![], programs: vec![], fuzz: 0, seed: 1, show: 5, oxc: false, rounds: 9, quiet: vec![], only: vec![], tokens: 20_000_000, min: 0, max: usize::MAX, core: 3, paths: vec![] };
     let mut args = std::env::args().skip(1);
     let number = |v: Option<String>| -> usize { v.and_then(|v| v.replace('_', "").parse().ok()).unwrap_or_else(|| stop(HELP)) };
     while let Some(a) = args.next() {
         match a.as_str() {
             "--check" => o.check = true,
             "--cases" => o.cases.extend(args.next()),
+            "--programs" => o.programs.extend(args.next()),
             "--fuzz" => o.fuzz = number(args.next()),
             "--seed" => o.seed = number(args.next()),
             "--show" => o.show = number(args.next()),
@@ -69,7 +72,7 @@ fn options() -> Options {
             _ => o.paths.push(a),
         }
     }
-    if o.paths.is_empty() && o.cases.is_empty() {
+    if o.paths.is_empty() && o.cases.is_empty() && o.programs.is_empty() {
         stop(HELP);
     }
     o
@@ -86,10 +89,11 @@ fn main() {
     }
     ast_common::raw::verify();
     let o = options();
-    if !o.cases.is_empty() {
+    if !o.cases.is_empty() || !o.programs.is_empty() {
         let mut designs = designs::all();
         designs.retain(|d| o.only.is_empty() || o.only.iter().any(|n| n == d.name()));
         let wrong = o.cases.iter().fold(false, |wrong, f| programs::cases(f, &mut designs, o.show) | wrong);
+        let wrong = o.programs.iter().fold(wrong, |wrong, f| programs::generated(f, &mut designs, o.show) | wrong);
         std::process::exit(wrong as i32);
     }
     let untimed = o.check || o.fuzz > 0;
