@@ -1,0 +1,149 @@
+# JavaScript (ES2025 without TypeScript and JSX) for the token automaton.
+#
+# A rule is a regular expression over token classes. `CLASS:ROLE` writes ROLE for the token; without a role the
+# class has a role of its own. `open:ROLE< body >close` is a bracket: the opener pushes what follows the closer,
+# the body is an automaton of its own. Brackets are the only recursion; a rule may refer to itself only at its end.
+#
+# If two alternatives can take the same token, the one written first wins.
+# `~`      a missing semicolon: only if nothing else can take the next token, which is then marked for the check
+#          that a line break stands before it (closers need none)
+# `ROLE!`  marks the token for a look by the later pass, see `special` in post.rs
+# `R%flag` the rule R under a flag, which its own rules inherit; `%!flag` stands in front of what then falls away
+#          (`noin`: `in` is no operator)
+#
+# Classes that depend on neighbours, decided by the classifier:
+#   IDC, IDP, IDA  a name in front of `:`, `(`, `=>`          LPA  the `(` of arrow function parameters
+#   COLC           the `:` that ends a `?` or a `case`        COLON  every other `:`
+#   VAR            var, const, and let where it declares      IMPC, IMPM  import( and import.
+#
+# What is looser than the language here and checked at marked tokens: `case` outside a switch, `else` without an
+# `if`, commas in computed keys, for-of and `export default`, class heritage, import and export lists.
+
+set name  = ID IDC IDP OF ;                      # an identifier that is not an arrow function's parameter
+set alone = ID OF ;                              # ... in front of neither `:` nor `(`
+set kw    = UNOP IN REL VAR IF ELSE FOR WHILE WITH DO RETURN THROW BREAK CONTINUE DEBUGGER TRY CATCH FINALLY SWITCH DEFAULT
+            IMPORT EXPORT NEW FN CLASS EXTENDS THIS SUPER AWAIT YIELD ;    # reserved words as method names
+set binop = OROR NULLISH ANDAND BOR XOR BAND EQL REL SHIFT ADD STAR MUL POW ;
+
+# The program is read as the inside of a block; that brackets match is known from the depth.
+Program = Stmts ;
+Stmts   = ( Stmt | Clause )* EOF? ;
+Clause  = CASE:CASE!< X >COLC | DEFAULT:DEFAULT_CASE! ':':CASE_COLON ;
+Cases   = ( Clause Stmts )? ;
+
+Stmt   = Block | Other ;
+Block  = '{':BLOCK< Stmts >'}' ;
+Head   = '(':HEAD< XG >')' ;
+End    = ';':SEMI | ~ ;
+Other  = ';':EMPTY
+       | VAR Decl ( ',':DSEP Decl )* End
+       | ( IF | WHILE | WITH ) Head Stmt
+       | ELSE:ELSE! Stmt
+       | FOR ( AWAIT:FOR_AWAIT )? '(':FOR_HEAD< ForHead >')' Stmt
+       | DO:DO! ( Block WHILE:DO_WHILE Head ( ';':SEMI )? | Other )
+       | RETURN XG? End
+       | THROW XG End
+       | ( BREAK | CONTINUE ) ( alone:LABEL! )? End
+       | DEBUGGER End
+       | TRY Block ( CATCH ( '(':CATCH_HEAD< Bind >')' )? Block ( FINALLY Block )? | FINALLY Block )
+       | SWITCH Head '{':SWITCH_BODY!< Cases >'}'
+       | IDC:LABEL ':':LABEL_COLON Stmt
+       | FN:FN_DECL Function
+       | ASYNC FN:FN_DECL Function
+       | CLASS:CLASS_DECL! Class
+       | IMPORT:IMPORT! ( alone | STAR | ',':SEP | Names )* From End
+       | EXPORT Exported
+       | XG End ;
+
+ForHead = VAR Decl%noin ( ',':DSEP Decl%noin )* ForTail | XG%noin ForTail | ForTests ;
+ForTail  = ( IN:FOR_IN! | OF:FOR_OF! ) XG | ForTests ;
+ForTests = ';':FOR_SEMI XG? ';':FOR_SEMI XG? ;
+
+# Declarations, parameters, patterns
+Decl     = Bind ( '=':INIT X )? ;
+Bind     = name:BIND | '[':ARRAY_BIND< BindList >']' | '{':OBJECT_BIND< BindProps >'}' ;
+BindList = ( Element? ',':SEP )* Element? ;
+Params   = ( Element ( ',':SEP Element )* ( ',':SEP )? )? ;
+Element  = ( '...':REST )? Bind ( '=':DEFAULT X )? ;
+BindProps = ( BindProp ( ',':SEP BindProp )* ( ',':SEP )? )? ;
+BindProp = '...':REST Bind
+         | alone:SHORT_BIND ( '=':DEFAULT X )?
+         | ( IDC:KEY | SN:KEY | kw:KEY | '[':COMPUTED!< XG >']' ) ':':PROP_COLON Bind ( '=':DEFAULT X )? ;
+
+Function = ( STAR:FN_STAR )? ( name:BIND )? Method ;
+Method   = '(':PARAMS< Params >')' '{':FNBODY< Stmts >'}' ;
+
+Class    = ( name:BIND )? ( EXTENDS Heritage )? '{':CLASS_BODY< Members >'}' ;
+Heritage = ( name:REF | THIS | LIT | SN:LIT | TPL:LIT | '(':GROUP< XG >')' )
+           ( '.' name:NAME | '.' PRIV:NAME | '[':INDEX< XG >']' | '(':CALL< Args >')' )* ;
+Members  = ( ';':EMPTY | STATIC? Member | STATIC '{':STATIC_BLOCK< Stmts >'}' )* ;
+Member   = ( ASYNC | STAR:METHOD_STAR | ASYNC STAR:METHOD_STAR ) MemberKey Method
+         | MemberKey ( Method | ( '=':FIELD X )? End ) ;    # `get x` is a name and a marked one behind it
+MemberKey = name:KEY | SN:KEY | PRIV:KEY | kw:KEY | '[':COMPUTED!< XG >']' ;
+
+Names    = '{':IMPORT_SPECS< ( name | SN | kw | ',':SEP | ':':PROP_COLON )* >'}' ;
+From     = SN ( WITH Names )? ;
+Exported = DEFAULT:EXPORT_DEFAULT! ( FN:FN_DECL Function | ASYNC FN:FN_DECL Function | CLASS:CLASS_DECL! Class | XG End )
+         | VAR Decl ( ',':DSEP Decl )* End
+         | FN:FN_DECL Function
+         | ASYNC FN:FN_DECL Function
+         | CLASS:CLASS_DECL! Class
+         | '{':EXPORT_SPECS!< ( name | SN | kw | ',':SEP )* >'}' ( alone From )? End
+         | STAR:STAR! ( alone | kw )* From End ;
+
+# Expressions. Operators and operands alternate; that `=` and `=>` do not stand behind a tighter operator shows
+# when right sides are closed.
+XG = X ( ',':SEQ X )* ;
+X  = ( UNOP:UNARY | ADD:UNARY | INCDEC:PREFIX! | AWAIT:AWAIT! ) X
+   | name:REF Target
+   | ( SN:LIT | LIT | THIS | TPL:LIT ) Value
+   | TH:TPL_HEAD< Template >TT Value
+   | '(':GROUP< XG >')' Grouped
+   | '[':ARRAY< List >']' Pattern
+   | '{':OBJECT< Object >'}' Pattern
+   | FN:FN_EXPR Function Value
+   | IDA:BIND '=>' ArrowBody
+   | LPA:ARROW_PARAMS< Params >')' '=>' ArrowBody
+   | ASYNC ( FN:FN_EXPR Function Value | IDA:BIND '=>' ArrowBody | LPA:ARROW_PARAMS< Params >')' '=>' ArrowBody )
+   | NEW ( Callee | '.':DOT! ID:NAME Value )
+   | CLASS:CLASS_EXPR! Class Value
+   | SUPER ( '.' ( name:NAME | PRIV:NAME ) Target | '(':CALL< Args >')' Value | '[':INDEX< XG >']' Target )
+   | IMPC:IMPORT_CALL '(':CALL< Args >')' Value
+   | IMPM:META '.' name:NAME Value
+   | PRIV:NAME IN:BIN X
+   | YIELD:YIELD! ( STAR:YIELD_STAR X | X )? ;
+ArrowBody = '{':FNBODY< Stmts >'}' | X ;
+
+# Behind an operand, by what may be done with it
+Target  = '=':ASSIGN X | ASOP:ASSIGN X | Value ;
+Grouped = '=':ASSIGN! X | ASOP:ASSIGN! X | Value ;
+Pattern = '=':ASSIGN! X | Value ;
+Value   = '.' ( name:NAME | PRIV:NAME ) Target
+        | '[':INDEX< XG >']' Target
+        | '(':CALL< Args >')' Value
+        | '?.' ( ( name:NAME | PRIV:NAME | '(':CALL< Args >')' | '[':INDEX< XG >']' ) Value )
+        | TPL:TAGGED Value
+        | TH:TAG_HEAD< Template >TT Value
+        | INCDEC:POSTFIX! Infix
+        | Infix ;
+Infix   = binop:BIN X | %!noin IN:BIN X | '?':COND_Q< X >COLC X | () ;
+
+Callee  = ( name:REF | THIS | SN:LIT | LIT | TPL:LIT | '(':GROUP< XG >')' | FN:FN_EXPR Function | CLASS:CLASS_EXPR! Class ) New ;
+New     = '.' ( name:NAME | PRIV:NAME ) New
+        | '[':INDEX< XG >']' New
+        | '(':NEWARGS< Args >')' Value
+        | Infix ;
+
+Template = XG ( TM XG )* ;
+Args     = ( Item ( ',':SEP Item )* ( ',':SEP )? )? ;
+List     = ( Item? ',':SEP )* Item? ;
+Item     = ( '...':SPREAD )? X ;
+
+Object = ( Prop ( ',':SEP Prop )* ( ',':SEP )? )? ;
+Prop   = ( IDC:KEY | SN:KEY | kw:KEY ) ':':PROP_COLON X
+       | ( IDP:KEY | SN:KEY | kw:KEY ) Method
+       | alone:SHORT ( '=':DEFAULT! X )?
+       | '...':SPREAD X
+       | '[':COMPUTED!< XG >']' ( ':':PROP_COLON X | Method )
+       | ID:SHORT ( name:KEY! | SN:KEY! | kw:KEY! | '[':COMPUTED!< XG >']' ) Method          # get x() {}
+       | ( ASYNC | STAR:METHOD_STAR | ASYNC STAR:METHOD_STAR ) ( name:KEY | SN:KEY | kw:KEY | '[':COMPUTED!< XG >']' ) Method ;

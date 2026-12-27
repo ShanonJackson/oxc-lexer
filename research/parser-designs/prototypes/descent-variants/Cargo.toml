@@ -1,0 +1,54 @@
+[package]
+name = "lab"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+# Records what `rh` jumps on; only for the experiments in src/bin/evsim.rs.
+trace = []
+
+[[bin]]
+name = "evsim"
+required-features = ["trace"]
+
+[[bin]]
+name = "evmerge"
+required-features = ["trace"]
+
+[[bin]]
+name = "evpairs"
+required-features = ["trace"]
+
+[[bin]]
+name = "slowstat"
+required-features = ["trace"]
+
+[[bin]]
+name = "steps"
+required-features = ["trace"]
+
+[[bin]]
+name = "ksteps"
+required-features = ["trace"]
+
+[[bin]]
+name = "kseq"
+required-features = ["trace"]
+
+[[bin]]
+name = "kseq2"
+required-features = ["trace"]
+
+[dependencies]
+oxc_lexer = { path = "../../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../../crates/oxc_span" }
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1
+debug = 1
+panic = "abort"

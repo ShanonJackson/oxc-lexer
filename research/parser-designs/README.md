@@ -267,6 +267,7 @@ What "refuses" means: all parsers here refuse the same programs. They do not rep
 | `generator/` | writes programs from the grammar and compares all parsers with each other and with `oxc_parser`; `cases.txt` has the short programs, `lexer-bugs.txt` the lexer's |
 | `mutator/` | damages real files token by token and puts pieces of one file into another |
 | `lexer-patches/` | patches for `crates/oxc_lexer`, not applied |
+| `prototypes/` | the code of every other design that was tried, with what came of it: SIMD without a walk, bit planes, learned windows, steps from ordinary to tail-calling descent, `oxc_ast` built from the flat tree |
 | `reports/` | the reports of the single investigations, with everything that failed; `check-*.md` are from five agents that were told to refute this page |
 | `tools/` | input, locks, checks |
 

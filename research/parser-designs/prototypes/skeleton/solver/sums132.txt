@@ -1,0 +1,1 @@
+used >=128: 36 used: 137 planes {'V': 1, 'B': 64, 'DOT': 16, 'S': 128, 'FRESH': 32, 'DECL': 4, 'DONE': 2, 'CTX': 8} EQ base 198 K 184 arrow 40 F {'LIST': 64, 'CLS': 94, 'OBJ': 27, 'OBJB': 140, 'PAR': 110, 'CASE': 48, 'COND': 156}

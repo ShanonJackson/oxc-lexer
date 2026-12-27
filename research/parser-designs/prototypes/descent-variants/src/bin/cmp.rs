@@ -1,0 +1,88 @@
+//! Compares every parser in `parsers::all()` with recursive descent, token by token.
+//! `cmp <file or directory>...`; SHOW=<n> prints the first differences, ONLY=rd,v2 picks parsers.
+use lab::input::{collect, load};
+use lab::parsers::all;
+use lab::lean::Tree;
+use lab::roles::{HAS_LINK, LEAN_LINK, NAMES, NORM};
+use lab::tape::{Out, Tape, lex, pad_kinds, tape};
+use oxc_lexer::Tokens;
+
+fn around(t: &Tape, i: usize) -> String {
+    (i.saturating_sub(5)..(i + 6).min(t.n))
+        .map(|j| {
+            let s: String = t.text(j).chars().take(12).collect();
+            if j == i { format!("»{s}«") } else { s }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn main() {
+    let show: usize = std::env::var("SHOW").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut parsers = all();
+    assert_eq!(parsers[0].name(), "rd");
+    let names: Vec<_> = parsers.iter().map(|p| p.name()).collect();
+    let (mut files, mut total, mut rd_refused) = (0, 0, 0);
+    let mut same = vec![0; names.len()];
+    let mut differ = vec![0; names.len()];
+    let mut refused = vec![0; names.len()];
+    let mut extra = vec![0; names.len()];
+    for path in collect(std::env::args().skip(1)) {
+        let input = load(&path);
+        let mut tokens = Tokens::new();
+        lex(&input, &mut tokens);
+        let pad = pad_kinds(&tokens);
+        let t = tape(&input, &tokens, &pad);
+        files += 1;
+        total += t.n;
+        let mut a = Out::with_len(t.n);
+        let mut b = Out::with_len(t.n);
+        let ok = parsers[0].parse(&t, &mut a);
+        rd_refused += !ok as usize;
+        for r in &mut a.role {
+            *r = NORM[*r as usize];
+        }
+        for (at, p) in parsers.iter_mut().enumerate().skip(1) {
+            let accepted = p.parse(&t, &mut b);
+            match (ok, accepted) {
+                (false, false) => continue,
+                (false, true) => {
+                    extra[at] += 1;
+                    if show > 0 {
+                        println!("{} accepts what rd refuses: {path}", names[at]);
+                    }
+                    continue;
+                }
+                (true, false) => {
+                    refused[at] += 1;
+                    if show > 0 {
+                        println!("{} refuses {path}", names[at]);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let mut bad = 0;
+            let tree = p.lanes().map(|(depth, level)| Tree { t: &t, role: &b.role, link: &b.link, depth, level });
+            for i in 0..t.n {
+                let r = p.meaning()[b.role[i] as usize];
+                // Links a lean tape lacks are derived from it, so equality still covers all of them.
+                let same_link = !HAS_LINK[r as usize]
+                    || a.link[i] == b.link[i] && !(p.lean() && !LEAN_LINK[r as usize])
+                    || p.lean() && !LEAN_LINK[r as usize] && tree.as_ref().is_none_or(|x| x.full_link(i) == a.link[i] as usize);
+                if a.role[i] != r || !same_link {
+                    bad += 1;
+                    if bad <= show {
+                        let line = t.src[..t.spans[i].start as usize].iter().filter(|&&c| c == b'\n').count() + 1;
+                        println!("  {path} token {i} line {line}: rd {} {} / {} {} {}   {}", NAMES[a.role[i] as usize], a.link[i], names[at], NAMES[r as usize], tree.as_ref().map_or(b.link[i] as usize, |x| x.full_link(i)), around(&t, i));
+                    }
+                }
+            }
+            if bad == 0 { same[at] += 1 } else { differ[at] += 1 }
+        }
+    }
+    println!("{files} files, {total} tokens, rd refuses {rd_refused}");
+    for at in 1..names.len() {
+        println!("{:<10} same {} differ {} refused {} accepts more {}", names[at], same[at], differ[at], refused[at], extra[at]);
+    }
+}

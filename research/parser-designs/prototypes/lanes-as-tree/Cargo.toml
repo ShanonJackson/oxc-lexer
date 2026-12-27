@@ -1,0 +1,30 @@
+[package]
+name = "lab"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+spans = []
+passes = []
+
+[dependencies]
+oxc_lexer = { path = "../../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../../crates/oxc_span" }
+oxc_allocator = { path = "../../../../crates/oxc_allocator" }
+oxc_ast = { path = "../../../../crates/oxc_ast" }
+oxc_ast_visit = { path = "../../../../crates/oxc_ast_visit" }
+oxc_str = { path = "../../../../crates/oxc_str" }
+oxc_syntax = { path = "../../../../crates/oxc_syntax" }
+oxc_parser = { path = "../../../../crates/oxc_parser" }
+oxc_semantic = { path = "../../../../crates/oxc_semantic" }
+oxc_codegen = { path = "../../../../crates/oxc_codegen", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1
+debug = 1
+panic = "abort"

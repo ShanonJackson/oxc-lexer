@@ -1,0 +1,6 @@
+seed 1: cost 54 after 18 restarts, Bits { a: 6, b: 0, c: 5, d: 1, e: 3, i: 4 }
+  POST is among the operators: 2
+  ID_A is among the operators: 4
+  Q.FRESH: QUES (12) inside
+  Q.FRESH: ANDAND (18) inside
+  Q.CTX: RP (1) inside

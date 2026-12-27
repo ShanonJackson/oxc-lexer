@@ -1,0 +1,6 @@
+seed 3: cost 54 after 18 restarts, Bits { a: 6, b: 2, c: 5, d: 3, e: 1, i: 4 }
+  operator PRE is among the classes: 80
+  ID is among the operators: 49
+  R.F: LP (122) inside
+  Q.FRESH: OROR (16) inside
+  Q.CTX: RP (1) inside

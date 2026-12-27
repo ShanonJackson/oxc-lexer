@@ -1,0 +1,25 @@
+[package]
+name = "lab"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+oxc_lexer = { path = "../../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../../crates/oxc_span" }
+# The oracle only. Never timed.
+oxc_parser = { path = "../../../../crates/oxc_parser" }
+oxc_ast = { path = "../../../../crates/oxc_ast" }
+oxc_ast_visit = { path = "../../../../crates/oxc_ast_visit" }
+oxc_allocator = { path = "../../../../crates/oxc_allocator" }
+oxc_semantic = { path = "../../../../crates/oxc_semantic" }
+oxc_diagnostics = { path = "../../../../crates/oxc_diagnostics" }
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1
+debug = 1
+panic = "abort"

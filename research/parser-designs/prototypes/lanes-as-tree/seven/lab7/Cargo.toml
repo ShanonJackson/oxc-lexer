@@ -1,0 +1,16 @@
+[package]
+name = "lab7"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+oxc_lexer = { path = "../../../../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../../../../crates/oxc_span" }
+
+[features]
+# Times the parts of the scan, see src/bin/parts.rs.
+parts = []
+# Chunks of 512 tokens, so that small programs cross their borders.
+tiny = []
+

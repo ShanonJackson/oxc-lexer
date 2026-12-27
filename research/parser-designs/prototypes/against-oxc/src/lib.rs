@@ -1,0 +1,33 @@
+#![recursion_limit = "256"]
+#![allow(unused_unsafe)]
+pub mod clock;
+pub mod input;
+pub mod roles;
+pub mod kernels;
+pub mod kinds;
+pub mod tape;
+pub mod rd;
+pub mod skel_tables;
+pub mod skel;
+pub mod simd;
+pub mod skel2_tables;
+pub mod skel2;
+pub mod parsers;
+pub mod skel3;
+#[path = "rd.rs"]
+pub mod rdl;
+#[path = "rd.rs"]
+pub mod rdm;
+pub mod lean;
+pub mod cascade;
+pub mod spans;
+pub mod vpa;
+pub mod auto;
+pub mod looks;
+pub mod read;
+pub mod oracle;
+pub mod reader;
+/// `rd` as it was before the corrections, writing the full and (name ends in `l`) the lean tape.
+pub mod rd_old;
+#[path = "rd_old.rs"]
+pub mod rd_oldl;

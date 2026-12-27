@@ -1,0 +1,56 @@
+[package]
+name = "lab"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+# Records every step taken, for counting.
+trace = []
+
+[dependencies]
+oxc_lexer = { path = "../../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../../crates/oxc_span" }
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1
+debug = 1
+panic = "abort"
+
+# The same with other optimisation levels, to see what becomes of the jumps.
+[profile.o0]
+inherits = "release"
+opt-level = 0
+[profile.o1]
+inherits = "release"
+opt-level = 1
+[profile.o2]
+inherits = "release"
+opt-level = 2
+[profile.os]
+inherits = "release"
+opt-level = "s"
+[profile.oz]
+inherits = "release"
+opt-level = "z"
+[profile.unwind]
+inherits = "release"
+panic = "unwind"
+# As oxc's profile for `cargo coverage`
+[profile.cov]
+inherits = "release"
+panic = "unwind"
+opt-level = 2
+codegen-units = 256
+debug-assertions = true
+overflow-checks = true
+# As oxc's release profile
+[profile.fat]
+inherits = "release"
+lto = "fat"
+debug = false
+strip = false
