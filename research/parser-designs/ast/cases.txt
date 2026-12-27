@@ -996,3 +996,12 @@ ts ok let a:asserts this|b
 ts ok let a:asserts this is b|c
 ts ok let a:()=>asserts b extends c?d:e
 ts no for(let a:asserts of a);
+# Constructors in declaration files, which are read without leaves: looking for the one of the name wrote behind the end of the memory
+dts ok class a{constructor()}
+dts ok declare class a<b>extends c{private constructor();static constructor():d;constructor:e}
+dts ok export class a{b:c;constructor(d?:e,...f:g[]);constructor(d:h);i():j}
+dts ok class a{"constructor"();'constructor'():b;"constructor":c}
+dts ok class a{\u0063onstructor();b(c:d):e}
+dts ok class a{'c\u006fnstructor'();b(c:d):e}
+dts ok class a{get constructor():b;constructors();constructo():c}
+dts ok interface a{constructor();"constructor"():b}type c={constructor():d}

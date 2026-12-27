@@ -39,10 +39,10 @@ also needs the module record, and the irregular whitespace, which `Tokens::irreg
 block; reserved words in predicates; `export type` with the name in the next line; types with something unfinished inside of a template. V8 or TypeScript refuse all of that, too. The conventional parsers refuse in addition `await` in the
 parameters of an async arrow function in a script, which the language forbids as well. All refuse `<a>{...b, c}</a>`, which JSX does not have, and, where it is not known whether a source is a script or a module, `await` in front of a regular
 expression, which the lexer has read as divisions. The tail-calling parser takes no file of more than 16.7 million tokens.
-The automaton is for JavaScript alone, without JSX, and leaves out decorators, `accessor`, `using`, `import defer` and `import source`; the names `yield`, `let`, `static` and `await`, `async` in front of `[` or `*` at the start of a statement
-or an argument, and `case` or `break` renamed in lists of imports and exports; `new new a` and `new super.a()`; `++` and `--` in front of anything but a name or `this`; a class that extends a class, a function, `new a` or `import(a)`; `await` and
-`yield` in the default values of a pattern that is assigned to; more than 120 brackets within each other, and files of more than 8.3 million tokens. It has to know whether a source is a script or a module. The builders in `inplace/` refuse the
-same and a little more. `automaton+descent` reads all of that.
+The automaton is for JavaScript alone, without JSX, and leaves out decorators, `accessor`, `using`, `import defer` and `import source`; the names `yield`, `let`, `static` and `await`, and `async` in front of `[` or `*` at the start of a
+statement or behind a comma; `case` or `break` renamed in lists of imports and exports, `case a, [b]:`, `for (var a = b in c)`; `new new a`, `new super.a` and `new import.meta.a`; `++` and `--` in front of anything that does not begin with a
+name, `this` or `super`; a class that extends a class, a function, `new a`, `import(a)`, `a?.b` or a template; `await` and `yield` in the default values of a pattern that is assigned to; more than 120 brackets within each other, and files of
+more than 8.3 million tokens. It has to know whether a source is a script or a module. The builders in `inplace/` refuse the same and accept a `const` without a value. `automaton+descent` reads all of that.
 
 **What they accept although `oxc_parser` refuses it:** besides the early errors, for example modifiers in a wrong order, `let a!: b = 1`, `class a { constructor }`.
 

@@ -21,6 +21,9 @@ clock = []
 checks = []
 # Lanes as long as the program, as where the system has no memory that can be mapped several times
 plain = []
+# Does not link if one of the functions that read declaration files asks for a leaf, although nobody has made any there: an optimized build that succeeds
+# shows that none of them does
+proof = []
 
 [lints.rust]
 unexpected_cfgs = "allow"

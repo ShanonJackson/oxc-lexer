@@ -287,6 +287,10 @@ impl Leaves {
         self.cooked = bump;
         self.bump = bump.add(input.tokens.cooked_bytes().len().next_multiple_of(32));
     }
+    /// `new` was given a null pointer, so that `move_to` has to come before the first `stretch`.
+    pub fn has_no_block(&self) -> bool {
+        self.cooked.is_null()
+    }
     /// What an entry of `val` holds that belongs to no leaf.
     pub fn nothing() -> Val {
         Val::new(0, NOTHING.0.as_ptr())
@@ -295,7 +299,8 @@ impl Leaves {
     /// bytes here, and there 512 bytes and 112 for each token, which is what a template takes.
     ///
     /// # Safety
-    /// `val` needs room for `n + 64` entries behind it and two in front of it, `bump` for `most(input)` bytes. The other functions get the same `input`.
+    /// `val` needs room for `n + 64` entries behind it and two in front of it, `bump` for `most(input)` bytes, or it is null (see `has_no_block`). The other
+    /// functions get the same `input`.
     pub unsafe fn new(input: &Input, val: *mut Val, bump: *mut u8, mut illegal: Vec<u32>) -> Self {
         illegal.clear();
         *val.sub(1) = Val::new(0, NOTHING.0.as_ptr());

@@ -130,13 +130,15 @@ impl Threaded {
         // Declarations are read by functions that make the leaves themselves, unless a comment says something about one or the lexer has found something wrong.
         let functions = input.dts() && self.marks.is_empty() && input.tokens.diagnostics().is_empty();
         // The leaves go up from the middle of the block, everything else goes down from there. The functions need no room for leaves, except where they start
-        // the steps; so the nodes of all files lie in the same place, at the end of the arena, and there is a good chance that it is in the cache.
+        // the steps, and then `prepare` finds some; so the nodes of all files lie in the same place, at the end of the arena, and there is a good chance that it
+        // is in the cache.
         let nodes = NODES * (n + 16);
         let size = if functions { nodes } else { nodes + most(input) };
         let block = input.allocator.alloc_layout(Layout::from_size_align_unchecked(size, 64)).as_ptr();
         let memory = block.add(nodes);
 
-        let mut leaves = Leaves::new(input, base.add(VALUES).cast(), memory, std::mem::take(&mut self.illegal));
+        let leaves_from = if functions { std::ptr::null_mut() } else { memory };
+        let mut leaves = Leaves::new(input, base.add(VALUES).cast(), leaves_from, std::mem::take(&mut self.illegal));
         let kinds = input.kinds.as_ptr();
         let ts = input.ts();
         let lost = stack.add(16 * (n + 64));

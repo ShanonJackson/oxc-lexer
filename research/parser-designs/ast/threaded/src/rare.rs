@@ -1512,6 +1512,11 @@ impl<const LEAVES: bool> Core<LEAVES> {
         if !matches!(k, Ident | IdentEscaped) && (k != String || self.kind(i + 1) != LParen) {
             return false;
         }
+        if !LEAVES {
+            // An escape is `unusual` when the key is made.
+            let text = self.text(i);
+            return if k == String { &text[1..text.len() - 1] == b"constructor" } else { text == b"constructor" };
+        }
         // The nodes of both have the decoded text at the same place.
         let v = node(*self.val(i));
         let (text, len) = (*v.add(16).cast::<*const u8>(), *v.add(24).cast::<u32>() & 0x7FFF_FFFF);

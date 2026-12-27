@@ -529,6 +529,10 @@ const MORE: usize = 80;
 /// The leaf pass can start at the multiples of this.
 const STRETCH_START: usize = 64;
 
+#[cfg(feature = "proof")]
+unsafe extern "C" {
+    fn there_are_no_leaves() -> !;
+}
 impl<const LEAVES: bool> Core<LEAVES> {
     /// `info` and `val` for token `i`, which it gives back. Behind an error nobody goes on: then this is the place in front of the first token, where there is
     /// the end of the program and a value that can be looked at.
@@ -552,6 +556,10 @@ impl<const LEAVES: bool> Core<LEAVES> {
         let (n, from) = (self.n, self.made);
         let to = n.min(from + count);
         let (leaves, input) = (&mut *self.leaves, &*self.input);
+        if unlikely(leaves.has_no_block()) {
+            // The functions for declarations have done without so far.
+            leaves.move_to(input, input.allocator.alloc_layout(Layout::from_size_align_unchecked(most(input), 64)).as_ptr());
+        }
         let front = self.base.add(VALUES).cast::<u64>().add(from);
         (*self.turns).push((from, [*front.sub(2), *front.sub(1)], leaves.turn()));
         // Tokens that have had leaves before get others in a place of their own: the first ones may belong to something.
@@ -648,9 +656,6 @@ impl<const LEAVES: bool> Core<LEAVES> {
         let nothing = Leaves::nothing();
         if self.far == 0 {
             // They have not been anywhere. If they come back to what lies in between, it is from here on.
-            let input = &*self.input;
-            let block = input.allocator.alloc_layout(Layout::from_size_align_unchecked(most(input), 64));
-            (*self.leaves).move_to(input, block.as_ptr());
             (*self.turns).push((0, [nothing.0; 2], (*self.leaves).turn()));
         }
         if from > self.made {
@@ -769,6 +774,10 @@ impl<const LEAVES: bool> Core<LEAVES> {
     #[inline(always)]
     #[cfg_attr(feature = "checks", track_caller)]
     pub(crate) unsafe fn info(&mut self, i: usize) -> u16 {
+        #[cfg(feature = "proof")]
+        if !LEAVES {
+            there_are_no_leaves()
+        }
         let i = if unlikely(i >= self.ready) { self.refill(i) } else { i };
         *self.base.cast::<u16>().add(i)
     }
@@ -776,6 +785,10 @@ impl<const LEAVES: bool> Core<LEAVES> {
     #[inline(always)]
     #[cfg_attr(feature = "checks", track_caller)]
     pub(crate) unsafe fn val(&mut self, i: usize) -> *mut u64 {
+        #[cfg(feature = "proof")]
+        if !LEAVES {
+            there_are_no_leaves()
+        }
         let i = if unlikely(i >= self.ready) { self.refill(i) } else { i };
         self.near(i)
     }
