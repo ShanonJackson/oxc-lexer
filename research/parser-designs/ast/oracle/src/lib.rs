@@ -9,13 +9,24 @@ use oxc_span::{ContentEq, GetSpan, SourceType, Span};
 
 /// Every node on the way through the tree: type, span and the place of its parent in this list.
 #[derive(Default)]
-pub struct Nodes {
+pub struct Nodes<'a> {
     pub all: Vec<(u8, Span, u32)>,
     ids: Vec<u32>,
     stack: Vec<u32>,
+    /// What literals look like in the source, which `ContentEq` leaves out.
+    raw: Vec<Option<&'a str>>,
 }
-impl<'a> Visit<'a> for Nodes {
+impl<'a> Visit<'a> for Nodes<'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
+        let raw = match kind {
+            AstKind::StringLiteral(x) => &x.raw,
+            AstKind::NumericLiteral(x) => &x.raw,
+            AstKind::BigIntLiteral(x) => &x.raw,
+            AstKind::RegExpLiteral(x) => &x.raw,
+            AstKind::JSXText(x) => &x.raw,
+            _ => &None,
+        };
+        self.raw.push(raw.map(|s| s.as_str()));
         self.stack.push(self.all.len() as u32);
         self.all.push((kind.ty() as u8, kind.span(), self.stack.len().checked_sub(2).map_or(u32::MAX, |i| self.stack[i])));
         self.ids.push(kind.node_id().index() as u32);
@@ -24,8 +35,8 @@ impl<'a> Visit<'a> for Nodes {
         self.stack.pop();
     }
 }
-impl Nodes {
-    pub fn of(p: &Program) -> Self {
+impl<'a> Nodes<'a> {
+    pub fn of(p: &Program<'a>) -> Self {
         let mut n = Nodes::default();
         n.visit_program(p);
         n
@@ -71,13 +82,15 @@ pub fn differences(mine: &Program, want: &Program, semantic: bool) -> Vec<String
     if out.is_empty() && !mine.content_eq(want) {
         out.push("the content differs".into());
     }
+    if out.is_empty() && let Some(i) = (0..a.raw.len()).find(|&i| a.raw[i] != b.raw[i]) {
+        out.push(format!("the raw text of node {i}: {:?} instead of {:?}", a.raw[i], b.raw[i]));
+    }
     if let Some((doubled, id, nodes)) = a.doubled() {
         // SAFETY: the numbers come from kinds.
         let show = nodes.map(|(k, s, _)| format!("{:?} {}..{}", unsafe { std::mem::transmute::<u8, AstType>(k) }, s.start, s.end));
         out.push(format!("{doubled} node ids are not unique: {id} is {} and {}", show[0], show[1]));
     }
-    let comments = |p: &Program| -> Vec<Comment> { p.comments.iter().map(|c| Comment { node_id: Default::default(), ..c.clone() }).collect() };
-    let (x, y) = (comments(mine), comments(want));
+    let (x, y) = (&mine.comments, &want.comments);
     if x.len() != y.len() {
         out.push(format!("{} comments instead of {}", x.len(), y.len()));
     } else if let Some(i) = (0..x.len()).find(|&i| x[i] != y[i]) {

@@ -15,7 +15,7 @@ Every parser in here takes the tokens of `oxc_lexer` and returns the `Program` t
 
 ## What "the same tree" means
 
-* Equal by `ContentEq`, which leaves out spans and numbers, so these are compared separately.
+* Equal by `ContentEq`, which leaves out spans, ids and what literals look like in the source (`raw`), so these are compared separately.
 * The same span for every node.
 * The same comments: position, kind, what they belong to, line breaks around them, and what they say (`#__PURE__`, `@license`, ..).
 * The same source type (a `.ts` file is a module or a script depending on what is in it), hashbang and directives.
