@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["common", "oracle", "descent", "threaded", "automaton", "bench"]
+
+# Like the other benchmark: one unit, and line numbers for profilers.
+[profile.release]
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+debug = 1

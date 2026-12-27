@@ -1,0 +1,14 @@
+[package]
+name = "ast-oracle"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Nothing in here knows the parsers, so that it is compiled once and not again with each change of one.
+[dependencies]
+oxc_allocator = { path = "../../../../crates/oxc_allocator" }
+oxc_ast = { path = "../../../../crates/oxc_ast" }
+oxc_ast_visit = { path = "../../../../crates/oxc_ast_visit" }
+oxc_parser = { path = "../../../../crates/oxc_parser" }
+oxc_semantic = { path = "../../../../crates/oxc_semantic" }
+oxc_span = { path = "../../../../crates/oxc_span" }

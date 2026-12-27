@@ -1,0 +1,13 @@
+[package]
+name = "ast-threaded"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ast-common = { path = "../common" }
+oxc_allocator = { path = "../../../../crates/oxc_allocator" }
+oxc_ast = { path = "../../../../crates/oxc_ast" }
+oxc_span = { path = "../../../../crates/oxc_span" }
+oxc_str = { path = "../../../../crates/oxc_str" }
+oxc_syntax = { path = "../../../../crates/oxc_syntax" }
