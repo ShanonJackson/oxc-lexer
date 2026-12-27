@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["common", "oracle", "descent", "threaded", "automaton", "bench"]
+members = ["common", "oracle", "descent", "threaded", "automaton", "inplace", "bench"]
 
 # Like the other benchmark: one unit, and line numbers for profilers.
 [profile.release]

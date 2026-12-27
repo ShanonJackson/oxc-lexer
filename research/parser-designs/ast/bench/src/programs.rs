@@ -210,6 +210,15 @@ fn join(program: &[&str]) -> String {
 /// What is wrong with which design. The kind of the difference is the first line of it without its numbers.
 fn judge(program: &[&str], t: SourceType, designs: &mut [Box<dyn Design>], arenas: &mut [Allocator; 2], valid: &mut usize) -> Vec<(usize, String)> {
     let f = File::program(join(program), t);
+    // After a crash the last program is in this file, as a line for `--cases`.
+    thread_local!(static KEEP: Option<String> = std::env::var("KEEP").ok());
+    KEEP.with(|k| {
+        if let Some(path) = k {
+            let language = if t.is_typescript_definition() { "dts" } else { ["js", "jsx", "ts", "tsx"][t.is_typescript() as usize * 2 + t.is_jsx() as usize] };
+            let module = if t.is_typescript_definition() || t.is_typescript() == t.is_module() { "" } else { ["s", "m"][t.is_module() as usize] };
+            let _ = std::fs::write(path, format!("{language}{module} ? {}\n", f.text().replace('\n', "\\n")));
+        }
+    });
     let mut out = Vec::new();
     for (at, v) in verdicts(&f, designs, arenas).into_iter().enumerate() {
         *valid += (at == 0 && matches!(v, Verdict::Same | Verdict::Different(_) | Verdict::Stricter(_))) as usize;

@@ -5,16 +5,18 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["descent", "threaded", "automaton"]
+default = ["descent", "threaded", "automaton", "inplace"]
 descent = ["dep:ast-descent"]
 # Needs guaranteed tail calls: RUSTC_BOOTSTRAP=1
 threaded = ["dep:ast-threaded"]
 automaton = ["dep:ast-automaton"]
+inplace = ["dep:ast-inplace"]
 
 [dependencies]
 ast-automaton = { path = "../automaton", optional = true }
 ast-common = { path = "../common" }
 ast-descent = { path = "../descent", optional = true }
+ast-inplace = { path = "../inplace", optional = true }
 ast-threaded = { path = "../threaded", optional = true }
 ast-oracle = { path = "../oracle" }
 oxc_allocator = { path = "../../../../crates/oxc_allocator" }

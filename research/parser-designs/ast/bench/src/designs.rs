@@ -38,10 +38,12 @@ pub fn all() -> Vec<Box<dyn Design>> {
     #[allow(unused_mut)]
     let mut all: Vec<Box<dyn Design>> = vec![];
     #[cfg(feature = "descent")]
-    all.push(Box::new(ast_descent::Descent::default()));
+    all.extend(ast_descent::all());
     #[cfg(feature = "threaded")]
-    all.push(Box::new(ast_threaded::Threaded::default()));
+    all.extend(ast_threaded::all());
     #[cfg(feature = "automaton")]
-    all.push(Box::new(ast_automaton::Automaton::default()));
+    all.extend(ast_automaton::all());
+    #[cfg(feature = "inplace")]
+    all.extend(ast_inplace::all());
     all
 }

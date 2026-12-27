@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 ast-common = { path = "../common" }
+joined = { path = "../../joined" }
 oxc_allocator = { path = "../../../../crates/oxc_allocator" }
 oxc_ast = { path = "../../../../crates/oxc_ast" }
 oxc_span = { path = "../../../../crates/oxc_span" }

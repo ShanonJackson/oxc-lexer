@@ -46,7 +46,9 @@ pub fn verdicts(f: &File, designs: &mut [Box<dyn Design>], arenas: &mut [Allocat
             ours.reset();
             // SAFETY: the file has zeros at its end, and these are its tokens.
             let input = unsafe { Input::new(f.text(), ours, tokens, f.source_type, pad) };
-            match (&d.parse(&input), &want) {
+            // What the lexer refuses never gets to a parser.
+            let got = if tokens.diagnostics().is_empty() { d.parse(&input) } else { Err(input.n) };
+            match (&got, &want) {
                 (Ok(got), Ok(want)) => {
                     let bad = differences(got, want, true);
                     if bad.is_empty() { Verdict::Same } else { Verdict::Different(bad.join("\n    ")) }

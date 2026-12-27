@@ -1,0 +1,179 @@
+//! What to do about an event in each place of the grammar: a table with a step for every role. The state holds the one for the place at hand, so that
+//! no step has to find out where it is.
+//!
+//! The automaton has checked the program. A role that a place does not know cannot come, and if it does the program is refused.
+use crate::events::*;
+use crate::expressions::*;
+use crate::functions::*;
+use crate::machine::*;
+use crate::modules::*;
+use crate::nodes::*;
+use crate::patterns::*;
+use crate::statements::*;
+use joined::roles::*;
+
+type Table = [F; 256];
+
+const fn table(mut t: Table, rows: &[(u8, Step)]) -> Table {
+    let mut i = 0;
+    while i < rows.len() {
+        t[rows[i].0 as usize] = F(rows[i].1);
+        i += 1;
+    }
+    t
+}
+macro_rules! tables { ($($(#[$m:meta])* $name:ident = $base:ident { $($role:ident $step:expr),* $(,)? })+) => {
+    $($(#[$m])* pub static $name: Table = const { table($base, &[$(($role, $step as Step)),*]) };)+
+}; }
+
+/// Places where only a few tokens can stand
+const FEW: Table = table([F(odd); 256], &[(WINDOW, window as Step)]);
+/// All that an expression can consist of without ending
+const EXPRESSION: Table = table(
+    FEW,
+    &[
+        (BIN, binary),
+        (ASSIGN, assign),
+        (COND_Q, question),
+        (COND_C, otherwise),
+        (UNARY, unary),
+        (AWAIT, await_),
+        (YIELD, yield_),
+        (PREFIX, prefix),
+        (POSTFIX, postfix),
+        (GROUP, group),
+        (CALL, call),
+        (OPTIONAL_CALL, optional_call),
+        (NEW, new),
+        (NEWARGS, new_arguments),
+        (IMPORT_CALL, import_call),
+        (INDEX, index),
+        (OPTIONAL_INDEX, optional_index),
+        (DOT, member),
+        (META, meta),
+        (CHAIN_END, chain_end),
+        (ARRAY, array),
+        (OBJECT, object),
+        (ARRAY_TGT, array_pattern::<true>),
+        (OBJECT_TGT, object_pattern::<true>),
+        (TPL_HEAD, template),
+        (TAG_HEAD, tagged_template),
+        (TAGGED, tagged),
+        (FN_EXPR, function_expression),
+        (CLASS_EXPR, class_expression),
+        (ARROW_PARAMS, arrow_parameters),
+        (ARROW, arrow),
+        (FNBODY, arrow_body),
+    ],
+);
+/// Where a statement can start or goes on as an expression
+const STATEMENT: Table = table(
+    EXPRESSION,
+    &[
+        (SEMI, expression_semicolon),
+        (ASI, expression_end),
+        (SEQ, comma::<false, 16>),
+        (EMPTY, empty_statement),
+        (BLOCK, block),
+        (VAR, variables),
+        (IF, if_),
+        (ELSE, else_),
+        (FOR, for_),
+        (WHILE, while_),
+        (WITH, with),
+        (DO, do_),
+        (DO_WHILE, do_while),
+        (RETURN, return_),
+        (THROW, throw),
+        (BREAK, jump::<BREAK_STATEMENT>),
+        (CONTINUE, jump::<CONTINUE_STATEMENT>),
+        (DEBUGGER, debugger),
+        (TRY, try_),
+        (CATCH, catch),
+        (FINALLY, finally),
+        (SWITCH, switch),
+        (LABEL_COLON, label),
+        (FN_DECL, function_declaration),
+        (CLASS_DECL, class_declaration),
+        (IMPORT, import),
+        (EXPORT, export),
+    ],
+);
+/// Where a pattern can start
+const PATTERN: Table = table(FEW, &[(ARRAY_BIND, array_pattern::<false> as Step), (OBJECT_BIND, object_pattern::<false>)]);
+/// Where the target of an assignment stands in a pattern
+const TARGET: Table = EXPRESSION;
+
+tables! {
+    // Expressions in brackets
+    GROUP_TABLE = EXPRESSION { CLOSE group_close, SEQ comma::<true, 16> }
+    INDEX_TABLE = EXPRESSION { CLOSE index_close, SEQ comma::<true, 32> }
+    ARGUMENTS = EXPRESSION { SEP arguments_separator, CLOSE arguments_close::<CALL_EXPRESSION>, SPREAD spread }
+    NEW_ARGUMENTS = EXPRESSION { SEP arguments_separator, CLOSE arguments_close::<NEW_EXPRESSION>, SPREAD spread }
+    IMPORT_OPEN = FEW { CALL import_open }
+    IMPORT_ARGUMENTS = EXPRESSION { SEP import_separator, CLOSE import_close }
+    ARRAY_TABLE = EXPRESSION { SEP array_separator, CLOSE array_close, SPREAD spread }
+    OBJECT_TABLE = EXPRESSION { PROP_COLON property_value, SHORT shorthand, SEP object_separator, CLOSE object_close, SPREAD object_spread, PARAMS object_method,
+        COMPUTED computed_key }
+    KEY_TABLE = EXPRESSION { CLOSE key_close }
+    TEMPLATE_TABLE = EXPRESSION { TPL_MID template_middle, TPL_TAIL template_close::<false>, SEQ comma_in_template }
+    TAGGED_TABLE = EXPRESSION { TPL_MID template_middle, TPL_TAIL template_close::<true>, SEQ comma_in_template }
+
+    // Functions and classes
+    PARAMETERS_OPEN = FEW { PARAMS parameters_open }
+    FUNCTION_PARAMETERS = PATTERN { SEP parameters_separator, DEFAULT parameter_default, REST parameters_rest, CLOSE function_parameters_close::<true>,
+        DONE function_parameters_close::<false> }
+    ARROW_PARAMETERS = PATTERN { SEP parameters_separator, DEFAULT parameter_default, REST parameters_rest, CLOSE arrow_parameters_close::<true>,
+        DONE arrow_parameters_close::<false> }
+    PARAMETER_VALUE = EXPRESSION { SEP parameter_value_separator, CLOSE parameter_value_close }
+    PARAMETER_REST = PATTERN { CLOSE parameters_rest_close }
+    BODY_OPEN = FEW { FNBODY body_open }
+    STATEMENT_BODY = STATEMENT { CLOSE body_close::<DECLARED, true>, DONE body_close::<DECLARED, false> }
+    EXPRESSION_BODY = STATEMENT { CLOSE body_close::<EXPRESSED, true>, DONE body_close::<EXPRESSED, false> }
+    METHOD_BODY = STATEMENT { CLOSE body_close::<METHOD, true>, DONE body_close::<METHOD, false> }
+    CLASS_HEAD = EXPRESSION { CLASS_BODY class_body }
+    DECLARED_CLASS = FEW { PARAMS class_method, FIELD field_value, SEMI field_semicolon, ASI field_end, EMPTY pass, COMPUTED class_key, STATIC_BLOCK static_block,
+        CLOSE class_close::<true, true>, DONE class_close::<true, false> }
+    EXPRESSED_CLASS = FEW { PARAMS class_method, FIELD field_value, SEMI field_semicolon, ASI field_end, EMPTY pass, COMPUTED class_key, STATIC_BLOCK static_block,
+        CLOSE class_close::<false, true>, DONE class_close::<false, false> }
+    FIELD_VALUE = EXPRESSION { SEMI field_value_semicolon, ASI field_value_end, CLOSE field_value_close }
+    STATIC_STATEMENTS = STATEMENT { CLOSE static_block_close::<true>, DONE static_block_close::<false> }
+
+    // Statements
+    PROGRAM = STATEMENT { CLOSE program_close::<true>, DONE program_close::<false> }
+    BLOCK_STATEMENTS = STATEMENT { CLOSE block_close::<true>, DONE block_close::<false> }
+    HEAD_TABLE = EXPRESSION { HEAD pass, CLOSE head_close, SEQ comma::<false, 16> }
+    DO_HEAD = EXPRESSION { HEAD pass, CLOSE do_head_close, SEQ comma::<false, 32> }
+    DO_END = FEW { SEMI do_semicolon }
+    SWITCH_HEAD = EXPRESSION { HEAD pass, CLOSE switch_head_close, SEQ comma::<false, 16>, SWITCH_BODY switch_body }
+    CLAUSES = FEW { CASE case, DEFAULT_CASE default_case, CLOSE switch_close }
+    CASE_TEST = EXPRESSION { CASE_COLON case_colon, SEQ comma_in_case }
+    CLAUSE = STATEMENT { CASE next_clause, DEFAULT_CASE next_clause, CLOSE clause_close::<true>, DONE clause_close::<false> }
+    /// Behind a keyword that a value may follow until the statement ends
+    VALUE = EXPRESSION { SEMI value_semicolon, ASI value_end, CLOSE value_close, SEQ comma::<false, 16> }
+    TRY_OPEN = FEW { BLOCK try_block }
+    CATCH_OPEN = PATTERN { CATCH_HEAD pass, CLOSE catch_head_close, BLOCK catch_block }
+    FINALLY_OPEN = FEW { BLOCK finally_block }
+
+    // Declarations: behind a name or pattern, then behind its value. The third and fourth table are for more than one.
+    DECLARATION = PATTERN { INIT initializer::<false>, DSEP declarators::<false, false>, SEMI declaration_semicolon::<false, false>,
+        ASI declaration_end::<false, false>, CLOSE declaration_close::<false, false> }
+    DECLARATION_VALUE = EXPRESSION { DSEP declarators::<true, false>, SEMI declaration_semicolon::<true, false>, ASI declaration_end::<true, false>,
+        CLOSE declaration_close::<true, false> }
+    DECLARATIONS = PATTERN { INIT initializer::<true>, DSEP declarators::<false, true>, SEMI declaration_semicolon::<false, true>,
+        ASI declaration_end::<false, true>, CLOSE declaration_close::<false, true> }
+    DECLARATIONS_VALUE = EXPRESSION { DSEP declarators::<true, true>, SEMI declaration_semicolon::<true, true>, ASI declaration_end::<true, true>,
+        CLOSE declaration_close::<true, true> }
+
+    // The head of a `for`
+    FOR_INIT = EXPRESSION { FOR_HEAD pass, VAR for_variables, FOR_SEMI for_test, FOR_IN for_each::<FOR_IN_STATEMENT>, FOR_OF for_each::<FOR_OF_STATEMENT>,
+        SEQ comma::<false, 16> }
+    FOR_TEST = EXPRESSION { FOR_SEMI for_update, SEQ comma::<false, 32> }
+    FOR_UPDATE = EXPRESSION { CLOSE for_close, SEQ comma::<false, 48> }
+    FOR_RIGHT = EXPRESSION { CLOSE for_each_close, SEQ comma::<false, 32> }
+    FOR_DECLARATION = PATTERN { INIT for_initializer::<false>, DSEP for_declarators::<false, false>, FOR_SEMI for_declaration_test::<false, false>,
+        FOR_IN for_each_variable::<FOR_IN_STATEMENT>, FOR_OF for_each_variable::<FOR_OF_STATEMENT> }
+    FOR_DECLARATION_VALUE = EXPRESSION { DSEP for_declarators::<true, false>, FOR_SEMI for_declaration_test::<true, false> }
+    FOR_DECLARATIONS = PATTERN { INIT for_initializer::<true>, DSEP for_declarators::<false, true>, FOR_SEMI for_declaration_test::<false, true> }
+    FOR_DECLARATIONS_VALUE = EXPRESSION { DSEP for_declarators::<true, true>, FOR_SEMI for_declaration_test::<true, true> }
+}
