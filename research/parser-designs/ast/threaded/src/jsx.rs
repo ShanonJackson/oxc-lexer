@@ -251,7 +251,7 @@ impl Core {
             return self.nothing(p);
         }
         // The lexer has no kinds for words here.
-        let text = *self.src.add(self.from(p) as usize).cast::<u32>();
+        let text = self.src.add(self.from(p) as usize).cast::<u32>().read_unaligned();
         let this = text == u32::from_le_bytes(*b"this") && self.end(p) - self.from(p) == 4;
         let mut q = p + 1;
         match self.kind(q) {

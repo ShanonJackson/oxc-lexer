@@ -207,6 +207,10 @@ pub unsafe fn new_block(z: &mut St, bytes: usize) {
     let p = rest!(z).input.allocator.alloc_layout(Layout::from_size_align_unchecked(size, 64)).as_ptr();
     z.bump = p;
     cx!(z).limit = p.add(size - nodes_of(tokens));
+    #[cfg(debug_assertions)]
+    {
+        cx!(z).reserved.0 = p.add(size);
+    }
 }
 
 /// Asks for memory ahead of time. The processor does that by itself for what is read or written in order, but not across the end of a page, and only for so

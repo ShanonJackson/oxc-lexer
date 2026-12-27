@@ -310,6 +310,9 @@ impl<'a> Parser<'a, '_> {
         if !self.is(name, IDENTISH) {
             return self.refuse(name);
         }
+        // The name goes to its place before the constraint is read, which can be long.
+        let parameter = self.take(8 * PARAMETER);
+        self.name_at(parameter.add(16), name, 0);
         let mut q = name + 1;
         let mut constraint = Val(NONE_TYPE as u64);
         if self.k(q) == KwExtends && !self.failed() && !(cond && self.in_vain(q, ctx & FLAGS | INFERRED)) {
@@ -323,7 +326,9 @@ impl<'a> Parser<'a, '_> {
                 self.give_up(saved, q, e, ctx & FLAGS | INFERRED);
             }
         }
-        let parameter = self.type_parameter_node(name, name, q, 0, constraint, Val(NONE_TYPE as u64));
+        self.head(parameter, name, q, id(name, 1), 0);
+        constraint.write(parameter.add(48));
+        Val(NONE_TYPE as u64).write(parameter.add(64));
         let node = self.node(24, p, q, id(p, 2), 0);
         *node.cast::<*mut u8>().add(2) = parameter;
         (Val::new(INFER, node), q)
@@ -428,6 +433,11 @@ impl<'a> Parser<'a, '_> {
     /// A predicate with the name at `name`, in front of which `asserts` may stand at `p`.
     #[inline(never)]
     unsafe fn predicate(&mut self, p: usize, name: usize, ctx: u32) -> (Val, usize) {
+        let what = if self.k(name) == KwThis {
+            self.bare(tag!(TSTypePredicateName::This), name, name + 1, id(name, 1))
+        } else {
+            Val::new(tag!(TSTypePredicateName::Identifier), self.key_name(name))
+        };
         let mut q = name + 1;
         let mut annotation = null();
         if self.k(q) == KwIs {
@@ -435,11 +445,6 @@ impl<'a> Parser<'a, '_> {
             annotation = self.one(0, q + 1, e, id(q, 3), 0, v).node().cast_const();
             q = e;
         }
-        let what = if self.k(name) == KwThis {
-            self.bare(tag!(TSTypePredicateName::This), name, name + 1, id(name, 1))
-        } else {
-            Val::new(tag!(TSTypePredicateName::Identifier), self.key_name(name))
-        };
         // With `asserts` that is its token, else `is`.
         let node = self.node(40, p, q, id(if p < name { p } else { p + 1 }, 2), (p < name) as u32);
         what.write(node.add(16));
@@ -809,6 +814,7 @@ impl<'a> Parser<'a, '_> {
             q += 1;
             let entry = self.top.cast::<u8>();
             self.top = self.top.add(PARAMETER);
+            self.name_at(entry.add(16), name, 0);
             let (mut constraint, mut default) = (Val(NONE_TYPE as u64), Val(NONE_TYPE as u64));
             if self.k(q) == KwExtends {
                 (constraint, q) = self.ty(q + 1, ctx);
@@ -816,7 +822,6 @@ impl<'a> Parser<'a, '_> {
             if self.k(q) == Eq {
                 (default, q) = self.ty(q + 1, ctx);
             }
-            self.name_at(entry.add(16), name, 0);
             constraint.write(entry.add(48));
             default.write(entry.add(64));
             let flags = (seen >> 1 & 1) as u32 | ((seen >> 2 & 1) as u32) << 8 | ((seen & 1) as u32) << 16;
@@ -830,14 +835,6 @@ impl<'a> Parser<'a, '_> {
         let node = self.node(40, open, q, id(open, 2), 0);
         self.structs::<PARAMETER>(base, node.add(16));
         (node, q)
-    }
-    /// A `TSTypeParameter` of its own.
-    unsafe fn type_parameter_node(&mut self, p: usize, name: usize, q: usize, flags: u32, constraint: Val, default: Val) -> *mut u8 {
-        let node = self.node(80, p, q, id(name, 1), flags);
-        self.name_at(node.add(16), name, 0);
-        constraint.write(node.add(48));
-        default.write(node.add(64));
-        node
     }
 
     /// `this: T` as the first parameter: a `TSThisParameter`.

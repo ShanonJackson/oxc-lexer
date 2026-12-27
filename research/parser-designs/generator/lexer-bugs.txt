@@ -73,6 +73,8 @@ jsxm export default(class{}<a)
 jsxm export default(function(){}<a)
 #    TSX: a function type with type parameters is taken for an element as the return type of an arrow function in a conditional
 tsxm a?(b):<c>()=>d=>e:f
+#    The other way round, an element named `const` with an attribute is taken for type parameters behind an operator, where no arrow function can be
+tsxm a&&<const b={c}/>
 
 # 4. A division is taken for a regular expression: behind the `}` of a class or function
 jss for(;class a{}/1;)b

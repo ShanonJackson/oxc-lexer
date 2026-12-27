@@ -49,6 +49,8 @@ impl Default for Memory {
             empty: [8, 0, 0, 0],
             scratch: [0; 4],
             nothing: Val(0),
+            #[cfg(debug_assertions)]
+            reserved: (null.cast(), null.cast(), null),
         };
         let frames = vec![0; FRAMES * size_of::<Frame>() / 8];
         Self { ring: Box::default(), frames, stack: Vec::new(), ends: Vec::new(), illegal: Vec::new(), lists: Lists::default(), cx: Box::new(cx) }
@@ -74,6 +76,10 @@ pub unsafe fn build<'a, const ONLY_JUMPS: bool>(memory: &mut Memory, input: &Inp
     let rest: *mut Rest = &raw mut *rest;
     let cx = &raw mut *memory.cx;
     (*cx).ends = memory.ends.as_mut_ptr();
+    #[cfg(debug_assertions)]
+    {
+        ((*cx).reserved.1, (*cx).reserved.2) = (memory.stack.as_ptr().cast::<u8>().add(LISTED * n + 4096), memory.ends.as_ptr().add(2 * n + 64));
+    }
     (*cx).kinds = input.kinds.as_ptr();
     (*cx).role = ast.role;
     (*cx).arena = arena;

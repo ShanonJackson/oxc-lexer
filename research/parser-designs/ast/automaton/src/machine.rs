@@ -108,6 +108,17 @@ pub struct Cx {
     pub scratch: [u64; 4],
     /// What a token has in `val` that ends no expression
     pub nothing: Val,
+    /// The ends of what is reserved for nodes, for lists under construction and for `ends`.
+    #[cfg(debug_assertions)]
+    pub reserved: (*const u8, *const u8, *const u64),
+}
+#[cfg(debug_assertions)]
+impl Cx {
+    /// Whether that has been enough so far.
+    pub fn fits(&self, bump: *const u8, top: *const u8) {
+        let (nodes, lists, ends) = self.reserved;
+        assert!(bump <= nodes && top <= lists && self.ends.cast_const() <= ends, "{bump:?} {top:?} {:?} are behind the ends {:?}", self.ends, self.reserved);
+    }
 }
 
 macro_rules! step {
@@ -140,6 +151,8 @@ macro_rules! next {
     }};
     ($z:ident, $then:expr) => {{
         let then: F = $then;
+        #[cfg(debug_assertions)]
+        cx!($z).fits($z.bump, $z.top);
         $z.i = (*$z.ev >> 8) as usize;
         $z.ev = $z.ev.add(1);
         go!($z, (then.0))

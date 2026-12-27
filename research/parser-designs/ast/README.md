@@ -35,8 +35,8 @@ reports on programs that have a tree, and Flow.
 panics when it meets a `ParenthesizedExpression` or `TSParenthesizedType`; the linter wants parsed patterns, and without them its rules about regular expressions silently report nothing. A short pass over the tree makes up for each. The linter
 also needs the module record, and the irregular whitespace, which `Tokens::irregular_whitespaces` has. `return` outside of functions is accepted only with `SourceType::cjs()`, `%name()` of V8 never.
 
-**What they refuse although `oxc_parser` accepts it.** The tail-calling parser: `a as b = c` and the like; `class {}` as a statement; a function as the body of a loop; `for (var [a] = b in c)`, `for (let a = 1 of c)`; `export` inside of a
-block; reserved words in predicates; `export type` with the name in the next line; types with something unfinished inside of a template. V8 or TypeScript refuse all of that, too. The conventional parsers refuse in addition `await` in the
+**What they refuse although `oxc_parser` accepts it.** The tail-calling parser: `a as b = c` and the like; `class {}` as a statement; a function as the body of a loop; `for (var [a] = b in c)`, `for (let a = 1 of c)`; `import` and
+`export` inside of a block or behind a label; `export type`, `export interface` and `export namespace` with the name in the next line; `async declare function`; reserved words in predicates; types with something unfinished inside of a template. V8 or TypeScript refuse all of that, too. The conventional parsers refuse in addition `await` in the
 parameters of an async arrow function in a script, which the language forbids as well. All refuse `<a>{...b, c}</a>`, which JSX does not have, and, where it is not known whether a source is a script or a module, `await` in front of a regular
 expression, which the lexer has read as divisions. The tail-calling parser takes no file of more than 16.7 million tokens.
 The automaton is for JavaScript alone, without JSX, and leaves out decorators, `accessor`, `using`, `import defer` and `import source`; the names `yield`, `let`, `static` and `await`, and `async` in front of `[` or `*` at the start of a

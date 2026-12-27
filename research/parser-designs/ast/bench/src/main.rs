@@ -19,6 +19,7 @@ const HELP: &str = "ast-bench [options] <file or directory>...
   --cases <file>   the same for a list of small programs, one in a line
   --programs <file> the same for programs from the grammar: DUMP=2 NOOXC=1 gram js,ts,tsx,dts <seconds> <seed> > file (`generator/src/bin/gram.rs`)
   --fuzz <seconds> the same for damaged pieces of the files; --seed <n> starts elsewhere, --long takes pieces of up to 3,000 tokens
+                   and shows programs as they are, here and with --programs, instead of the shortest one with the same mistake
   --show <n>       at most so many differences for each design (default 5); of small programs all other trees and crashes are shown in any case
   --oxc            time oxc_parser as well, which includes its own lexer
   --rounds <n>     (default 9)
@@ -95,7 +96,7 @@ fn main() {
         let mut designs = designs::all();
         designs.retain(|d| o.only.is_empty() || o.only.iter().any(|n| n == d.name()));
         let wrong = o.cases.iter().fold(false, |wrong, f| programs::cases(f, &mut designs, o.show) | wrong);
-        let wrong = o.programs.iter().fold(wrong, |wrong, f| programs::generated(f, &mut designs, o.show) | wrong);
+        let wrong = o.programs.iter().fold(wrong, |wrong, f| programs::generated(f, &mut designs, o.long, o.show) | wrong);
         std::process::exit(wrong as i32);
     }
     let untimed = o.check || o.fuzz > 0;

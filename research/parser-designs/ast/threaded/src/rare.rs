@@ -73,6 +73,8 @@ impl<const LEAVES: bool> Core<LEAVES> {
     #[inline(always)]
     pub(crate) unsafe fn take(&mut self, size: usize) -> *mut u8 {
         self.bump = self.bump.sub(size);
+        #[cfg(feature = "checks")]
+        self.fits(self.bump, self.top);
         ast_common::raw::soon(self.bump.wrapping_sub(ast_common::raw::SOON));
         self.bump
     }
@@ -300,12 +302,10 @@ impl<const LEAVES: bool> Core<LEAVES> {
             let items = self.take((48 + 32) * n);
             let mut key = items.add(48 * n);
             self.vector(x.add(16), items, n);
-            // Nobody may have asked for a value for a while, as in a long `[{a}, {b}, {c}, ..]`. Then all of them are there.
-            if LEAVES {
-                self.val(e);
-            }
             for j in 0..n {
                 let i = open + 1 + 2 * j;
+                // `near` would not do. Nobody may have asked for a value for a while, as in a long `[{a}, {b}, {c}, ..]`, and there can be more names than
+                // the lanes have room for.
                 let v = if LEAVES { *self.val(i) } else { self.word(i) };
                 self.shorthand(items.add(48 * j), key, i, v);
                 key = key.add(32);

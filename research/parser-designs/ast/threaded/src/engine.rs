@@ -195,6 +195,9 @@ pub(crate) const VALUES: usize = 1 << 25;
 /// Everything that is not in a register. It lies in front of `info`, so that the same register leads to it. For `LEAVES` see names.rs.
 #[repr(C)]
 pub(crate) struct Core<const LEAVES: bool = true> {
+    /// For the feature `checks`: the ends of what is reserved for nodes, for the stack and for the values in `lost`.
+    #[cfg(feature = "checks")]
+    pub ends: (*const u8, *const u64, *const u64),
     pub k: *const u8,
     /// The third word of every vector.
     pub arena: u64,
@@ -690,6 +693,13 @@ impl<const LEAVES: bool> Core<LEAVES> {
         let i = self.refill(i);
         *self.base.cast::<u16>().add(i) != MARKED
     }
+    /// For the feature `checks`: what is reserved has been enough so far.
+    #[cfg(feature = "checks")]
+    pub(crate) unsafe fn fits(&self, bump: *const u8, top: *const u64) {
+        let (nodes, stack, lost) = self.ends;
+        assert!(bump >= nodes, "the nodes of {} tokens take {} bytes too much", self.n, nodes.offset_from(bump));
+        assert!(top < stack && self.lost.cast_const() < lost, "the stack is too short for {} tokens", self.n);
+    }
     /// For the feature `checks`: nobody looks at what is not there yet.
     #[cfg(feature = "checks")]
     #[track_caller]
@@ -1003,7 +1013,10 @@ macro_rules! next { ($z:ident, $part:expr) => { then!($z, *$z.tab.add($z.c + $pa
 macro_rules! then { ($z:ident, $f:expr) => {{
     let f: F = $f;
     #[cfg(feature = "checks")]
-    (*$z.s()).there($z.q + 1);
+    {
+        (*$z.s()).there($z.q + 1);
+        (*$z.s()).fits($z.bump, $z.top);
+    }
     // Two loads, so that the way from one position to the next is a load and an addition
     let w = $z.base.cast::<u16>().add($z.q + 1).cast::<u8>();
     $z.p = $z.q;

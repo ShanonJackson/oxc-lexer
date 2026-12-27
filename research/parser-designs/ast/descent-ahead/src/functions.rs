@@ -243,9 +243,9 @@ impl Parser<'_, '_> {
             let end = self.fail(open);
             return Parameters { node: self.nothing().node(), this: null(), end };
         }
-        // Most have only names, with a comma or the parenthesis behind each of them.
+        // Most have only names, with a comma or the parenthesis behind each of them. With very many names the first ones would not be there any more.
         let mut q = open + 1;
-        while self.entry(q) == (class::COMMA as u16) << 8 | 1 {
+        while self.entry(q) == (class::COMMA as u16) << 8 | 1 && q < open + BACK - 2 {
             q += 2;
         }
         let entry = self.entry(q);

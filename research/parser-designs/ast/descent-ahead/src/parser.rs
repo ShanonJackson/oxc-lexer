@@ -161,8 +161,12 @@ const STACK: usize = 5 << 20;
 const AHEAD: usize = if cfg!(debug_assertions) { 128 } else { 2048 };
 /// Where the look-ahead of a token exists, there are leaves for so many tokens behind it, more than the longest simple operand has.
 const NEAR: usize = 64;
-/// The leaves of so many tokens in front of the next stretch stay. No rule looks back further than that, unless it has been an attempt.
+/// The leaves of so many tokens in front of the next stretch stay.
 const KEPT: usize = 256;
+/// So a rule may look back this far from the last token that it or any other rule has looked at. What lies between a name and something behind it can be a type or
+/// an expression of any length: then the rule has to take the leaf of the name first. With debug assertions this is checked everywhere, not only where a
+/// stretch ends, and with a distance that short programs get beyond.
+pub(crate) const BACK: usize = if cfg!(debug_assertions) { 8 } else { KEPT - NEAR };
 const _: () = assert!(AHEAD % 64 == 0 && STRETCH % 64 == 0 && KEPT % 64 == 0 && KEPT > 2 * NEAR);
 
 /// A line of the cache. What is written with vectors begins with one, so that none of them has to go to two lines.
@@ -276,6 +280,9 @@ pub struct Parser<'a, 't> {
     /// The ends of the block for nodes and of the stack.
     #[cfg(debug_assertions)]
     ends: (*mut u8, *mut u64),
+    /// The last token that somebody has looked at, see `BACK`.
+    #[cfg(debug_assertions)]
+    last: std::cell::Cell<usize>,
 }
 
 /// The state that an attempt has to restore if it fails.
@@ -290,6 +297,8 @@ pub(crate) struct Saved {
     awaited: usize,
     attempts: usize,
     claimed: usize,
+    #[cfg(debug_assertions)]
+    last: usize,
 }
 
 /// The end of the stack. The address of a local variable would do as well, but a function that has one cannot leave the rest to another function without
@@ -355,6 +364,8 @@ impl<'a, 't> Parser<'a, 't> {
             blank,
             #[cfg(debug_assertions)]
             ends: (bump.wrapping_sub(most(input.n)), memory.list.as_mut_ptr().wrapping_add(most_listed(input.n))),
+            #[cfg(debug_assertions)]
+            last: std::cell::Cell::new(0),
         };
         parser.prepare(0);
         parser
@@ -437,12 +448,16 @@ impl<'a, 't> Parser<'a, 't> {
     /// What follows if a simple operand starts with token `i`, see `ahead.rs`.
     #[inline(always)]
     pub(crate) unsafe fn entry(&self, i: usize) -> u16 {
+        #[cfg(debug_assertions)]
+        self.look_at(i);
         *self.ahead.add(i)
     }
     /// The leaf that ends with token `i`, which `entry` or an earlier token has shown to be there.
     #[inline(always)]
     pub(crate) unsafe fn made_leaf(&self, i: usize) -> Val {
         debug_assert!(i >= self.low && i < self.made);
+        #[cfg(debug_assertions)]
+        self.look_at(i);
         *self.val.wrapping_add(i)
     }
     /// The same for the operand that ends in front of token `q`.
@@ -465,6 +480,12 @@ impl<'a, 't> Parser<'a, 't> {
         }
         self.prepare(i);
         self.made_leaf(i)
+    }
+    /// Whether token `i` is close enough to the last one that somebody has looked at, see `BACK`.
+    #[cfg(debug_assertions)]
+    fn look_at(&self, i: usize) {
+        assert!(i + BACK >= self.last.get(), "token {i} may have no leaf any more, the rules have got to {}", self.last.get());
+        self.last.set(self.last.get().max(i));
     }
     #[inline(always)]
     pub(crate) unsafe fn is(&self, i: usize, fact: u8) -> bool {
@@ -592,11 +613,25 @@ impl<'a, 't> Parser<'a, 't> {
     pub(crate) fn save(&mut self) -> Saved {
         self.attempts += 1;
         let (bump, top, err, covers, cover) = (self.bump, self.top, self.err, self.covers, self.cover);
-        Saved { bump, top, err, covers, cover, found: self.found, awaited: self.awaited, attempts: self.attempts - 1, claimed: self.claimed.len() }
+        Saved {
+            bump,
+            top,
+            err,
+            covers,
+            cover,
+            found: self.found,
+            awaited: self.awaited,
+            attempts: self.attempts - 1,
+            claimed: self.claimed.len(),
+            #[cfg(debug_assertions)]
+            last: self.last.get(),
+        }
     }
     pub(crate) fn restore(&mut self, s: Saved) {
         (self.bump, self.top, self.err, self.covers, self.cover) = (s.bump, s.top, s.err, s.covers, s.cover);
         (self.found, self.awaited, self.attempts) = (s.found, s.awaited, s.attempts);
+        #[cfg(debug_assertions)]
+        self.last.set(s.last);
         if self.claimed.len() > s.claimed {
             self.take_back(s.claimed);
         }

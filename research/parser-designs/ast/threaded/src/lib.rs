@@ -152,6 +152,8 @@ impl Threaded {
         // What stands for the end behind an error
         *base.cast::<u16>().sub(1) = engine::END;
         core.write(Core {
+            #[cfg(feature = "checks")]
+            ends: (block, stack.add(16 * n + 512), stack.add(24 * n + 1024)),
             k: kinds,
             arena: arena(input.allocator),
             spans: input.spans.as_ptr().cast(),

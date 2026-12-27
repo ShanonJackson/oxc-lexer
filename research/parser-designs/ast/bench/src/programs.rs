@@ -175,7 +175,7 @@ pub fn fuzz(files: &[File], designs: &mut [Box<dyn Design>], seconds: u64, seed:
 }
 
 /// What `generator/src/bin/gram.rs` writes with DUMP=1: programs behind lines `--- <language> <number>`. A crash is one of the findings here.
-pub fn generated(path: &str, designs: &mut [Box<dyn Design>], show: usize) -> bool {
+pub fn generated(path: &str, designs: &mut [Box<dyn Design>], long: bool, show: usize) -> bool {
     let bytes = std::fs::read(path).unwrap_or_else(|e| crate::stop(&format!("{path}: {e}")));
     let mut programs: Vec<(SourceType, String)> = Vec::new();
     for line in String::from_utf8_lossy(&bytes).split_inclusive('\n') {
@@ -190,7 +190,7 @@ pub fn generated(path: &str, designs: &mut [Box<dyn Design>], show: usize) -> bo
     }
     programs.retain(|(t, _)| takes(designs, *t));
     let mut tokens = Tokens::new();
-    let mut found = Found::default();
+    let mut found = Found { whole: long, ..Default::default() };
     let mut arenas: [Allocator; 2] = Default::default();
     let mut valid = 0;
     for some in programs.chunks_mut(64) {
@@ -208,7 +208,7 @@ pub fn generated(path: &str, designs: &mut [Box<dyn Design>], show: usize) -> bo
             if alone && !survives(|| drop(judge(&all, t, designs, &mut arenas, &mut 0))) {
                 let entry = found.list.entry(("one of them".into(), "crashes".into())).or_default();
                 entry.0 += 1;
-                let short = shorten(all, |p| !survives(|| drop(judge(p, t, designs, &mut arenas, &mut 0))));
+                let short = if found.whole { all } else { shorten(all, |p| !survives(|| drop(judge(p, t, designs, &mut arenas, &mut 0)))) };
                 if entry.0 == 1 || short.len() < entry.1.len() {
                     entry.1 = join(&short);
                 }
