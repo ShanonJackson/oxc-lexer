@@ -55,7 +55,7 @@ step!(function_rare<const DECL: bool, const ASYNC: bool>, z => {
     function_node!(z, f, from!(z, first), id(first, 2), if DECL { FunctionType::FunctionDeclaration } else { FunctionType::FunctionExpression }, star as u32 | (ASYNC as u32) << 8, 0);
     if unlikely(kind!(z, i) == Lt) {
         let ctx = (*s).ctx;
-        i = call!(z, type_parameters(f.add(48), i, ctx));
+        i = call!(z, type_parameters(f.add(48), i, ctx, CONST_ALLOWED));
     }
     if kind!(z, i) != LParen {
         bad!(z, i)
@@ -84,6 +84,7 @@ step!(function_tail, z => {
         if likely(kind!(z, i) == LBrace) {
             body!(z, i)
         }
+        z.p = i - 1;
     }
     go!(z, no_body)
 });
@@ -157,7 +158,7 @@ step!(arrow_typed, z => {
 /// An arrow function whose body is an expression in another context than the code around it.
 step!(arrow_apart, z => {
     let s = z.s();
-    let no_in = place(z.tab) & IN == 0;
+    let no_in = place(z.tab, z.fp) & IN == 0;
     push!(z, (*s).ctx as u64);
     open!(z, T_APART, *val!(z, z.p));
     if no_in {
@@ -195,17 +196,14 @@ step!(async_, z => {
     let s = z.s();
     let i = z.p + 1;
     let k = kind!(z, i);
-    if likely((k == LParen || k == KwFunction || *val!(z, i) as u8 == t::IDENT) && (*s).goes_on(i)) {
-        if k == LParen {
-            let ctx = ctx!(z);
-            let i = call!(z, async_params(i, ctx));
-            if i != 0 {
-                unmark!(z);
-                if lv!(z.top) >= INFIX {
-                    bad!(z, z.p)
+    if likely((k == LParen || k == KwFunction || k == Lt && (*s).ts || *val!(z, i) as u8 == t::IDENT) && (*s).goes_on(i)) {
+        if matches!(k, LParen | Lt) {
+            if free!(z) {
+                let ctx = ctx!(z);
+                let i = if k == Lt { call!(z, generic_arrow(i, z.p, ctx)) } else { call!(z, async_params(i, ctx)) };
+                if i != 0 {
+                    arrow_there!(z, i)
                 }
-                event_at!(z, i);
-                go!(z, arrow_typed)
             }
         } else if k == KwFunction {
             go!(z, function_rare::<false, true>)
@@ -300,17 +298,19 @@ step!(object_call, z => {
     if unlikely(tag == 0 || kind!(z, z.p) == Lt) {
         go!(z, member_rare::<true>)
     }
-    object_method!(z, v, tag, start(v), ObjectMethodKind::Method, 0, 0, z.p, 0)
+    object_method!(z, v, tag, start(v), ObjectMethodKind::Method, 0, 0, z.p, 0, from!(z, z.p))
 });
 /// The end of a method, which is that of the function in it as well.
 step!(method_end, z => {
     let v = body_end!(z);
+    fits!(z, *node(v).add(32).cast::<*mut u8>(), *node(v).add(12), ObjectMethodKind);
     w32(node(v), 4, end!(z, z.p));
     *val!(z, z.p) = v;
     whole!(z, z.p + 1)
 });
 step!(member_end, z => {
     let v = body_end!(z);
+    fits!(z, *node(v).add(56).cast::<*mut u8>(), *node(v).add(13), MethodDefinitionKind);
     w32(node(v), 4, end!(z, z.p));
     push!(z, v);
     class_member!(z)
@@ -351,7 +351,7 @@ step!(computed_end, z => {
         operand!(z)
     }
     if kind!(z, i) == LParen {
-        object_method!(z, v, v as u8, start, ObjectMethodKind::Method, 0, 0, i, 0)
+        object_method!(z, v, v as u8, start, ObjectMethodKind::Method, 0, 0, i, 0, from!(z, i))
     }
     bad!(z, i)
 });
@@ -439,14 +439,16 @@ step!(member_rare<const LEAF: bool>, z => {
         operand!(z)
     }
     let mut types = 0;
+    // The function starts with its type parameters.
+    let from = from!(z, i);
     if unlikely(kind!(z, i) == Lt && (*s).ts) {
-        i = call!(z, type_parameters((&raw mut (*s).slot).cast(), i, ctx));
+        i = call!(z, type_parameters((&raw mut (*s).slot).cast(), i, ctx, CONST_ALLOWED));
         types = (*s).slot;
     }
     if kind!(z, i) != LParen {
         bad!(z, i)
     }
-    object_method!(z, key, tag, start, kind, flags, inside, i, types)
+    object_method!(z, key, tag, start, kind, flags, inside, i, types, from)
 });
 /// `a = 1`, which only a pattern may have. It is a property with an assignment as its value until then.
 step!(short_default, z => {

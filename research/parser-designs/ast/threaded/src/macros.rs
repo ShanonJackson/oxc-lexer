@@ -29,14 +29,37 @@ macro_rules! read_again { ($z:ident, $e:expr) => {{
     let open = (*s).token(e);
     (*s).covers = *e.add(12).cast::<u32>();
     (*s).restore(open);
-    let w = $z.base.cast::<u16>().add(open);
-    if *w as u8 == c::LP | SELF {
-        *w = (c::KNOWN | SELF) as u16 | 1 << 8;
-    }
+    (*s).known(open);
     $z.bump = e;
     $z.p = open;
     go!($z, arrow_params)
 }}; }
+/// No operator waits for the operand that starts here, so that it can be an arrow function. A comment in front of it does not count.
+macro_rules! free { ($z:ident) => { lv!($z.top) < INFIX && ($z.tab != T_PURE.as_ptr() || lv!($z.fp.sub(3)) < INFIX) }; }
+/// What a chain is, by the tag of the expression in it.
+macro_rules! chain_tag { ($v:expr, $else:expr) => {
+    match $v as u8 {
+        t::CALL => t::CHAIN_CALL,
+        t::NONNULL => t::CHAIN_NONNULL,
+        x if x.wrapping_sub(t::COMPUTED) <= t::PRIVATE - t::COMPUTED => x,
+        _ => $else,
+    }
+}; }
+/// The operand of `++` or behind a comment ended in front of token `$i`. Between the start of that and the operand there can only be types: `++<any>a`.
+macro_rules! asserted { ($z:ident, $i:expr) => {
+    if unlikely($z.top != $z.fp) {
+        let i = $i;
+        let mut v: *const u64 = val!($z, i - 1);
+        let end = end!($z, i - 1);
+        while $z.top != $z.fp {
+            if *$z.top as u8 != TS_ASSERTION {
+                bad!($z, i)
+            }
+            give!($z, v, end);
+        }
+        replace!($z, i - 1, *v & !LEVEL);
+    }
+}; }
 /// The comment `/* @__PURE__ */` has nothing to say about arrow functions: the place of what it could belong to ends here.
 macro_rules! unmark { ($z:ident) => {
     if unlikely($z.tab == T_PURE.as_ptr()) {
@@ -148,6 +171,15 @@ macro_rules! part_block { ($z:ident, $i:expr) => {{
     event_at!($z, i);
     go!($z, block_open)
 }}; }
+/// The same for one of TypeScript, whose statements may come next.
+macro_rules! ts_delivered { ($z:ident, $i:expr) => {{
+    let i = $i;
+    if unlikely(i & NAMESPACE != 0) {
+        event_at!($z, i & !NAMESPACE);
+        go!($z, namespace_open)
+    }
+    delivered!($z, i)
+}}; }
 /// A statement that a function has read, up to token `$i`.
 macro_rules! delivered { ($z:ident, $i:expr) => {{
     let i = $i;
@@ -155,6 +187,23 @@ macro_rules! delivered { ($z:ident, $i:expr) => {{
     deliver!($z, *val!($z, i - 1), i)
 }}; }
 // ------------------------------------------------------------------------------------------ functions
+/// A getter or setter with the function at `$f` needs certain parameters. `$kind` is what sort of method this is.
+macro_rules! fits { ($z:ident, $f:expr, $kind:expr, $e:ident) => {{
+    let kind: u8 = $kind;
+    if unlikely(kind == $e::Get as u8 || kind == $e::Set as u8) && !(*$z.s()).accessor_fits($f, kind == $e::Set as u8) {
+        bad!($z, $z.p)
+    }
+}}; }
+/// The head of an arrow function has been read up to `=>` at token `$i`, or all of the function, if only what follows it shows that it is one.
+macro_rules! arrow_there { ($z:ident, $i:expr) => {{
+    let i = $i;
+    unmark!($z);
+    if i & WHOLE != 0 {
+        whole!($z, i & !WHOLE)
+    }
+    event_at!($z, i);
+    go!($z, arrow_typed)
+}}; }
 /// Everything of a function that is not in front of its parameters. `$flags`: bit 0 for a generator, bit 8 for `async`.
 macro_rules! function_node { ($z:ident, $f:expr, $start:expr, $id:expr, $kind:expr, $flags:expr, $types:expr) => {{
     let f: *mut u8 = $f;
@@ -241,6 +290,7 @@ macro_rules! params { ($z:ident, $f:expr, $open:expr, $kind:expr) => {{
     } else {
         let ctx = (*s).ctx;
         let i = call!($z, parameters(f, open, $kind as u32, ctx));
+        w64(f.sub(40), 0, (*s).this);
         if likely(kind!($z, i) == LBrace) {
             body!($z, i)
         }
@@ -274,7 +324,7 @@ macro_rules! arrow { ($z:ident, $a:expr, $inside:expr) => {{
         frame!($z, entry(a, 0, t::ARROW), a, $inside, b, t::B_ARROW);
         body!($z, $z.p + 1)
     }
-    if unlikely((*s).ctx & (YIELD_CTX | AWAIT_CTX) != $inside) {
+    if unlikely((*s).ctx & (YIELD_CTX | AWAIT_CTX | UNDECIDED) != $inside) {
         *val!($z, $z.p) = entry(a, 0, t::ARROW);
         (*s).inside = $inside;
         go!($z, arrow_apart)
@@ -300,7 +350,7 @@ macro_rules! shorthand { ($z:ident, $i:expr) => {{
     entry(m, 0, t::PROPERTY)
 }}; }
 /// A method of an object: `$key` is a value, `$start` where it starts in the text, `$open` the parenthesis.
-macro_rules! object_method { ($z:ident, $key:expr, $tag:expr, $start:expr, $kind:expr, $flags:expr, $inside:expr, $open:expr, $types:expr) => {{
+macro_rules! object_method { ($z:ident, $key:expr, $tag:expr, $start:expr, $kind:expr, $flags:expr, $inside:expr, $open:expr, $types:expr, $from:expr) => {{
     let (key, open) = ($key, $open);
     let m = new!($z, 40 + FUNCTION + PARAMETERS + BODY_);
     let f = m.add(40);
@@ -309,7 +359,7 @@ macro_rules! object_method { ($z:ident, $key:expr, $tag:expr, $start:expr, $kind
     put_as(key, m.add(16), $tag);
     w64(m, 32, f as u64);
     w64(f, 32, 0);
-    function_node!($z, f, from!($z, open), id(open, 3), FunctionType::FunctionExpression, $flags, $types);
+    function_node!($z, f, $from, id(open, 3), FunctionType::FunctionExpression, $flags, $types);
     frame!($z, entry(m, 0, t::METHOD), f, $inside, f.add(FUNCTION + PARAMETERS), t::B_METHOD);
     params!($z, f.add(FUNCTION), open, FormalParameterKind::UniqueFormalParameters)
 }}; }

@@ -29,7 +29,7 @@ const fn expression(other: F, other_behind: F) -> T {
             m! { E; LT => infix::<REL, { t::BINARY }>, EQ => wrong, ASOP => wrong, ARROW => wrong }
             break;
         }
-        m! { from; LP => call_open::<false>, LB => index_open::<false>, DOT => dot, QDOT => optional, TPL => tagged, TH => tagged_long, INCDEC => postfix,
+        m! { from; LP => call_open::<false>, LB => index_open::<false>, DOT => dot, QDOT => optional, TPL => tagged::<false>, TH => tagged_long::<false>, INCDEC => postfix,
             LT => less, BANG => non_null }
         if from == A {
             m! { A; EQ => assign, ASOP => assign, ARROW => arrow_name }

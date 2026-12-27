@@ -4,6 +4,7 @@
 //! node and the number of the variant. Where an expression is due the function starts the engine again, which leaves its value at the last token.
 use crate::engine::*;
 use crate::simd::{likely, unlikely};
+use crate::types::{CONST_ALLOWED, VARIANCE_ALLOWED};
 use ast_common::kinds::*;
 use ast_common::raw::NONE_EXPRESSION;
 use ast_common::tag;
@@ -77,13 +78,13 @@ impl Core {
         x
     }
     #[inline(always)]
-    unsafe fn push(&mut self, v: u64) {
+    pub(crate) unsafe fn push(&mut self, v: u64) {
         self.top = self.top.add(1);
         *self.top = v;
     }
     /// Room for `words` words on the stack.
     #[inline(always)]
-    unsafe fn aside(&mut self, words: usize) -> *mut u8 {
+    pub(crate) unsafe fn aside(&mut self, words: usize) -> *mut u8 {
         let x = self.top.add(1);
         self.top = self.top.add(words);
         x.cast()
@@ -107,7 +108,7 @@ impl Core {
     }
     /// The nodes of `words` words each above `base` as a vector.
     #[inline(always)]
-    unsafe fn nodes(&mut self, base: *mut u64, words: usize, to: *mut u8) {
+    pub(crate) unsafe fn nodes(&mut self, base: *mut u64, words: usize, to: *mut u8) {
         let all = self.top.offset_from_unsigned(base);
         let items = self.bump;
         std::ptr::copy_nonoverlapping(base.add(1), items.cast::<u64>(), all);
@@ -124,7 +125,7 @@ impl Core {
     pub(crate) unsafe fn function_of(&self, fp: *mut u64) -> *mut u8 {
         *fp.sub(1) as *mut u8
     }
-    unsafe fn text(&self, i: usize) -> &[u8] {
+    pub(crate) unsafe fn text(&self, i: usize) -> &[u8] {
         std::slice::from_raw_parts(self.src.add(self.from(i) as usize), (self.end(i) - self.from(i)) as usize)
     }
     /// Whether token `i` is this name, written without an escape.
@@ -255,6 +256,9 @@ impl Core {
     }
     #[inline(never)]
     unsafe fn array_pattern(&mut self, open: usize, ctx: u32) -> (usize, u64) {
+        if self.full() {
+            return self.nothing(open);
+        }
         let x = self.make(48, self.from(open), 0, id(open, 2), 0);
         w64(x, 40, 0);
         let base = self.top;
@@ -307,6 +311,9 @@ impl Core {
             self.bump = key;
             w32(x, 4, self.end(e));
             return (e + 1, entry(x, 0, tag!(BindingPattern::ObjectPattern)));
+        }
+        if self.full() {
+            return self.nothing(open);
         }
         let base = self.top;
         let mut p = open + 1;
@@ -393,7 +400,7 @@ impl Core {
         if self.kind(q) != RBracket {
             return self.fail(q);
         }
-        *self.val(q) = *self.val(q - 1);
+        self.set(q, *self.val(q - 1));
         q + 1
     }
 
@@ -407,6 +414,7 @@ impl Core {
         w64(f, 40, 0);
         let base = self.top;
         let mut p = open + 1;
+        let mut this = 0;
         loop {
             let k = self.kind(p);
             if k == RParen {
@@ -419,7 +427,7 @@ impl Core {
             if unlikely(k != Ident && self.ts) {
                 if k == KwThis && p == open + 1 && kind != FormalParameterKind::ArrowFormalParameters as u32 {
                     self.top = base;
-                    p = self.this_parameter(p, ctx);
+                    (p, this) = self.this_parameter(p, ctx);
                     if self.kind(p) != Comma {
                         break;
                     }
@@ -468,6 +476,8 @@ impl Core {
         }
         self.nodes(base, 9, f.add(16));
         w32(f, 4, self.end(p));
+        // Not before the end: there can be functions in the parameters.
+        self.this = this;
         self.close(p, RParen)
     }
     /// `...a: T`, the last one. `first` is its first token.
@@ -525,7 +535,7 @@ impl Core {
         if self.kind(q) != Arrow {
             return self.fail(q);
         }
-        *self.val(q - 1) = entry(f, 0, t::PARAMS);
+        self.set(q - 1, entry(f, 0, t::PARAMS));
         // Not before the end: there can be arrow functions in the parameters.
         self.arrow_start = self.from(first);
         self.arrow_types = types;
@@ -535,12 +545,18 @@ impl Core {
     }
     /// `async (` with the parenthesis at `open`: the token `=>` of the function if it is one, and 0 for a call.
     #[inline(never)]
-    pub(crate) unsafe fn async_params(&mut self, open: usize, _ctx: u32) -> usize {
+    pub(crate) unsafe fn async_params(&mut self, open: usize, ctx: u32) -> usize {
         let e = self.matching(open);
-        if e == 0 || self.kind(e + 1) != Arrow && !(self.ts && self.kind(e + 1) == Colon && self.returns_ahead(open, e, _ctx)) {
+        if e == 0 {
             return 0;
         }
-        self.arrow_parameters(open - 1, open, 0, true, AWAIT_CTX | _ctx & YIELD_CTX)
+        if self.ts && self.kind(e + 1) == Colon {
+            return self.async_with_type(open, e, ctx);
+        }
+        if self.kind(e + 1) != Arrow {
+            return 0;
+        }
+        self.arrow_parameters(open - 1, open, 0, true, AWAIT_CTX | ctx & (YIELD_CTX | AMBIENT))
     }
 
     // ------------------------------------------------------------------------------------------ targets
@@ -553,7 +569,7 @@ impl Core {
         if x == 0 {
             return self.fail(p);
         }
-        *self.val(p - 1) = x;
+        self.set(p - 1, x);
         p
     }
     #[inline(never)]
@@ -562,19 +578,18 @@ impl Core {
         if x == 0 {
             return self.fail(p);
         }
-        *self.val(p - 1) = x;
+        self.set(p - 1, x);
         p
     }
     /// An expression as a target that is no pattern, or 0.
-    unsafe fn simple(&mut self, v: u64) -> u64 {
+    unsafe fn simple(&mut self, mut v: u64) -> u64 {
+        // Parentheses around a target are not part of the tree.
+        while v as u8 == t::PAREN {
+            v = read(node(v).add(16));
+        }
         match v as u8 {
             t::IDENT => with_tag(v, t::TO_IDENT),
             t::COMPUTED | t::STATIC | t::PRIVATE => v & !0xFF00,
-            // Parentheses around a target are not part of the tree.
-            t::PAREN => {
-                let inner = read(node(v).add(16));
-                if matches!(inner as u8, t::ARRAY | t::OBJECT) { 0 } else { self.simple(inner) }
-            }
             x if self.ts => {
                 let tag = match x {
                     TS_AS => tag!(AssignmentTarget::TSAsExpression),
@@ -644,6 +659,9 @@ impl Core {
     }
     /// Lists keep their place, since elements of literals and patterns have the same size.
     unsafe fn array_target(&mut self, from: *mut u8) -> u64 {
+        if self.full() {
+            return 0;
+        }
         let x = self.bump;
         self.bump = x.add(48);
         copy32(from, x);
@@ -670,6 +688,9 @@ impl Core {
         entry(x, 0, TO_ARRAY)
     }
     unsafe fn object_target(&mut self, from: *mut u8) -> u64 {
+        if self.full() {
+            return 0;
+        }
         let x = self.bump;
         self.bump = x.add(48);
         copy32(from, x);
@@ -727,7 +748,7 @@ impl Core {
         match k {
             KwNew if self.kind(p + 1) == Dot && self.is_word(p + 2, b"target") => {
                 let x = self.make(16, self.from(p), self.end(p + 2), id(p, 2), 0);
-                *self.val(p + 2) = entry(x, 0, tag!(Expression::NewTarget));
+                self.set(p + 2, entry(x, 0, tag!(Expression::NewTarget)));
                 p + 3
             }
             // `import.defer(a)`
@@ -758,7 +779,7 @@ impl Core {
         }
         q += (self.kind(q) == Comma) as usize;
         w32(x, 4, self.end(q));
-        *self.val(q) = entry(x, 0, tag!(Expression::ImportExpression));
+        self.set(q, entry(x, 0, tag!(Expression::ImportExpression)));
         self.close(q, RParen)
     }
     /// The comments in front of token `i` say something about the call, `new` or function that the operand `v` is. `alone`: it is a whole expression.
@@ -846,6 +867,14 @@ impl Core {
             self.pure_function(read(first.add(40)), range);
         }
     }
+    /// Whether the operand at token `i` starts with an operator, which a comment in front of it does not look behind.
+    pub(crate) unsafe fn is_prefix(&self, i: usize) -> bool {
+        let k = self.kind(i);
+        matches!(self.class_of(i), c::UNOP | c::ADD | c::BANG | c::INCDEC | c::LT | c::SPREAD | c::JSX)
+            || k == KwYield
+            || is_private(k)
+            || k == KwAwait && self.ctx & AWAIT_CTX != 0
+    }
     /// The token behind the simple operand that starts at `p`.
     pub(crate) unsafe fn operand_end(&self, mut p: usize) -> usize {
         while self.kind(p + 1) == Dot && self.is(p + 2, DOTTED) {
@@ -918,6 +947,31 @@ impl Core {
     pub(crate) unsafe fn needs_no_value(&self, in_for: bool, i: usize) -> bool {
         self.ctx & AMBIENT != 0 || in_for && matches!(self.kind(i), KwOf | KwIn)
     }
+    /// An `await` outside of functions. If what follows cannot continue an expression that starts with the name `await`, the source is a module.
+    #[cold]
+    #[inline(never)]
+    pub(crate) unsafe fn awaits(&mut self, p: usize) {
+        let k = self.kind(p + 1);
+        let clear = match k {
+            KwOf | KwIn | KwInstanceof => false,
+            Tilde => true,
+            Bang => !self.ts,
+            Number | BigInt | String | IdentEscaped | Decimal | Float | Binary | Octal | Hex | Ident => true,
+            _ => k >= KwBreak && k != Invalid,
+        };
+        self.found |= if clear && !self.nl(p + 1) { MODULE } else { AWAITS };
+    }
+    /// Whether one of the statements of the program, which lie at `from`, belongs into a module.
+    pub(crate) unsafe fn has_module(&self, mut from: *const u64) -> bool {
+        while from < self.end {
+            from = from.add(1);
+            let v = *from;
+            if v as u8 >= tag!(Statement::ImportDeclaration) || v as u8 == tag!(Statement::TSImportEqualsDeclaration) && *node(v).add(48) == tag!(TSModuleReference::ExternalModuleReference) {
+                return true;
+            }
+        }
+        false
+    }
     /// `using a = b`, `await using a = b` with the first word at `p`.
     #[inline(never)]
     pub(crate) unsafe fn is_using(&self, p: usize) -> bool {
@@ -930,6 +984,9 @@ impl Core {
     unsafe fn using(&mut self, p: usize, ctx: u32) -> (usize, u64) {
         let q = p + (self.kind(p) == KwAwait) as usize;
         let kind = if q == p { VariableDeclarationKind::Using } else { VariableDeclarationKind::AwaitUsing };
+        if q != p && ctx & UNDECIDED != 0 {
+            self.found |= MODULE;
+        }
         let x = self.make(40, self.from(p), 0, id(q, 2), kind as u32);
         let base = self.top;
         let mut q = q + 1;
@@ -994,12 +1051,15 @@ impl Core {
                 let (q, v) = self.using(p, ctx | IN);
                 let q = self.terminated(q);
                 w32(node(v), 4, self.end(q - 1));
-                *self.val(q - 1) = v;
+                self.set(q - 1, v);
                 q
             }
             At => self.decorated(p, ctx),
             KwAwait => NO,
-            _ if self.ts => self.ts_statement(p, ctx),
+            _ if self.ts => {
+                let q = self.ts_statement(p, ctx);
+                if q != NO && ctx & ALONE != 0 { self.fail(p) } else { q }
+            }
             _ => NO,
         }
     }
@@ -1025,7 +1085,7 @@ impl Core {
     }
     /// The literal at `p` as a part of another node.
     #[inline(always)]
-    unsafe fn string(&self, p: usize, to: *mut u8) {
+    pub(crate) unsafe fn string(&self, p: usize, to: *mut u8) {
         let v = node(*self.val(p));
         copy32(v, to);
         copy32(v.add(16), to.add(16));
@@ -1038,7 +1098,7 @@ impl Core {
         self.string(p, x.add(literal));
         w64(x, attributes, 0);
         let mut q = p + 1;
-        if self.kind(q) == KwWith && self.kind(q + 1) == LBrace {
+        if (self.kind(q) == KwWith || self.is_word(q, b"assert") && !self.nl(q)) && self.kind(q + 1) == LBrace {
             let (e, with) = self.attributes(q);
             w64(x, attributes, with as u64);
             q = e;
@@ -1050,7 +1110,8 @@ impl Core {
     #[inline(never)]
     pub(crate) unsafe fn attributes(&mut self, p: usize) -> (usize, *mut u8) {
         let open = p + 1;
-        let x = self.make(40, self.from(open), 0, id(p, 2), WithClauseKeyword::With as u32);
+        let keyword = if self.kind(p) == KwWith { WithClauseKeyword::With } else { WithClauseKeyword::Assert };
+        let x = self.make(40, self.from(open), 0, id(p, 2), keyword as u32);
         let base = self.top;
         let mut q = open + 1;
         while self.kind(q) != RBrace {
@@ -1159,7 +1220,7 @@ impl Core {
             q += 1;
         }
         let e = self.source(x, 40, 88, q);
-        *self.val(e.wrapping_sub(1)) = entry(x, 0, tag!(Statement::ImportDeclaration));
+        self.set(e.wrapping_sub(1), entry(x, 0, tag!(Statement::ImportDeclaration)));
         e
     }
     /// The names in the braces of an import, on the stack.
@@ -1225,7 +1286,7 @@ impl Core {
                 } else {
                     (self.source(x, 40, 88, e + 1), tag!(Statement::ExportFromDeclaration))
                 };
-                *self.val(e.wrapping_sub(1)) = entry(x, 0, tag);
+                self.set(e.wrapping_sub(1), entry(x, 0, tag));
                 e
             }
             Star => {
@@ -1239,7 +1300,7 @@ impl Core {
                     return self.fail(e);
                 }
                 let e = self.source(x, 72, 120, e + 1);
-                *self.val(e.wrapping_sub(1)) = entry(x, 0, tag!(Statement::ExportAllDeclaration));
+                self.set(e.wrapping_sub(1), entry(x, 0, tag!(Statement::ExportAllDeclaration)));
                 e
             }
             At => self.decorated_export(p, q, ctx),
@@ -1315,17 +1376,13 @@ impl Core {
         w64(x, 120, self.arena);
         w64(x, 136, if decl { ClassType::ClassDeclaration } else { ClassType::ClassExpression } as u64 | flags as u64);
         if self.ts && self.kind(q) == Lt {
-            q = self.type_parameters(x.add(72), q, ctx);
+            q = self.type_parameters(x.add(72), q, ctx, CONST_ALLOWED | VARIANCE_ALLOWED);
         }
         if self.kind(q) == KwExtends {
-            let e = self.info(q + 1);
-            if likely(e as u8 == c::LC | SELF) {
-                return self.fail(q + 1);
-            }
             q = self.extended(x, q + 1, ctx);
         }
         if self.ts && self.kind(q) == KwImplements {
-            q = self.implements(x, q, ctx);
+            q = self.heritage(x.add(104), q + 1, ctx);
         }
         q
     }
@@ -1337,16 +1394,28 @@ impl Core {
             w64(x, 96, 0);
             return e;
         }
-        let q = self.unit(p, ctx | IN);
-        let mut v = *self.val(q.wrapping_sub(1));
-        w64(x, 96, 0);
-        if v as u8 == TS_INSTANTIATION {
-            // `extends a<b>`: the arguments belong to the class.
-            let y = node(v);
-            w64(x, 96, *y.add(32).cast::<u64>());
-            v = read(y.add(16));
+        if self.ts && self.kind(e) == Lt && self.class_of(p).wrapping_sub(c::TPL) <= c::NAME - c::TPL {
+            // `extends a<b>`: the arguments belong to the class, unless this is only a part of what it extends.
+            let saved = self.save();
+            let (q, types) = self.type_arguments(e, ctx);
+            if self.err == NO && matches!(self.kind(q), LBrace | KwImplements) {
+                put(self.val(e - 1), x.add(80));
+                w64(x, 96, types);
+                return q;
+            }
+            self.put_back(saved);
+        }
+        let mut q = self.unit(p, ctx | IN);
+        let (v, mut types) = Self::unwrapped(*self.val(q.wrapping_sub(1)));
+        if v as u8 == t::UPDATE {
+            return self.fail(p);
+        }
+        if self.ts && self.kind(q) == Lt && types == 0 {
+            // In front of `{` they did not look like type arguments.
+            (q, types) = self.type_arguments(q, ctx);
         }
         put(&raw const v, x.add(80));
+        w64(x, 96, types);
         q
     }
     /// The kind of the method whose name is token `i`, without `static`.
@@ -1362,7 +1431,7 @@ impl Core {
     }
     /// Whether the token behind a word that could be a modifier shows that the word is the name of the member.
     #[inline(always)]
-    fn ends_name(k: u8) -> bool {
+    pub(crate) fn ends_name(k: u8) -> bool {
         matches!(k, LParen | Eq | Semi | RBrace | Comma | Colon | Eof | Question | Bang | Lt | At)
     }
     /// A member of a class from its first token on, up to where steps go on. See `What`.
@@ -1417,7 +1486,7 @@ impl Core {
         let mut definite = 0u64;
         if self.ts {
             match self.kind(q) {
-                Question => {
+                Question if kind as u8 <= MethodDefinitionKind::Method as u8 => {
                     optional = 1;
                     q += 1;
                 }
@@ -1440,7 +1509,7 @@ impl Core {
             let mut types = 0;
             let mut open = q;
             if self.kind(q) == Lt {
-                open = self.type_parameters((&raw mut types).cast(), q, ctx);
+                open = self.type_parameters((&raw mut types).cast(), q, ctx, CONST_ALLOWED);
                 if self.kind(open) != LParen {
                     return self.fail(open);
                 }
@@ -1561,7 +1630,7 @@ impl Core {
     // ------------------------------------------------------------------------------------------ decorators
 
     /// Decorators from `p` on, on the stack.
-    unsafe fn decorators(&mut self, mut p: usize, ctx: u32) -> usize {
+    pub(crate) unsafe fn decorators(&mut self, mut p: usize, ctx: u32) -> usize {
         while self.kind(p) == At {
             let q = self.decorator_operand(p + 1, ctx);
             let x = self.make(32, self.from(p), self.end(q.wrapping_sub(1)), id(p, 2), 0);
@@ -1573,7 +1642,7 @@ impl Core {
         p
     }
     /// The nodes on the stack above `base` behind those that `list` has.
-    unsafe fn listed(&mut self, list: Listed, base: *mut u64) -> Listed {
+    pub(crate) unsafe fn listed(&mut self, list: Listed, base: *mut u64) -> Listed {
         let more = self.top.offset_from_unsigned(base) / 4;
         let items = self.bump;
         std::ptr::copy_nonoverlapping(list.items, items, 32 * list.n);
@@ -1610,8 +1679,13 @@ impl Core {
         if self.kind(open) != LBrace {
             return self.fail(open);
         }
-        *self.val(open) = entry(x, 0, if decl { t::S_CLASS } else { t::CLASS });
-        self.run_class(open, ctx)
+        // To the steps it is an expression, whose end they give back.
+        self.set(open, entry(x, 0, t::CLASS));
+        let q = self.run_class(open, ctx);
+        if decl && self.err == NO {
+            self.set(q - 1, entry(x, 0, t::S_CLASS));
+        }
+        q
     }
     /// A statement that starts with a decorator.
     unsafe fn decorated(&mut self, p: usize, ctx: u32) -> usize {
@@ -1628,7 +1702,8 @@ impl Core {
                 return self.fail(q);
             }
             let default = self.kind(q + 1) == KwDefault;
-            return self.exported_class(q, q + 1 + default as usize, default, decorators, start, ctx);
+            let first = q + 1 + default as usize;
+            return self.exported_class(q, first, default, decorators, self.from(first), ctx);
         }
         self.class_statement(q, start, decorators, ctx)
     }
@@ -1665,11 +1740,11 @@ impl Core {
         let v = *self.val(e.wrapping_sub(1));
         put_as(v, x.add(16), if default { tag!(ExportDefaultDeclarationKind::ClassDeclaration) } else { t::S_CLASS });
         w32(x, 4, self.end(e.wrapping_sub(1)));
-        *self.val(e.wrapping_sub(1)) = entry(x, 0, if default { tag!(Statement::ExportDefaultDeclaration) } else { tag!(Statement::ExportDeclaration) });
+        self.set(e.wrapping_sub(1), entry(x, 0, if default { tag!(Statement::ExportDefaultDeclaration) } else { tag!(Statement::ExportDeclaration) }));
         e
     }
     /// `abstract class` or `class` at `p`, behind decorators.
-    unsafe fn class_statement(&mut self, p: usize, start: u32, decorators: Listed, ctx: u32) -> usize {
+    pub(crate) unsafe fn class_statement(&mut self, p: usize, start: u32, decorators: Listed, ctx: u32) -> usize {
         let (mut q, mut flags) = (p, 0);
         while self.ts && matches!(self.kind(q), KwAbstract | KwDeclare) && !self.nl(q + 1) {
             flags |= if self.kind(q) == KwAbstract { 1 << 8 } else { 1 << 16 };

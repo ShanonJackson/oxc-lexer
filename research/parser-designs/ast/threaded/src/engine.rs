@@ -13,7 +13,8 @@
 //!
 //! The grammar and what is refused are those of the crate `threaded-ts`, which writes a flat tree.
 use crate::lists::{LONG, parameter};
-use crate::rare::{Member, What};
+use crate::rare::{Member, TS_ASSERTION, TS_INSTANTIATION, What};
+use crate::types::{AGAIN, CONST_ALLOWED};
 use crate::simd::{V, and, b, eq, gt, ld, likely, lut, min, or, sel, sub, unlikely};
 use ast_common::comments::Marks;
 use ast_common::kinds::*;
@@ -40,6 +41,10 @@ pub(crate) const ANY: u32 = 128;
 pub(crate) const TERN: u32 = 256;
 /// Behind `declare`, where a pattern needs no value.
 pub(crate) const AMBIENT: u32 = 512;
+/// Where a `:` can follow an expression, so that `(a): b` need not be the start of an arrow function.
+pub(crate) const MAYBE: u32 = 1024;
+/// Outside of functions and namespaces, in a source that can be a script or a module.
+pub(crate) const UNDECIDED: u32 = 1 << 16;
 
 /// Token classes, less than 64 of them. What ends an expression comes first, `TPL` to `NAME` are complete operands.
 pub(crate) mod c {
@@ -194,6 +199,7 @@ pub(crate) struct Core {
     /// `OWN_CTX` of the code at hand. The other bits belong to a place and follow from the table.
     pub ctx: u32,
     pub module: bool,
+    pub found: u32,
     pub ts: bool,
     pub jsx: bool,
     pub dts: bool,
@@ -209,8 +215,10 @@ pub(crate) struct Core {
     pub nameless: usize,
     /// The first token of a member of an object with a key in brackets.
     pub first: usize,
-    /// Type parameters that were read before there was a node for them.
+    /// Type parameters that were read before there was a node for them, or type arguments.
     pub slot: u64,
+    /// The parameter `this` of the parameters that were read last.
+    pub this: u64,
     pub member: Member,
     /// How many `{ a = 1 }` no pattern has claimed yet, which they need to be legal, and the place of the last one read.
     pub covers: u32,
@@ -231,10 +239,21 @@ pub(crate) struct Core {
     /// There are templates with escapes that only a tag allows. Those that have one are noted.
     pub escapes: bool,
     pub tagged: *mut Vec<u32>,
+    /// Attempts that failed, in order: the token and what was tried there. `reached` is the last token that one of them has seen.
+    pub vain: *mut Vec<(u32, u32)>,
+    pub reached: usize,
+    /// Functions may use the stack of the processor down to this address.
+    pub floor: usize,
 }
 const _: () = assert!(size_of::<Core>() <= FRONT - 64);
 /// What of the context goes with the code and not with the place.
-pub(crate) const OWN_CTX: u32 = YIELD_CTX | AWAIT_CTX | RETURN_CTX | ANY | AMBIENT;
+pub(crate) const OWN_CTX: u32 = YIELD_CTX | AWAIT_CTX | RETURN_CTX | ANY | AMBIENT | UNDECIDED;
+// On the stack a context lies between entries, where nothing may take it for an operator that waits.
+const _: () = assert!((OWN_CTX >> 8) as u8 & 0xFF < LOW);
+
+// What `Core::found` tells about a source that can be a script or a module: it is a module, or there is an `await` that can also be a name.
+pub(crate) const MODULE: u32 = 1;
+pub(crate) const AWAITS: u32 = 2;
 
 // `None` of some fields, by the numbers that the compiler has chosen
 /// SAFETY: these enums are one byte.
@@ -476,6 +495,13 @@ pub(crate) unsafe fn shift(val: *mut u64, n: usize) {
     }
 }
 
+/// An address in the stack frame of the caller, or close to it.
+#[inline(always)]
+pub(crate) fn address() -> usize {
+    let here = 0u8;
+    std::hint::black_box(&raw const here) as usize
+}
+
 impl Core {
     /// The same for functions that also give a value.
     #[cold]
@@ -488,10 +514,32 @@ impl Core {
     pub(crate) unsafe fn fail(&mut self, i: usize) -> usize {
         if self.err == NO {
             self.err = i.min(self.n);
+            // Whoever asked may still write into what it takes for a node.
+            self.set(self.n.wrapping_sub(1), entry(self.bump, 0, 0));
         }
-        // Whoever asked may still write into what it takes for a node.
-        *self.val(self.n.wrapping_sub(1)) = entry(self.bump, 0, 0);
         self.n
+    }
+    /// The value of token `i`, which may be a leaf, is `v` from now on.
+    #[inline(always)]
+    pub(crate) unsafe fn set(&mut self, i: usize, v: u64) {
+        let at = self.val(i);
+        *self.lost = i as u64;
+        *self.lost.add(1) = *at;
+        self.lost = self.lost.add(2);
+        *at = v;
+    }
+    /// Whether functions have called each other so often that the stack of the processor is used up. This refuses the program for good, whatever attempts
+    /// there are, but does not end the process. Every circle of functions has to ask in one place.
+    #[inline(always)]
+    pub(crate) unsafe fn full(&mut self) -> bool {
+        address() < self.floor && self.exhaust()
+    }
+    #[cold]
+    #[inline(never)]
+    unsafe fn exhaust(&mut self) -> bool {
+        self.floor = NO;
+        self.fail(self.n);
+        true
     }
     #[inline(always)]
     pub(crate) unsafe fn info(&self, i: usize) -> u16 {
@@ -653,10 +701,10 @@ const XOR: u8 = 13;
 const BAND: u8 = 14;
 const EQL: u8 = 15;
 const REL: u8 = 16;
-const SHIFT: u8 = 17;
-const ADD: u8 = 18;
-const MUL: u8 = 19;
-const POW: u8 = 20;
+pub(crate) const SHIFT: u8 = 17;
+pub(crate) const ADD: u8 = 18;
+pub(crate) const MUL: u8 = 19;
+pub(crate) const POW: u8 = 20;
 pub(crate) const UNARY: u8 = 22;
 
 macro_rules! step {
@@ -811,7 +859,7 @@ macro_rules! call { ($z:ident, $($e:tt)+) => {{
     i
 }}; }
 /// The context in the place at hand.
-macro_rules! ctx { ($z:ident) => { (*$z.s()).ctx | place($z.tab) }; }
+macro_rules! ctx { ($z:ident) => { (*$z.s()).ctx | place($z.tab, $z.fp) }; }
 /// The context for a statement at the place at hand; `top` is what it stands on.
 macro_rules! statement_ctx { ($z:ident) => { (*$z.s()).ctx | IN | (*$z.s()).stand($z.tab, $z.top, $z.fp) }; }
 /// A statement with the value `$v` ended in front of token `$i`, where the next event is looked for.
@@ -895,7 +943,7 @@ macro_rules! behind { ($z:ident) => {{
     let i = (*$z.s()).before($z.p);
     if matches!(kind!($z, i), TemplateNoSub | TemplateNoSubCooked) {
         event_at!($z, i);
-        go!($z, tagged)
+        go!($z, tagged::<false>)
     }
     i
 }}; }
@@ -912,14 +960,18 @@ macro_rules! target_tag { ($v:expr, $else:expr) => {{
 }}; }
 const _: () = assert!(t::COMPUTED + 1 == t::STATIC && t::STATIC + 1 == t::PRIVATE);
 
-/// The bits of the context that follow from a table.
+/// The bits of the context that follow from a table, or from the one that was the place before the frame at `fp`.
 #[inline(never)]
-fn place(tab: *const F) -> u32 {
+unsafe fn place(tab: *const F, fp: *mut u64) -> u32 {
     let is = |t: &T| tab == t.as_ptr();
     if is(&T_COND) || is(&T_ONE_TERN) {
-        IN | TERN
+        IN | TERN | MAYBE
     } else if is(&T_FOR_DECL) || is(&T_FOR_INIT) || is(&T_SEQ_NO_IN) || is(&T_ONE_NO_IN) || is(&T_APART_NO_IN) {
         0
+    } else if is(&T_CASE) {
+        IN | MAYBE
+    } else if is(&T_PURE) || is(&T_APART) || is(&T_SEQ) {
+        IN | place(*fp.sub(1) as *const F, *fp.sub(2) as *mut u64) & (TERN | MAYBE)
     } else {
         IN
     }
@@ -932,7 +984,9 @@ impl Core {
             ALONE
         } else if tab == T_ALONE_FN.as_ptr() {
             ALONE | FN_OK
-        } else if (lv!(top) == 0 || lv!(top) == PART && *top as u8 == W_HINT) && (*fp as u8 == t::B_NAMESPACE || *fp as u8 == t::B_PROGRAM && self.module) {
+        } else if (lv!(top) == 0 || lv!(top) == PART && matches!(*top as u8, W_HINT | W_DECLARE))
+            && (*fp as u8 == t::B_NAMESPACE || *fp as u8 == t::B_PROGRAM && (self.module || self.ts))
+        {
             OUTER
         } else {
             0
@@ -968,7 +1022,22 @@ impl Core {
     /// Reads an expression from token `i` on. Its value lies in front of the token that this gives. With the level `UNARY` it is only an operand.
     #[inline(never)]
     pub(crate) unsafe fn run(&mut self, i: usize, tab: Place, ctx: u32, level: u8) -> usize {
-        if self.err != NO {
+        self.enter(enter_operand, i.wrapping_sub(1), tab, ctx, level)
+    }
+    /// Reads the body of the class whose value lies at its brace, which is token `open`.
+    #[inline(never)]
+    pub(crate) unsafe fn run_class(&mut self, open: usize, ctx: u32) -> usize {
+        self.enter(class_open, open, &T_DONE, ctx, 0)
+    }
+    /// Reads the arrow function whose `=>` is token `q`, in the middle of a conditional.
+    #[inline(never)]
+    pub(crate) unsafe fn run_arrow(&mut self, q: usize, ctx: u32) -> usize {
+        self.enter(arrow_typed, q, &T_ONE_TERN, ctx, 0)
+    }
+    /// Takes the first step with token `p` as the event at hand.
+    #[inline(always)]
+    unsafe fn enter(&mut self, step: Step, p: usize, tab: Place, ctx: u32, level: u8) -> usize {
+        if self.err != NO || self.full() {
             return self.n;
         }
         // The steps find all of this through a pointer of their own. It comes from this one, so that the compiler takes nothing in here for unchanged.
@@ -977,27 +1046,9 @@ impl Core {
         (*s).ctx = ctx & OWN_CTX;
         let t = top.add(1);
         *t = entry(std::ptr::null(), level, 0);
-        let w = (*s).info(i);
-        let before = i.wrapping_sub(1);
+        let w = (*s).info(p.wrapping_add(1));
         let base = s.cast::<u8>().add(FRONT);
-        let e = enter_operand(base, (*s).spans, before, before.wrapping_add((w >> 8) as usize), (w & 0xFF) as usize, t, t, tab.as_ptr(), (*s).bump);
-        (*s).top = top;
-        (*s).ctx = old;
-        if unlikely((*s).err != NO) { (*s).n } else { e }
-    }
-    /// Reads the body of the class whose value lies at its brace, which is token `open`.
-    #[inline(never)]
-    pub(crate) unsafe fn run_class(&mut self, open: usize, ctx: u32) -> usize {
-        if self.err != NO {
-            return self.n;
-        }
-        let s: *mut Core = self;
-        let (top, old) = ((*s).top, (*s).ctx);
-        (*s).ctx = ctx & OWN_CTX;
-        let t = top.add(1);
-        *t = entry(std::ptr::null(), 0, 0);
-        let base = s.cast::<u8>().add(FRONT);
-        let e = class_open(base, (*s).spans, open, open, 0, t, t, T_DONE.as_ptr(), (*s).bump);
+        let e = step(base, (*s).spans, p, p.wrapping_add((w >> 8) as usize), (w & 0xFF) as usize, t, t, tab.as_ptr(), (*s).bump);
         (*s).top = top;
         (*s).ctx = old;
         if unlikely((*s).err != NO) { (*s).n } else { e }

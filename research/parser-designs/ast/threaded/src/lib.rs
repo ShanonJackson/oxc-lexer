@@ -4,19 +4,21 @@
 #![recursion_limit = "256"]
 #![allow(unsafe_op_in_unsafe_fn, unused_unsafe, non_upper_case_globals, private_interfaces, incomplete_features, unused_doc_comments, clippy::missing_safety_doc)]
 #![feature(explicit_tail_calls, rust_preserve_none_cc)]
+mod declarations;
 mod engine;
+mod jsx;
 mod lists;
 mod rare;
 mod simd;
 mod types;
 
 use ast_common::comments::{Marks, comments};
-use ast_common::kinds::{Hashbang, TemplateHead, TemplateMiddle, TemplateNoSub, TemplateTail};
+use ast_common::kinds::{Hashbang, KwAwait, TemplateHead, TemplateMiddle, TemplateNoSub, TemplateTail};
 use ast_common::leaves::{Leaves, most};
 use ast_common::program::program;
 use ast_common::raw::{Val, arena};
 use ast_common::{Design, Input};
-use engine::{AMBIENT, ANY, AWAIT_CTX, Core, FRONT, NO, RETURN_CTX, VALUES};
+use engine::{AMBIENT, ANY, AWAIT_CTX, AWAITS, Core, FRONT, MODULE, NO, RETURN_CTX, UNDECIDED, VALUES};
 use oxc_allocator::Vec as AVec;
 use oxc_ast::ast::{Directive, Program, Statement};
 use oxc_span::SourceType;
@@ -34,7 +36,11 @@ pub struct Threaded {
     marks: Marks,
     illegal: Vec<u32>,
     tagged: Vec<u32>,
+    vain: Vec<(u32, u32)>,
 }
+
+/// How much of the processor's stack a program may use. Of the grammar only types, patterns, JSX and what is rare need it.
+const STACK: usize = 5 << 20;
 
 fn at_least(v: &mut Vec<u64>, words: usize) -> *mut u64 {
     if v.capacity() < words {
@@ -44,13 +50,45 @@ fn at_least(v: &mut Vec<u64>, words: usize) -> *mut u64 {
 }
 
 impl Threaded {
+    /// Finds out what a source is that may be a script or a module, and has been read as a module.
+    #[inline(never)]
+    unsafe fn decide<'a>(&mut self, input: &Input<'a, '_>, mut tree: Result<Program<'a>, usize>, found: u32) -> Result<Program<'a>, usize> {
+        let mut module = found & MODULE != 0;
+        // `await` can be a name in a script. If the text makes sense in both ways, it is one.
+        if !module && (found & AWAITS != 0 || tree.is_err() && input.kinds[..input.n].contains(&KwAwait)) {
+            match self.tree(input, true) {
+                (Ok(script), found) if found & MODULE == 0 => tree = Ok(script),
+                _ => module = true,
+            }
+        }
+        let mut program = tree?;
+        program.source_type = program.source_type.with_module(module).with_script(!module);
+        Ok(program)
+    }
+
+    /// The tree, and what tells whether it is that of a module. If the source type does not say it, the source is read as one unless `script` is set.
+    ///
     /// # Safety
     /// The input has to be as `Input::new` makes it.
-    unsafe fn tree<'a>(&mut self, input: &Input<'a, '_>) -> Result<Program<'a>, usize> {
+    unsafe fn tree<'a>(&mut self, input: &Input<'a, '_>, script: bool) -> (Result<Program<'a>, usize>, u32) {
         let n = input.n;
         // The classes lie in front of the values and take two bytes each.
         if 2 * (n + 64) > VALUES {
-            return Err(n);
+            return (Err(n), 0);
+        }
+        let source_type = input.source_type;
+        let undecided = source_type.is_unambiguous();
+        let mut ctx = ANY;
+        if undecided {
+            ctx |= if script { UNDECIDED } else { UNDECIDED | AWAIT_CTX };
+        } else if source_type.is_module() {
+            ctx |= AWAIT_CTX;
+        } else if source_type.is_commonjs() {
+            // It is the body of a function.
+            ctx |= RETURN_CTX;
+        }
+        if input.dts() {
+            ctx |= AMBIENT;
         }
         let core = at_least(&mut self.lanes, (FRONT + VALUES) / 8 + n + 128).cast::<Core>();
         let base = core.cast::<u8>().add(FRONT);
@@ -82,14 +120,16 @@ impl Threaded {
         let lost = stack.add(16 * (n + 64));
         *lost = 0;
         self.tagged.clear();
+        self.vain.clear();
         core.write(Core {
             k: kinds,
             arena: arena(input.allocator),
             spans: input.spans.as_ptr().cast(),
             src: input.text.as_ptr(),
             n,
-            ctx: ANY | if input.module() { AWAIT_CTX } else { 0 } | if input.source_type.is_commonjs() { RETURN_CTX } else { 0 } | if input.dts() { AMBIENT } else { 0 },
-            module: input.module(),
+            ctx,
+            module: input.module() || undecided,
+            found: 0,
             ts,
             jsx: input.jsx(),
             dts: input.dts(),
@@ -102,6 +142,7 @@ impl Threaded {
             nameless: NO,
             first: 0,
             slot: 0,
+            this: 0,
             member: Default::default(),
             covers: 0,
             cover: 0,
@@ -116,13 +157,22 @@ impl Threaded {
             comment_count: comments.len(),
             escapes: !leaves.illegal.is_empty(),
             tagged: &raw mut self.tagged,
+            vain: &raw mut self.vain,
+            reached: 0,
+            floor: engine::address().saturating_sub(STACK),
         });
         let first = (*kinds == Hashbang) as usize;
         engine::run(core, first, stack);
         let s = &mut *core;
+        if undecided && s.err == NO && s.has_module(stack) {
+            s.found |= MODULE;
+        }
+        let found = s.found;
         let illegal = std::mem::take(&mut leaves.illegal);
         let err = if s.err != NO {
             s.err
+        } else if s.floor == NO {
+            n
         } else if s.covers != 0 {
             s.cover
         } else {
@@ -130,7 +180,7 @@ impl Threaded {
         };
         self.illegal = illegal;
         if err != NO {
-            return Err(err);
+            return (Err(err), found);
         }
 
         // `"use strict"` and the like, then the statements
@@ -148,7 +198,7 @@ impl Threaded {
         // SAFETY: both are vectors in the arena of this allocator.
         let directives = lists.as_ptr().cast::<AVec<'a, Directive<'a>>>().read();
         let body = lists.as_ptr().add(3).cast::<AVec<'a, Statement<'a>>>().read();
-        Ok(program(input, comments, directives, body))
+        (Ok(program(input, comments, directives, body)), found)
     }
 }
 /// The token that starts the template which token `i` is a part of.
@@ -179,7 +229,10 @@ impl Design for Threaded {
     }
     fn parse<'a>(&mut self, input: &Input<'a, '_>) -> Result<Program<'a>, usize> {
         // SAFETY: the input was made by `Input::new`.
-        unsafe { self.tree(input) }
+        unsafe {
+            let (tree, found) = self.tree(input, false);
+            if input.source_type.is_unambiguous() { self.decide(input, tree, found) } else { tree }
+        }
     }
 }
 

@@ -105,9 +105,12 @@ step!(unary, z => {
     operand!(z)
 });
 step!(await_, z => {
-    if (*z.s()).ctx & AWAIT_CTX == 0 {
-        // A name
-        after!(z)
+    if unlikely((*z.s()).ctx & (AWAIT_CTX | UNDECIDED) != AWAIT_CTX) {
+        if (*z.s()).ctx & AWAIT_CTX == 0 {
+            // A name
+            after!(z)
+        }
+        (*z.s()).awaits(z.p);
     }
     let e = new!(z, 32);
     w64(e, 0, from!(z, z.p) as u64);
@@ -161,9 +164,7 @@ step!(prefix_end<const BEHIND: bool>, z => {
     if BEHIND {
         i = behind!(z);
     }
-    if z.top != z.fp {
-        bad!(z, z.p)
-    }
+    asserted!(z, i);
     let ctx = ctx!(z);
     let mut v = *val!(z, i - 1);
     let tag = target_tag!(v, {
@@ -245,12 +246,7 @@ step!(chain_end<const BEHIND: bool>, z => {
         }
     }
     let v = *val!(z, i - 1);
-    let tag = match v as u8 {
-        t::CALL => t::CHAIN_CALL,
-        t::NONNULL => t::CHAIN_NONNULL,
-        x if x.wrapping_sub(t::COMPUTED) <= t::PRIVATE - t::COMPUTED => x,
-        _ => bad!(z, i),
-    };
+    let tag = chain_tag!(v, bad!(z, i));
     let e = *z.fp;
     put_as(v, node(e).add(16), tag);
     w32(node(e), 4, end!(z, i - 1));
@@ -417,7 +413,9 @@ step!(new_end<const BEHIND: bool>, z => {
         bad!(z, i)
     }
     let e = *z.fp & !LEVEL;
-    put(val!(z, i - 1), node(e).add(16));
+    let (v, types) = Core::unwrapped(*val!(z, i - 1));
+    put(&raw const v, node(e).add(16));
+    w64(node(e), 32, types);
     nothing!(z, node(e).add(40));
     w32(node(e), 4, end!(z, i - 1));
     replace!(z, i - 1, e);
@@ -459,7 +457,7 @@ step!(odd, z => {
         }
         operand!(z)
     }
-    if is_private(k) && kind!(z, i) == KwIn && lv!(z.top) < REL && place(z.tab) & IN != 0 {
+    if is_private(k) && kind!(z, i) == KwIn && lv!(z.top) < REL && place(z.tab, z.fp) & IN != 0 {
         let e = new!(z, 64);
         w64(e, 0, from!(z, z.p) as u64);
         w64(e, 8, id(i, 2) as u64);
@@ -489,6 +487,7 @@ step!(import_operand, z => {
         w64(e, 0, from!(z, z.p) as u64 | (end!(z, i + 1) as u64) << 32);
         w64(e, 8, id(z.p, 2) as u64);
         *val!(z, i + 1) = entry(e, 0, tag!(Expression::ImportMeta));
+        (*z.s()).found |= MODULE;
         from_token!(z, i + 2);
         after!(z)
     }
@@ -580,21 +579,22 @@ step!(group_colon, z => {
     if !(*s).ts {
         after!(z)
     }
+    if !free!(z) {
+        after!(z)
+    }
     let ctx = ctx!(z);
+    let e = node(*val!(z, z.p));
+    let open = (*s).token(e);
     let i = call!(z, arrow_with_type(z.p, ctx));
     if i == 0 {
         after!(z)
     }
-    unmark!(z);
-    if lv!(z.top) >= INFIX {
-        bad!(z, z.p)
+    if i == AGAIN {
+        z.bump = e;
+        event_at!(z, open);
+        go!(z, group)
     }
-    if i & WHOLE != 0 {
-        // Also its body has been read.
-        whole!(z, i & !WHOLE)
-    }
-    event_at!(z, i);
-    go!(z, arrow_typed)
+    arrow_there!(z, i)
 });
 /// The comma in a group: a sequence, or a list of parameters.
 step!(comma_group, z => {
@@ -652,7 +652,7 @@ step!(comma_seq, z => {
     let e = new!(z, 40);
     w64(e, 0, start(first) as u64);
     w64(e, 8, id(z.p, 2) as u64);
-    let no_in = place(z.tab) & IN == 0;
+    let no_in = place(z.tab, z.fp) & IN == 0;
     open!(z, T_SEQ, entry(e, 0, t::SEQUENCE));
     if unlikely(no_in) {
         z.tab = T_SEQ_NO_IN.as_ptr();
@@ -697,8 +697,8 @@ step!(template, z => {
     push!(z, *val!(z, z.p));
     operand!(z)
 });
-/// A template without a substitution behind an operand.
-step!(tagged, z => {
+/// A template without a substitution behind an operand, or behind type arguments, which `Core` has.
+step!(tagged<const TYPED: bool>, z => {
     // `a?.b` cannot be a tag.
     if z.tab == T_CHAIN.as_ptr() {
         bad!(z, z.p)
@@ -711,14 +711,14 @@ step!(tagged, z => {
     w64(e, 0, start(*v) as u64 | (end!(z, z.p) as u64) << 32);
     w64(e, 8, id(z.p, 2) as u64);
     put(v, e.add(16));
-    w64(e, 32, 0);
+    w64(e, 32, if TYPED { (*z.s()).slot } else { 0 });
     let literal = node(*val!(z, z.p));
     copy32(literal, e.add(40));
     copy32(literal.add(32), e.add(72));
     replace!(z, z.p, entry(e, 0, t::TAGGED));
     after!(z)
 });
-step!(tagged_long, z => {
+step!(tagged_long<const TYPED: bool>, z => {
     if z.tab == T_CHAIN.as_ptr() {
         bad!(z, z.p)
     }
@@ -730,7 +730,7 @@ step!(tagged_long, z => {
     w64(e, 0, start(*v) as u64);
     w64(e, 8, id(z.p, 2) as u64);
     put(v, e.add(16));
-    w64(e, 32, 0);
+    w64(e, 32, if TYPED { (*z.s()).slot } else { 0 });
     w64(e, 40, from!(z, z.p) as u64);
     w64(e, 48, id(z.p, 0) as u64);
     open!(z, T_TPL, entry(e, 0, t::TAGGED));
@@ -787,12 +787,11 @@ step!(template_close, z => {
 step!(mark, z => {
     let s = z.s();
     let x = (*s).class_of(z.p);
-    let k = kind!(z, z.p);
     // Such a comment in front of an operator says nothing, and neither does one in front of the class that `new` makes something of.
     if z.tab == T_NEW.as_ptr() && x.wrapping_sub(c::TPL) <= c::NAME - c::TPL {
         go!(z, mark_operand)
     }
-    if z.tab == T_NEW.as_ptr() || matches!(x, c::UNOP | c::ADD | c::BANG | c::INCDEC | c::LT | c::SPREAD | c::JSX) || k == KwYield || is_private(k) || k == KwAwait && (*s).ctx & AWAIT_CTX != 0 {
+    if z.tab == T_NEW.as_ptr() || (*s).is_prefix(z.p) {
         go!(z, (*z.tab.add(B + x as usize)).0)
     }
     // Not a node but a token
@@ -859,9 +858,7 @@ step!(mark_end<const BEHIND: bool>, z => {
     if BEHIND {
         i = behind!(z);
     }
-    if z.top != z.fp {
-        bad!(z, i)
-    }
+    asserted!(z, i);
     let token = node(*z.fp) as usize;
     let s = z.s();
     let v = *val!(z, i - 1);

@@ -207,7 +207,7 @@ step!(declarator_rare, z => {
     w64(d, 8, id(i, 3) as u64);
     w64(d, 32, 0);
     let mut i = i;
-    if likely(*val!(z, i) as u8 == t::IDENT) && matches!(kind!(z, i + 1), Comma | Semi | Eq | KwOf | KwIn) {
+    if likely(*val!(z, i) as u8 == t::IDENT && is_name(kind!(z, i), (*z.s()).ctx)) && matches!(kind!(z, i + 1), Comma | Semi | Eq | KwOf | KwIn) {
         put_as(*val!(z, i), d.add(16), t::BIND);
         i += 1;
     } else {
@@ -443,6 +443,9 @@ step!(for_, z => {
         }
         i += 1;
         wait = true;
+        if (*s).ctx & UNDECIDED != 0 {
+            (*s).found |= MODULE;
+        }
     }
     open!(z, T_FOR_INIT, entry(e, 0, t::S_FOR));
     w64(e, 64, wait as u64);
@@ -641,6 +644,8 @@ const W_DO: u8 = 3;
 const W_DEFAULT: u8 = 4;
 /// No part of a statement but all of one, with a comment `/* @__NO_SIDE_EFFECTS__ */` in front of it: the address is its first token.
 const W_HINT: u8 = 5;
+/// The same with `declare` in front of it, see there.
+const W_DECLARE: u8 = 6;
 
 step!(try_, z => {
     let e = new!(z, 40);
@@ -687,6 +692,17 @@ step!(part_end, z => {
         let v = *v;
         z.top = z.top.sub(1);
         (*z.s()).pure_statement(e as usize, v);
+        deliver!(z, v, z.p)
+    }
+    if part == W_DECLARE {
+        let (v, s, x) = (*v, z.s(), e as usize);
+        z.top = z.top.sub(1);
+        if x & 1 == 0 {
+            (*s).ctx &= !AMBIENT;
+        }
+        if !(*s).declared(v, x >> 1) {
+            bad!(z, x >> 1)
+        }
         deliver!(z, v, z.p)
     }
     let block = *v >> 16;
@@ -779,6 +795,9 @@ step!(export, z => {
         go!(z, export_default)
     }
     if !(matches!(k, KwConst | KwVar | KwLet | KwFunction | KwClass) || k == KwAsync && kind!(z, i + 1) == KwFunction) {
+        if (*z.s()).ts && matches!(k, KwType | KwInterface | KwEnum | KwDeclare | KwAbstract | KwNamespace | KwModule | KwGlobal) && !matches!(kind!(z, i + 1), LBrace | Star) {
+            go!(z, export_typed)
+        }
         let i = call!(z, export(z.p, ctx));
         delivered!(z, i)
     }
@@ -798,7 +817,7 @@ step!(export_default, z => {
     let s = z.s();
     let i = z.p + 2;
     let k = kind!(z, i);
-    if k == At || (*s).ts && (k == KwAbstract && kind!(z, i + 1) == KwClass || k == KwInterface && is!(kind!(z, i + 1), IDENT)) {
+    if k == At || (*s).ts && (k == KwAbstract && kind!(z, i + 1) == KwClass || k == KwInterface) {
         let ctx = statement_ctx!(z);
         let i = call!(z, export_default(z.p, ctx));
         delivered!(z, i)
@@ -837,10 +856,7 @@ step!(statement_rare, z => {
         let x = info!(z, z.p) as usize & 0x7F;
         go!(z, (*z.tab.add(B + x)).0)
     }
-    if unlikely(i & NAMESPACE != 0) {
-        go!(z, namespace_open)
-    }
-    delivered!(z, i)
+    ts_delivered!(z, i)
 });
 /// Behind the simple operand that a statement starts with comes something that cannot follow it: the operand is a word that starts a declaration, or `p`
 /// is in the next line.
@@ -848,13 +864,17 @@ step!(word, z => {
     let s = z.s();
     let i = (*s).before(z.p);
     if i != z.p && ((*s).ts || (*s).is_word(i, b"using")) {
+        if (*s).is_declare(i) {
+            z.p = i;
+            go!(z, declare)
+        }
         let ctx = statement_ctx!(z);
         let e = call!(z, statement_rare(i, ctx));
         if e != NO {
-            if unlikely(e & NAMESPACE != 0) {
-                go!(z, namespace_open)
-            }
-            delivered!(z, e)
+            ts_delivered!(z, e)
+        }
+        if matches!(kind!(z, z.p), KwAs | KwSatisfies) {
+            go!(z, as_type)
         }
     }
     go!(z, new_line::<PLAINLY>)

@@ -61,10 +61,26 @@ impl Core {
                 return 0;
             }
         }
-        if unlikely(matches!(next, c::COMMA | c::EQ) || matches!(next ^ SELF, c::LC | c::LB | c::SPREAD | c::RP)) {
-            return self.far_ahead(open);
+        if unlikely(matches!(next, c::COMMA | c::EQ) || matches!(next ^ SELF, c::LC | c::LB)) {
+            return if self.ts { self.far_ahead::<true>(open) } else { self.far_ahead::<false>(open) };
+        }
+        // `(a: b`, `()`, `(...a`
+        if unlikely(next == c::COLON || matches!(next ^ SELF, c::SPREAD | c::RP) || next == c::QUES && self.is_optional(open + 2)) {
+            return LONG;
         }
         0
+    }
+    /// Whether the `?` at token `i` stands behind the name of a parameter and does not start the middle of a conditional.
+    #[inline(always)]
+    unsafe fn is_optional(&self, i: usize) -> bool {
+        matches!(self.kind(i + 1), Colon | Comma | RParen | Eq)
+    }
+    /// The parenthesis at `open` is known to open the parameters of an arrow function from now on.
+    pub(crate) unsafe fn known(&mut self, open: usize) {
+        let w = self.base.cast::<u16>().add(open);
+        if *w as u8 == c::LP | SELF {
+            *w = (c::KNOWN | SELF) as u16 | 1 << 8;
+        }
     }
     /// The token that closes the bracket at `open`, or 0 if something is wrong with the brackets.
     #[inline(never)]
@@ -96,19 +112,40 @@ impl Core {
         let is = |k: u8| _mm256_movemask_epi8(eq(x, b(k))) as u32;
         (is(LParen) | is(LBrace) | is(LBracket) | is(TemplateHead), is(RParen) | is(RBrace) | is(RBracket) | is(TemplateTail))
     }
-    /// Whether `=>` follows the parenthesis that closes the one at `open`, if that is not too far away.
+    /// Whether `=>` follows the parenthesis that closes the one at `open`, if that is not too far away. In TypeScript also whether something in it is what only
+    /// parameters have: a `:` that belongs to no `?` and is not the start of a return type, or a `?` with nothing behind it.
     #[inline(never)]
-    unsafe fn far_ahead(&self, open: usize) -> usize {
+    unsafe fn far_ahead<const TS: bool>(&self, open: usize) -> usize {
         let mut i = open + 1;
         let mut depth = 0usize;
+        let mut questions = 0usize;
         while i < open + 200 {
             let (opens, closes) = self.brackets(i);
             let mut m = opens | closes;
+            if TS {
+                let x = ld(self.k.add(i));
+                m |= _mm256_movemask_epi8(or(eq(x, b(Colon)), eq(x, b(Question)))) as u32;
+            }
             while m != 0 {
                 let j = m.trailing_zeros();
                 m &= m - 1;
                 if opens >> j & 1 != 0 {
                     depth += 1;
+                } else if TS && closes >> j & 1 == 0 {
+                    let e = i + j as usize;
+                    if depth != 0 {
+                        continue;
+                    }
+                    if self.kind(e) == Question {
+                        if self.is_optional(e) {
+                            return LONG;
+                        }
+                        questions += 1;
+                    } else if questions != 0 {
+                        questions -= 1;
+                    } else if self.kind(e - 1) != RParen {
+                        return LONG;
+                    }
                 } else if depth == 0 {
                     let e = i + j as usize;
                     return if self.kind(e) == RParen && self.kind(e + 1) == Arrow { LONG } else { 0 };
