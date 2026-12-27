@@ -1,6 +1,6 @@
 # Parsers that write `oxc_ast`
 
-Every parser in here takes the tokens of `oxc_lexer` and returns the `Program` that `oxc_parser` makes of the same text. What came of the comparison is [one page up](../README.md#with-oxc_ast-instead-of-the-flat-tree).
+Every parser in here takes the tokens of `oxc_lexer` and returns the `Program` that `oxc_parser` makes of the same text. What came of the comparison is [one page up](../README.md#the-best-designs).
 
 | crate | what it is |
 |---|---|
