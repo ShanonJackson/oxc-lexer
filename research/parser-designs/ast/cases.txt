@@ -233,3 +233,475 @@ ts ok (a=b?c:{},[d]:e)=>e
 ts ok (a=b?c:{},...[d]:e)=>e
 ts ok (a=b?(c)=>d:{},...d:e)=>e
 ts ok (a=b?(c):f=>d:{},d:e)=>e
+
+# Comments that say something, in front of everything that can be an operand, and attempts that claim them and fail
+js ok f()./*#__PURE__*/b.c
+js ok f()./*#__PURE__*/b.c.d()
+js ok f()./*#__PURE__*/b
+js ok f().b./*#__PURE__*/c
+js ok f().b./*#__PURE__*/c()
+js ok a./*#__PURE__*/b.c
+js ok a?./*#__PURE__*/b
+js ok a?./*#__PURE__*/b.c
+js ok a?./*#__PURE__*/b.c()
+js ok a?./*#__PURE__*/(b)
+js ok a?./*#__PURE__*/[b]
+js ok a?.b./*#__PURE__*/c.d
+js ok f()?./*#__PURE__*/b.c
+js ok f()?./*#__PURE__*/b.c.d()
+js ok x = f()./*#__PURE__*/b.c + 1
+js ok new f()./*#__PURE__*/b.c
+js ok new a./*#__PURE__*/b.c()
+js ok [a]./*#__PURE__*/b.c = 1
+js ok ({}./*#__PURE__*/b.c)
+js ok x = /*#__PURE__*/yield()
+js ok /*#__PURE__*/yield()
+js ok /*#__PURE__*/yield.a()
+js ok x = /*#__PURE__*/await()
+js ok /*#__PURE__*/await()
+js ok /*#__PURE__*/await.a()
+js ok /*#__PURE__*/await\n(a)
+js ok /*#__PURE__*/let()
+js ok /*#__PURE__*/let.a()
+js ok /*#__PURE__*/async()
+js ok /*#__PURE__*/async.a()
+js ok /*#__PURE__*/static()
+js ok /*#__PURE__*/of()
+js ok /*#__PURE__*/type()
+js ok /*#__PURE__*/get()
+js ok function* f() { x = /*#__PURE__*/yield a() }
+js ok function* f() { /*#__PURE__*/yield a() }
+js ok function* f() { yield /*#__PURE__*/a() }
+js ok async function f() { /*#__PURE__*/await a() }
+js ok async function f() { x = /*#__PURE__*/await a() }
+js ok async function f() { x = b + /*#__PURE__*/await a() }
+js ok /*#__PURE__*/super.a()
+js ok class A extends B { a() { /*#__PURE__*/super.a() } }
+js ok class A extends B { constructor() { /*#__PURE__*/super() } }
+js ok /*#__PURE__*/this.a()
+js ok /*#__PURE__*/'a'.b()
+js ok /*#__PURE__*/1..b()
+js ok /*#__PURE__*/`a`.b()
+js ok /*#__PURE__*/`a${b}`.b()
+js ok /*#__PURE__*/a`b`()
+js ok /*#__PURE__*/a`b${c}`()
+js no /*#__PURE__*/class {}()
+js ok x = /*#__PURE__*/class {}()
+js ok x = /*#__PURE__*/function () {}()
+js ok /*#__PURE__*/function a() {}\n(b)
+js ok /*#__PURE__*/import('a')
+js ok /*#__PURE__*/import.meta.a()
+js ok /*#__PURE__*/new.target()
+js ok function f() { /*#__PURE__*/new.target() }
+js ok /*#__PURE__*/new A
+js ok /*#__PURE__*/new A()()
+js ok /*#__PURE__*/new (A())
+js ok new /*#__PURE__*/A()
+js ok new /*#__PURE__*/(A())
+js ok /*#__PURE__*/a?.()
+js ok /*#__PURE__*/a?.b()
+js ok /*#__PURE__*/a?.b?.()
+js ok /*#__PURE__*/(a())
+js ok /*#__PURE__*/((a()))
+js ok /*#__PURE__*/(a(), b())
+js ok /*#__PURE__*/[a()]
+js ok /*#__PURE__*/{a: 1}
+js ok x = /*#__PURE__*/{a: 1}
+js ok /*#__PURE__*/-a()
+js ok /*#__PURE__*/!a()
+js ok /*#__PURE__*/typeof a()
+js ok /*#__PURE__*/++a().b
+js no /*#__PURE__*/a()++
+js ok /*#__PURE__*/a().b++
+js ok /*#__PURE__*/a() + b()
+js ok /*#__PURE__*/a() ? b() : c()
+js ok /*#__PURE__*/a = b()
+js ok /*#__PURE__*/a.b = c()
+js no /*#__PURE__*/a() = 1
+js ok /*#__PURE__*/a => b()
+js ok /*#__PURE__*/(a) => b()
+js ok /*#__NO_SIDE_EFFECTS__*/a => b()
+js ok /*#__NO_SIDE_EFFECTS__*/(a) => b()
+js ok /*#__NO_SIDE_EFFECTS__*/async a => b()
+js ok /*#__NO_SIDE_EFFECTS__*/async (a) => b()
+js ok /*#__NO_SIDE_EFFECTS__*/async function a() {}
+js ok /*#__NO_SIDE_EFFECTS__*/const a = b => c, d = e => f
+js ok /*#__NO_SIDE_EFFECTS__*/const a = (b => c)
+js ok /*#__NO_SIDE_EFFECTS__*/let a = b => c
+js ok /*#__NO_SIDE_EFFECTS__*/var a = function () {}
+js ok const a = /*#__NO_SIDE_EFFECTS__*/b => c
+js ok const a = /*#__NO_SIDE_EFFECTS__*/(b => c)
+js ok const a = (/*#__NO_SIDE_EFFECTS__*/b => c)
+js ok const a = /*#__NO_SIDE_EFFECTS__*/function () {}
+js ok f(/*#__NO_SIDE_EFFECTS__*/a => b, /*#__NO_SIDE_EFFECTS__*/function () {})
+js ok /*#__PURE__*//*#__NO_SIDE_EFFECTS__*/a(b => c)
+js ok /*#__NO_SIDE_EFFECTS__*//*#__PURE__*/a(b => c)
+js ok /*#__PURE__*//*#__PURE__*/a()
+js ok /*#__PURE__*/ /* b */ a()
+js ok /*#__PURE__*/\na()
+js ok //#__PURE__\na()
+js ok /*#__PURE__*/;a()
+js ok /*#__PURE__*/if (a) b()
+js ok /*#__PURE__*/for (;;) a()
+js ok if (/*#__PURE__*/a()) b
+js ok while (/*#__PURE__*/a()) b
+js ok for (/*#__PURE__*/a();/*#__PURE__*/b();/*#__PURE__*/c()) d
+js ok for (const a of /*#__PURE__*/b()) c
+js ok for (/*#__PURE__*/a of b) c
+js ok switch (/*#__PURE__*/a()) { /*#__PURE__*/case /*#__PURE__*/b(): /*#__PURE__*/c() /*#__PURE__*/}
+js ok return /*#__PURE__*/a()
+js ok throw /*#__PURE__*/a()
+js ok a: /*#__PURE__*/b()
+js ok /*#__PURE__*/a: b()
+js ok /*#__PURE__*/a.b.c.d.e.f.g.h()
+js ok x = /*#__PURE__*/a.b.c.d.e.f.g.h()
+js ok x = {/*#__PURE__*/a: b()}
+js ok x = {/*#__PURE__*/a() {}}
+js ok x = {a: /*#__PURE__*/b()}
+js ok x = {.../*#__PURE__*/b()}
+js ok x = {/*#__PURE__*/...b()}
+js ok x = {[/*#__PURE__*/b()]: 1}
+js ok x = [/*#__PURE__*/a(), /*#__PURE__*/...b(), .../*#__PURE__*/c()]
+js ok x = `${/*#__PURE__*/a()}`
+js ok x = a[/*#__PURE__*/b()]
+js ok x = a ? /*#__PURE__*/b() : /*#__PURE__*/c()
+js ok x = a, /*#__PURE__*/b()
+js ok x = (a, /*#__PURE__*/b())
+js ok x = a ** /*#__PURE__*/b()
+js ok x = /*#__PURE__*/a() ** b
+js ok x = a in /*#__PURE__*/b()
+js ok class A { /*#__PURE__*/a = /*#__PURE__*/b() }
+js ok class A { static /*#__PURE__*/a = b() }
+js ok class A { /*#__PURE__*/static { /*#__PURE__*/a() } }
+js ok class A extends /*#__PURE__*/b() {}
+jsm ok export default /*#__PURE__*/a()
+jsm ok export default /*#__NO_SIDE_EFFECTS__*/function () {}
+jsm ok /*#__NO_SIDE_EFFECTS__*/export default function () {}
+jsm ok /*#__NO_SIDE_EFFECTS__*/export function a() {}
+jsm ok export /*#__NO_SIDE_EFFECTS__*/function a() {}
+jsm ok /*#__NO_SIDE_EFFECTS__*/export const a = () => {}
+ts ok namespace a{/*#__PURE__*/await()}
+ts ok namespace a{/*#__PURE__*/yield()}
+ts ok namespace a{x=/*#__PURE__*/await()}
+ts ok /*#__PURE__*/a!()
+ts ok /*#__PURE__*/a!.b()
+ts ok /*#__PURE__*/a<b>()
+ts ok /*#__PURE__*/a() as b
+ts ok /*#__PURE__*/<b>a()
+ts ok x = <b>/*#__PURE__*/a()
+ts ok x = /*#__PURE__*/<b><c>a()
+ts ok x = /*#__PURE__*/(a as b)()
+ts ok x = /*#__PURE__*/type()
+ts ok x = /*#__PURE__*/a satisfies b
+ts ok /*#__PURE__*/type a = b
+ts ok /*#__PURE__*/type()
+ts ok /*#__PURE__*/declare()
+ts ok /*#__PURE__*/declare.a()
+ts ok /*#__PURE__*/module()
+ts ok /*#__PURE__*/abstract.a()
+ts ok /*#__PURE__*/infer()
+ts ok /*#__PURE__*/keyof.a()
+ts ok @/*#__PURE__*/a() class b {}
+ts ok @/*#__PURE__*/a.b() class b {}
+ts ok /*#__PURE__*/@a class b {}
+ts ok class a { @/*#__PURE__*/b() [c]() {} }
+ts ok class a { @/*#__PURE__*/b [c]() {} }
+ts ok class a { @/*#__PURE__*/b.c [d]() {} }
+ts ok class a { /*#__PURE__*/@b c() {} }
+ts ok export/*#__NO_SIDE_EFFECTS__*/ declare class a extends{a:await(a)}{}
+ts ok export/*#__NO_SIDE_EFFECTS__*/ declare class a{[await(a)]}
+ts ok export/*#__PURE__*/ declare class a{[await(a)]}
+ts ok a?/*#__NO_SIDE_EFFECTS__*/(a):a=>a?a:a
+ts ok a?/*#__NO_SIDE_EFFECTS__*/(a):a=>a
+ts ok a?/*#__PURE__*/(a):a=>a?a():a
+ts ok a?(/*#__PURE__*/a()):a=>a?a():a
+ts ok a?(b=/*#__PURE__*/a()):a=>/*#__PURE__*/a?a():a
+ts ok /*#__NO_SIDE_EFFECTS__*/<a>(b) => c
+ts ok x = /*#__NO_SIDE_EFFECTS__*/<a>(b) => c
+ts ok x = /*#__NO_SIDE_EFFECTS__*/async <a>(b) => c
+ts ok x = /*#__NO_SIDE_EFFECTS__*/(b): c => d
+ts no x = /*#__NO_SIDE_EFFECTS__*/(b): c
+ts ok export /*#__NO_SIDE_EFFECTS__*/declare abstract class a{[await(a)]}
+ts ok export declare /*#__NO_SIDE_EFFECTS__*/abstract class a{[await(a)]}
+ts ok export /*#__NO_SIDE_EFFECTS__*/declare /*#__NO_SIDE_EFFECTS__*/abstract class a{[await(a)]}
+ts ok export /*#__NO_SIDE_EFFECTS__*/declare enum a{b=await(a)}
+ts ok export /*#__PURE__*/declare namespace a{let b:await}
+
+# Types as comments write them, words that are types or not, operators behind a type, functions with a body in front of an operator
+ts ok let a:!b
+ts ok let a:?b
+ts ok let a:b!
+ts ok let a:b?
+ts no let a:?
+ts ok let a:!b.c<d>[]
+ts ok let a:b[]![]
+ts ok let a:!!b
+ts no let a:??b
+ts ok let a:!keyof
+ts no let a:!keyof b
+ts ok let a:!string
+ts ok let a:!"b"
+ts ok let a:!-1
+ts ok let a:![b]
+ts ok let a:!{b:c}
+ts ok let a:!extends!
+ts ok let a:b|c?
+ts ok let a:keyof b?
+ts ok let a:()=>b?
+ts ok let a:[b?]
+ts ok let a:[keyof b?]
+ts ok let a:[b|c?]
+ts ok let a:[...b?]
+ts ok let a:[b?,c?]
+ts ok let a:[?b]
+ts no let a:[b:c?]
+ts ok let a:[b?:c]
+ts no let a:[b?:c?]
+ts ok type a=b extends c?d:e
+ts no type a=b extends c??d:e
+ts ok type a=b extends!c?d:e
+ts ok type a=b extends c!?d:e
+ts ok type a=b?extends c?d:e
+ts ok type a=?|b
+ts ok let a:`b${?}c`
+ts ok let a:`b${c?}d`
+ts ok let a:`b${!c}d`
+ts ok a<!b>(c)
+ts ok a<?b>(c)
+ts ok a<?>(c)
+ts ok a<b!>(c)
+ts ok a<b?>(c)
+ts ok a<b,!c>(d)
+ts ok a<!b>c
+ts ok a<!b
+ts ok a<b!=c>(d)
+ts ok a as !b
+ts ok a as b!
+ts ok a as b?
+ts ok a as b?c:d
+ts no a as b?+c:d
+ts ok a as b?(c):d
+ts ok a as b?-1:d
+ts ok a as b?!c:d
+ts ok a as b\n?+c:d
+ts ok a as b\n!c
+ts ok <!b>a
+ts ok <b?>a
+ts no let a:b\n?c
+ts ok let a:b\n!c
+ts ok let a:typeof null
+ts ok let a:typeof if
+ts ok a<typeof null>(b)
+ts ok a<typeof if>(b)
+ts ok let a:typeof null.b<c>
+ts ok let a:break
+ts ok let a:if.b
+ts no a<break>(b)
+ts no a<b,break>(c)
+ts no a<const>(b)
+ts ok a<function>(b)
+ts no import("a")<break>
+ts ok a||b-c as d*e
+ts ok a||b-c as d**e
+ts ok a||b-c satisfies d*e
+ts no a-b as c*d
+ts no a-b as c as d*e
+ts ok a||b-c as d as e*f
+ts ok a+b as c-d
+ts no a**b as c**d
+ts ok a||b**c as d**e
+ts ok a&&b|c as d+e
+ts ok a??b-c as d*e
+ts no a=b-c as d*e
+ts ok a=b||c-d as e*f
+ts no a?b-c as d*e:f
+ts ok a?b||c-d as e*f:g
+ts no (a,()=>{}+b)
+ts no (()=>{}+b)
+js no (a,()=>{}+b)
+js ok (a,()=>{},b)
+js no [a,()=>{}+b]
+js no (a,async b=>{}+c)
+js ok (a,()=>{})
+js no (a,()=>{}?b:c)
+ts ok for(let a:b of c);
+ts ok for(let a!:b of c);
+ts ok for(var a:b in c);
+ts ok a?/*#__NO_SIDE_EFFECTS__*/(b):c=>d?e:f
+ts ok a?/*#__NO_SIDE_EFFECTS__*/(b):c=>d
+ts ok a?/*#__PURE__*/(b()):c=>d
+ts ok a?(b=/*#__PURE__*/c()):d=>e
+tsx ok let a:!b
+tsx ok a<!b>(c)
+dts ok declare let a:?b,c:d!
+dts ok type a=b extends c?d:e?
+
+# Comments in places where no function and no call begins
+jsm ok (async /*#__NO_SIDE_EFFECTS__*/ function(){})
+jsm ok (async /*#__NO_SIDE_EFFECTS__*/ function a(){})
+jsm ok async /*#__NO_SIDE_EFFECTS__*/ function a(){}
+jsm ok x = async /*#__NO_SIDE_EFFECTS__*/ a => a
+jsm ok x = async /*#__NO_SIDE_EFFECTS__*/ (a) => a
+jsm ok x = async a /*#__NO_SIDE_EFFECTS__*/ => a
+jsm ok x = a /*#__NO_SIDE_EFFECTS__*/ => a
+jsm ok x = () /*#__NO_SIDE_EFFECTS__*/ => a
+jsm ok x = () => /*#__NO_SIDE_EFFECTS__*/ a
+jsm ok x = () => /*#__NO_SIDE_EFFECTS__*/ {}
+jsm ok x = /*#__NO_SIDE_EFFECTS__*/ async a => a
+jsm ok x = async /*#__PURE__*/ a => a
+jsm ok x = async /*#__PURE__*/ (a)
+jsm ok x = async /*#__PURE__*/ (a) => a
+jsm ok x = async /*#__PURE__*/ function(){} ()
+jsm ok x = async /*#__PURE__*/ function(){}
+jsm ok new /*#__PURE__*/ a
+jsm ok new /*#__PURE__*/ a()
+jsm ok new /*#__PURE__*/ a().b()
+jsm ok x = function /*#__NO_SIDE_EFFECTS__*/ a(){}
+jsm ok x = { /*#__NO_SIDE_EFFECTS__*/ a(){} }
+jsm ok x = { a /*#__NO_SIDE_EFFECTS__*/ (){} }
+jsm ok x = { a: /*#__NO_SIDE_EFFECTS__*/ function(){} }
+jsm ok x = { async /*#__NO_SIDE_EFFECTS__*/ a(){} }
+jsm ok x = { /*#__NO_SIDE_EFFECTS__*/ get a(){} }
+jsm ok export /*#__NO_SIDE_EFFECTS__*/ function a(){}
+jsm ok export /*#__NO_SIDE_EFFECTS__*/ async function a(){}
+jsm ok export async /*#__NO_SIDE_EFFECTS__*/ function a(){}
+jsm ok export default /*#__NO_SIDE_EFFECTS__*/ function(){}
+jsm ok export default /*#__NO_SIDE_EFFECTS__*/ async function(){}
+jsm ok export default async /*#__NO_SIDE_EFFECTS__*/ function(){}
+jsm ok export default async /*#__NO_SIDE_EFFECTS__*/ a => a
+jsm ok export default /*#__NO_SIDE_EFFECTS__*/ (a) => a
+jsm ok export default /*#__NO_SIDE_EFFECTS__*/ (function(){})
+jsm ok export /*#__NO_SIDE_EFFECTS__*/ const a = function(){}
+jsm ok export const /*#__NO_SIDE_EFFECTS__*/ a = function(){}
+jsm ok export const a = /*#__NO_SIDE_EFFECTS__*/ function(){}
+jsm ok export const a = async /*#__NO_SIDE_EFFECTS__*/ function(){}
+
+# `else` behind a loop whose body has an `if` without `else`, and what a class may extend
+js ok if (a) do if (b) c; while (d); else e
+js ok if (a) do if (b) c; while (d)\nelse e
+js ok if (a) do if (b) c; while (d); else if (f) g; else h
+js ok do if (a) b; while (c); if (d) e; else f
+js ok if (x) if (a) do if (b) c; while (d); else e
+js ok if (x) if (a) do if (b) c; while (d); else e; else f
+js ok if (a) b: do if (b) c; while (d); else e
+js ok if (a) for (;;) do if (b) c; while (d); else e
+js ok if (a) do if (b) c; else f; while (d); else e
+js ok if (a) do for (;;) if (b) c; while (d); else e
+js ok class a extends b?.c {}
+js ok x = class extends b?.c {}
+js ok x = class extends b?.[c] {}
+js ok x = class extends a`b` {}
+js ok x = class extends new a {}
+js ok x = class extends new a() {}
+js ok x = class extends (a, b) {}
+js ok x = class extends a.b().c[d] {}
+js ok x = class extends null {}
+js ok x = class extends super.a {}
+js ok x = class extends function(){} {}
+js ok x = class extends class{} {}
+js ok x = class extends async function(){} {}
+js ok x = class extends (() => {}) {}
+js ok x = class extends import.meta {}
+js ok x = class extends new.target {}
+js ok x = class extends import(a) {}
+js ok x = class a extends `a` {}
+js ok x = class a extends `a${b}` {}
+js ok x = class a extends [] {}
+js ok x = class a extends {} {}
+js ok x = class a extends /a/ {}
+js ok x = class a extends "a" {}
+js ok x = class a extends 1 {}
+js ok x = class a extends this {}
+js ok x = class a extends yield {}
+js ok x = class a extends let {}
+js ok x = class a extends async {}
+js ok x = class a extends of {}
+js ok x = class a extends async() {}
+js ok x = class a extends async(a) {}
+
+# Words as names in all places
+js ok for (async of => 1;;);
+js ok for (async of => {};;);
+js no for (async of of);
+js no for (async of []);
+js ok for (async of => {}; a; b);
+js no for (var async of => {}; a; b);
+js ok for (async.a of b);
+js ok for (async in b);
+js ok for (async;;);
+js ok for (async = 1;;);
+js ok for (async();;);
+js ok a = async\nof => 1
+js ok a = async\n\u0061 => 1
+js no a = async of\n=> 1
+js ok a(async, of => 1)
+js ok a(async, async of => 1)
+js ok a = [async of => 1, async]
+js ok a = {async, of: async of => of}
+js no async of of => 1
+js no async async async => 1
+js ok class a { async\nof(){} }
+js ok class a { async of(){} }
+js ok class a { async \u0061(){} }
+js ok class a { async\n\u0061(){} }
+js ok class a { static async \u0061(){} }
+js no class a { static async \u0061 => 1 }
+js no class a { async of => 1 }
+js no a = { async of => 1 }
+js no a = { async \u0061 => 1 }
+js ok a = b ? async of => 1 : async from => 2
+js ok a = async of => async from => async as => async async => 1
+js ok a = async if\u0061 => 1
+js no async if => 1
+js no async this => 1
+js no a = async function => 1
+js no a = async let of => 1
+js no a = async 1 => 1
+js ok a\nasync of => 1
+js ok a = async of => of\nb
+js ok (async of => of)()
+js ok new (async of => of)
+js no new async of => of
+js no typeof async of => of
+js no a + async of => of
+js ok a = b, async of => of
+js ok a = b ?? (async of => of)
+js no a = b ?? async of => of
+js ok async of => of, a
+js no async of => {} + 1
+js no async of => {}.a
+js ok async of => {}\n+ 1
+js ok async of => {}\n/a/g
+js ok for (a.break of b);
+js ok for (a.break of of);
+js no for (a?.b.continue of of);
+js ok for (a in b) a.break\nof
+js ok of: for (;;) break of
+js ok of: for (;;) break of;
+js ok of: for (;;) { continue of }
+js ok of: for (;;) { break\nof }
+js ok of: for (;;) { break/*\n*/of }
+js ok \u0061: for (;;) { break\n\u0061 }
+js ok \u0061: for (;;) { break \u0061 }
+js no \u0061: for (;;) { break \u0061 b }
+js ok async: for (;;) { break async }
+js ok async: for (;;) { break\nasync function a(){} }
+js no async: for (;;) { break async function a(){} }
+js ok a = {break: of}
+js no a = {break of}
+js ok class a {break\nof}
+js no class a {break of}
+js ok class a {break\nasync(){}}
+js ok class a {break(){} of(){}}
+js ok switch (of) { case of: of: for(;;) break of; default: of: of }
+js ? from: for(;;) break as
+js ok a ? from : as
+js ok a ? b ? from : as : of
+js ok a ? {from: as} : {as: from}
+js ok a ? (from) : as
+js ok a = {from: as, as: from, async: of, of: async}
+js ok ({from: as, as: from, async: of, of: async} = a)
+js ok switch(a) {case from: as: for(;;) break as; case as: case of: from: for(;;) continue from}
+js ok if (a) from: b; else as: c
+js ok do of: a; while (b)
+js ok \u0061wait: for (;;) break \u0061wait

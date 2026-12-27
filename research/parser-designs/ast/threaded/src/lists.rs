@@ -26,10 +26,11 @@ impl Core {
     pub(crate) unsafe fn plain(&self, open: usize) -> usize {
         self.names(open, RParen)
     }
-    /// Writes `FormalParameters` for a plain list from `open` to `e` at `f`, the parameters at `items`. What is free behind them.
+    /// Writes `FormalParameters` for a plain list from `open` to `e` at `f`, and the parameters in front of `end`, where they start then.
     #[inline(always)]
-    pub(crate) unsafe fn plain_params(&self, open: usize, e: usize, kind: u32, f: *mut u8, items: *mut u8) -> *mut u8 {
+    pub(crate) unsafe fn plain_params(&self, open: usize, e: usize, kind: u32, f: *mut u8, end: *mut u8) -> *mut u8 {
         let n = (e - open) / 2;
+        let items = end.sub(72 * n);
         w64(f, 0, *self.spans.add(open) as u32 as u64 | (*self.spans.add(e) >> 32) << 32);
         w64(f, 8, id(open, 2) as u64 | (kind as u64) << 32);
         w64(f, 16, if n == 0 { 8 } else { items as u64 });
@@ -39,16 +40,16 @@ impl Core {
         let mut x = items;
         let mut i = open + 1;
         while i < e {
-            parameter(x, *self.spans.add(i), id(i, 3), *self.val(i) >> 16, self.arena);
+            parameter(x, *self.spans.add(i), id(i, 3), *self.near(i) >> 16, self.arena);
             x = x.add(72);
             i += 2;
         }
-        x
+        items
     }
     /// What the parenthesis at `open` starts: the end of plain parameters of an arrow function, or `LONG` for others. 0 if it does not look like
     /// parameters; if it is some all the same, that comes out at `=>`.
     #[inline(always)]
-    pub(crate) unsafe fn params_ahead(&self, open: usize) -> usize {
+    pub(crate) unsafe fn params_ahead(&mut self, open: usize) -> usize {
         let next = self.info(open + 1) as u8;
         if next == c::RP || next == c::RP | SELF || next == c::COMMA {
             // The closest parenthesis is the end of a plain list, so what follows it tells.
@@ -77,6 +78,17 @@ impl Core {
     }
     /// The parenthesis at `open` is known to open the parameters of an arrow function from now on.
     pub(crate) unsafe fn known(&mut self, open: usize) {
+        let list = &mut *self.known;
+        if let Err(at) = list.binary_search(&(open as u32)) {
+            list.insert(at, open as u32);
+        }
+        if open >= self.low {
+            self.opens_parameters(open);
+        }
+    }
+    pub(crate) unsafe fn opens_parameters(&mut self, open: usize) {
+        #[cfg(feature = "checks")]
+        self.there(open);
         let w = self.base.cast::<u16>().add(open);
         if *w as u8 == c::LP | SELF {
             *w = (c::KNOWN | SELF) as u16 | 1 << 8;

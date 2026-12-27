@@ -3,12 +3,12 @@
 //! The nodes of a function, of its parameters and of its body are made at once and lie behind each other. One frame serves for the parameters and then for the
 //! body.
 use crate::events::*;
-use crate::expressions::first_token;
+use crate::expressions::{first_token, property, target, word};
 use crate::machine::*;
 use crate::nodes::*;
 use crate::tables::*;
 use ast_common::raw::Val;
-use joined::roles::*;
+use lanes::roles::*;
 
 /// Where the parameters and the body lie behind the function, and all of it.
 const PARAMETERS: usize = 96;
@@ -28,7 +28,7 @@ macro_rules! is_async { ($z:ident, $i:expr) => {{
 }}; }
 /// The name at token `$i` or none goes to `$to`.
 macro_rules! name_or_none { ($z:ident, $to:expr, $i:expr, $named:expr) => {
-    copy32($to, if $named { (*$z.val.add($i)).node() } else { (&raw const cx!($z).blank.name).cast() })
+    copy32($to, if $named { val!($z, $i).node() } else { (&raw const cx!($z).blank.name).cast() })
 }; }
 /// The fields of a function whose parameters open with token `$open`, all but start, id and name.
 macro_rules! function { ($z:ident, $n:expr, $open:expr, $parameters:expr, $kind:expr, $is_async:expr, $generator:expr) => {{
@@ -52,19 +52,20 @@ macro_rules! enter { ($z:ident, $owner:expr, $list:expr, $home:expr) => {{
     (*f).home = $home.as_ptr();
     (*f).ends = cx!($z).ends;
 }}; }
-/// Function `$owner` interrupts the statement at hand.
+/// Function `$owner` interrupts the expression at hand.
 macro_rules! enter_inside { ($z:ident, $node:expr, $owner:expr, $list:expr, $home:expr, $result:expr) => {{
     push!($z, $node, $home);
-    frame!($z).slot = $z.slot;
     frame!($z).result = $result;
     enter!($z, $owner, $list, $home);
 }}; }
 
 step!(function_declaration(z) {
+    let ev = behind_bracket!(z);
+    let then = ahead!(z, FUNCTION_PARAMETERS.as_ptr(), ev);
     let i = z.i;
     let n = frame!(z).stmt;
     alloc!(z, FUNCTION - 32);
-    put_new(z.slot, FUNCTION_DECLARATION, n);
+    put_new(frame!(z).slot, FUNCTION_DECLARATION, n);
     set_id_scope(n, id(i, 2));
     let generator = role!(z, i + 1) == FN_STAR;
     let name = i + 1 + generator as usize;
@@ -72,16 +73,17 @@ step!(function_declaration(z) {
     name_or_none!(z, n.add(16), name, named);
     function!(z, n, name + named as usize, FORMAL, IS_DECLARATION, is_async!(z, i), generator);
     // For `/* @__NO_SIDE_EFFECTS__ */`
-    *z.val.add(i) = Val::new(0, n);
+    val!(z, i) = Val::new(0, n);
     z.fp = z.fp.add(1);
     frame!(z).node = n.add(PARAMETERS);
     enter!(z, n, STATEMENT_BODY, FUNCTION_PARAMETERS);
-    z.tab = FUNCTION_PARAMETERS.as_ptr();
     z.pending = 0;
-    skip!(z, PARAMETERS_OPEN);
-    next!(z)
+    skip!(z, ev, FUNCTION_PARAMETERS.as_ptr(), PARAMETERS_OPEN);
+    next!(z, then)
 });
 step!(function_expression(z) {
+    let ev = behind_bracket!(z);
+    let then = ahead!(z, FUNCTION_PARAMETERS.as_ptr(), ev);
     let i = z.i;
     let n = alloc!(z, FUNCTION);
     let is_async = is_async!(z, i);
@@ -92,16 +94,21 @@ step!(function_expression(z) {
     let named = role!(z, name) == BIND;
     name_or_none!(z, n.add(16), name, named);
     function!(z, n, name + named as usize, FORMAL, IS_EXPRESSION, is_async, generator);
-    *z.val.add(i) = Val::new(0, n);
+    val!(z, i) = Val::new(0, n);
     enter_inside!(z, n.add(PARAMETERS), n, EXPRESSION_BODY, FUNCTION_PARAMETERS, Val::new(FUNCTION_EXPRESSION, n));
-    skip!(z, PARAMETERS_OPEN);
-    next!(z)
+    skip!(z, ev, FUNCTION_PARAMETERS.as_ptr(), PARAMETERS_OPEN);
+    next!(z, then)
 });
 step!(parameters_open(z) {
     z.tab = frame!(z).home;
     next!(z)
 });
 
+macro_rules! alloc_top { ($z:ident, $size:expr) => {{
+    let p = $z.top;
+    $z.top = p.add($size);
+    p
+}}; }
 /// Parameter `$x`, which ends in front of the event.
 macro_rules! parameter { ($z:ident, $x:expr) => {{
     let x = $x;
@@ -112,32 +119,29 @@ macro_rules! parameter { ($z:ident, $x:expr) => {{
     put(p.add(40), target(x));
     zero16(p.add(56));
 }}; }
-macro_rules! alloc_top { ($z:ident, $size:expr) => {{
-    let p = $z.top;
-    $z.top = p.add($size);
-    p
-}}; }
-use crate::expressions::target;
 step!(parameters_separator(z) {
+    let then = ahead!(z, z.tab);
     parameter!(z, x!(z));
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `a = ..`: the value lies in a box of its own.
 parameter_default(z) {
+    let then = ahead!(z, PARAMETER_VALUE.as_ptr());
     parameter!(z, x!(z));
     let value = alloc!(z, 16);
     set8(z.top.sub(8), value as u64);
     z.hole = value;
     z.pending = 0;
     z.tab = PARAMETER_VALUE.as_ptr();
-    next!(z)
+    next!(z, then)
 });
 step!(parameter_value_separator(z) {
+    let then = ahead!(z, frame!(z).home);
     operand!(z);
     set_end(z.top.sub(PARAMETER), end_of!(z, z.i - 1));
     z.tab = frame!(z).home;
-    next!(z)
+    next!(z, then)
 });
 step!(parameter_value_close(z) {
     operand!(z);
@@ -169,9 +173,19 @@ step!(parameters_rest_close(z) {
     z.tab = frame!(z).home;
     as_if!(z, DONE)
 });
+/// The body that opens with token `$i`
+macro_rules! body { ($z:ident, $b:expr, $i:expr) => {{
+    let (b, i): (*mut u8, usize) = ($b, $i);
+    set_start(b, start_of!($z, i));
+    set_id(b, id(i, 2), 0);
+    empty!($z, b.add(16));
+    frame!($z).token = i + 1;
+}}; }
 step!(
 /// The `)` of the parameters, behind one without a default value if `MORE`. The body follows.
 function_parameters_close<const MORE: bool>(z) {
+    let ev = behind_bracket!(z);
+    let then = ahead!(z, frame!(z).list, ev);
     let x = x!(z);
     if MORE && !nothing!(z, x) {
         parameter!(z, x);
@@ -187,25 +201,29 @@ function_parameters_close<const MORE: bool>(z) {
     body!(z, b, i + 1);
     z.top = base.add(16);
     begin!(z, base, i + 2);
-    skip!(z, BODY_OPEN);
-    next!(z)
+    skip!(z, ev, z.tab, BODY_OPEN);
+    next!(z, then)
 });
-/// The body that opens with token `$i`
-macro_rules! body { ($z:ident, $b:expr, $i:expr) => {{
-    let (b, i): (*mut u8, usize) = ($b, $i);
-    set_start(b, start_of!($z, i));
-    set_id(b, id(i, 2), 0);
-    empty!($z, b.add(16));
-    frame!($z).token = i + 1;
-}}; }
-step!(body_open(z) {
-    z.tab = frame!(z).list;
+step!(
+/// The same after a new window has begun: a statement has to be the last thing in memory.
+body_open(z) {
+    begin!(z, frame!(z).slot, z.i + 1);
     next!(z)
 });
 
+/// All fields of an arrow function that are known in front of the arrow, except for the body
+macro_rules! arrow_function { ($z:ident, $n:expr, $start:expr, $is_async:expr) => {{
+    let n: *mut u8 = $n;
+    set_start(n, $start);
+    set8(n.add(16), 0);
+    set8(n.add(24), n.add(ARROW) as u64);
+    set8(n.add(32), 0);
+    set8(n.add(56), $is_async as u64);
+}}; }
 step!(
 /// `(` in front of an arrow function. Its node is made here, because of its start.
 arrow_parameters(z) {
+    let then = ahead!(z, ARROW_PARAMETERS.as_ptr());
     let i = z.i;
     let is_async = is_async!(z, i);
     let n = alloc!(z, ARROW + 48);
@@ -217,17 +235,10 @@ arrow_parameters(z) {
     push!(z, p, ARROW_PARAMETERS);
     frame!(z).base = z.top;
     frame!(z).home = ARROW_PARAMETERS.as_ptr();
-    next!(z)
+    next!(z, then)
 });
-macro_rules! arrow_function { ($z:ident, $n:expr, $start:expr, $is_async:expr) => {{
-    let n: *mut u8 = $n;
-    set_start(n, $start);
-    set8(n.add(16), 0);
-    set8(n.add(24), n.add(ARROW) as u64);
-    set8(n.add(32), 0);
-    set8(n.add(56), $is_async as u64);
-}}; }
 step!(arrow_parameters_close<const MORE: bool>(z) {
+    let then = ahead!(z, frame!(z).tab);
     let x = x!(z);
     if MORE && !nothing!(z, x) {
         parameter!(z, x);
@@ -237,14 +248,15 @@ step!(arrow_parameters_close<const MORE: bool>(z) {
     let bytes = listed!(z);
     records!(z, p.add(16), base, bytes, 72, arrow_parameters_close::<false>);
     set_end(p, end_of!(z, z.i));
-    *z.val.add(z.i) = Val::new(0, p.sub(ARROW));
+    val!(z, z.i) = Val::new(0, p.sub(ARROW));
     z.top = base;
     pop!(z);
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `=>`. If the body is in braces, its bracket becomes the operand behind the arrow.
 arrow(z) {
+    let then = ahead!(z, z.tab);
     let i = z.i;
     let x = x!(z);
     let mut n = x.node();
@@ -266,27 +278,28 @@ arrow(z) {
         zero16(a.add(56));
     }
     set_id_scope(n, id(i, 2));
-    *z.val.add(i) = Val::new(0, n);
+    val!(z, i) = Val::new(0, n);
     put_new(z.hole, ARROW_FUNCTION, n);
     z.hole = n.add(40);
     z.pending &= SEQUENCE;
     ends_with!(z, n, 48);
-    next!(z)
+    next!(z, then)
 });
 step!(arrow_body(z) {
+    let then = ahead!(z, EXPRESSION_BODY.as_ptr());
     let i = z.i;
     let b = alloc!(z, 64);
     enter_inside!(z, b, b, EXPRESSION_BODY, EXPRESSION_BODY, Val::new(ARROW_BODY, b));
     body!(z, b, i);
-    next_statement!(z, i + 1)
+    next_statement!(z, i + 1, then)
 });
 
 /// The end of a statement that is an expression without a `;` behind it, if there is one. The value is how many bytes the list of statements takes.
 macro_rules! last_statement { ($z:ident) => {{
     let x = operand!($z);
     let n = frame!($z).stmt;
-    set_end_and_id(n, end_of!($z, $z.i - 1), id($z.i, 3));
-    put_new($z.slot, EXPRESSION_STATEMENT, n);
+    set_end_and_id(n, end_of!($z, $z.i - 1), id($z.i, 1));
+    put_new(frame!($z).slot, EXPRESSION_STATEMENT, n);
     let none = nothing!($z, x);
     if none {
         $z.top = $z.top.sub(16);
@@ -304,6 +317,7 @@ pub const METHOD: u8 = 2;
 step!(
 /// The `}` of a function, behind an expression without `;` if `MORE`.
 body_close<const OF: u8, const MORE: bool>(z) {
+    let then = ahead!(z, if OF == DECLARED { (*z.fp.sub(1)).list } else { frame!(z).tab });
     let bytes = if MORE { last_statement!(z) } else { listed!(z) };
     let i = z.i;
     let base = frame!(z).base;
@@ -319,15 +333,14 @@ body_close<const OF: u8, const MORE: bool>(z) {
     z.top = base;
     if OF == DECLARED {
         z.fp = z.fp.sub(1);
-        next_statement!(z, i + 1)
+        next_statement!(z, i + 1, then)
     }
     if OF == METHOD {
         set_end(node_at(base.sub(16)), end);
     }
-    *z.val.add(i) = frame!(z).result;
-    z.slot = frame!(z).slot;
+    val!(z, i) = frame!(z).result;
     pop!(z);
-    next!(z)
+    next!(z, then)
 });
 step!(#[cold]
 /// The body begins with a string.
@@ -340,57 +353,7 @@ body_directives<const OF: u8>(z) {
     go!(z, body_close::<OF, false>)
 });
 
-/// Where a method or field begins, in which `$x` is the key in front of the event, and its key.
-macro_rules! member_key { ($z:ident, $x:expr, $step:expr) => {{
-    let x: Val = $x;
-    let mut key = KEYS[x.tag() as usize];
-    if unlikely(key == 0) {
-        rest!($z).again = Some(F($step));
-        go!($z, word)
-    }
-    if kind!($z, $z.i - 1) | 16 == kinds::PrivateIdentEscaped {
-        key = PRIVATE_KEY;
-    }
-    x.with_tag(key)
-}}; }
-use crate::expressions::word;
-/// Whether the key at token `$i` is `constructor`.
-macro_rules! is_constructor { ($z:ident, $i:expr) => {{
-    let input = &rest!($z).input;
-    let span = input.spans[$i];
-    let text = &input.text.as_bytes()[span.start as usize..span.end as usize];
-    match kind!($z, $i) {
-        kinds::Ident => text == b"constructor",
-        kinds::String => text.len() == 13 && &text[1..12] == b"constructor",
-        _ => false,
-    }
-}}; }
-
-step!(
-/// `(` behind a key in an object
-object_method(z) {
-    let (i, x) = (z.i, x!(z));
-    let (p, first);
-    if x.tag() == COMPUTED_KEY {
-        p = x.node();
-        first = frame!(z).token;
-    } else {
-        let key = member_key!(z, x, object_method);
-        p = alloc!(z, 40);
-        first = first_token!(z, i - 1);
-        put(p.add(16), key);
-    }
-    let modifiers = modifiers!(z, first);
-    let n = method_function!(z, i, modifiers);
-    set_start(p, start_of!(z, first));
-    set_id(p, id(i - 1, 2), modifiers.kind);
-    set8(p.add(32), n as u64);
-    crate::expressions::property!(z, PROPERTY_METHOD, p);
-    // The method is no operand, only something that is not nothing.
-    z.hole = scratch!(z);
-    enter_inside!(z, n.add(PARAMETERS), n, METHOD_BODY, FUNCTION_PARAMETERS, Val::new(0, p));
-    next!(z)
-});
+/// What stands in front of a key
 #[derive(Default)]
 struct Modifiers {
     /// 0, or 1 for `get` and 2 for `set`
@@ -425,6 +388,52 @@ macro_rules! method_function { ($z:ident, $i:expr, $modifiers:expr) => {{
     function!($z, n, i, UNIQUE, IS_EXPRESSION, $modifiers.is_async, $modifiers.generator);
     n
 }}; }
+/// Where a method or field begins, in which `$x` is the key in front of the event, and its key.
+macro_rules! member_key { ($z:ident, $x:expr, $step:expr) => {{
+    let x: Val = $x;
+    let mut key = KEYS[x.tag() as usize];
+    if unlikely(key == 0) {
+        rest!($z).again = Some(F($step));
+        go!($z, word)
+    }
+    if kind!($z, $z.i - 1) | 16 == kinds::PrivateIdentEscaped {
+        key = PRIVATE_KEY;
+    }
+    x.with_tag(key)
+}}; }
+/// Whether key `$x`, a leaf, is `constructor`, as a name or as a string.
+macro_rules! is_constructor { ($x:expr) => {{
+    let n = $x.node();
+    // The text lies at the same place in both.
+    $x.tag() != PRIVATE_KEY && *n.add(24).cast::<u32>() == 11 && *(*n.add(16).cast::<*const [u8; 11]>()) == *b"constructor"
+}}; }
+
+step!(
+/// `(` behind a key in an object
+object_method(z) {
+    let then = ahead!(z, FUNCTION_PARAMETERS.as_ptr());
+    let (i, x) = (z.i, x!(z));
+    let (p, first);
+    if x.tag() == COMPUTED_KEY {
+        p = x.node();
+        first = frame!(z).token;
+    } else {
+        let key = member_key!(z, x, object_method);
+        p = alloc!(z, 40);
+        first = first_token!(z, i - 1);
+        put(p.add(16), key);
+    }
+    let modifiers = modifiers!(z, first);
+    let n = method_function!(z, i, modifiers);
+    set_start(p, start_of!(z, first));
+    set_id(p, id(i - 1, 2), modifiers.kind);
+    set8(p.add(32), n as u64);
+    property!(z, PROPERTY_METHOD, p);
+    // The method is no operand, only something that is not nothing.
+    z.hole = scratch!(z);
+    enter_inside!(z, n.add(PARAMETERS), n, METHOD_BODY, FUNCTION_PARAMETERS, Val::new(0, p));
+    next!(z, then)
+});
 
 /// All fields of a class but its start.
 macro_rules! class { ($z:ident, $n:expr, $kind:expr) => {{
@@ -445,7 +454,7 @@ macro_rules! class { ($z:ident, $n:expr, $kind:expr) => {{
 step!(class_declaration(z) {
     let n = frame!(z).stmt;
     alloc!(z, CLASS + 40 - 32);
-    put_new(z.slot, CLASS_DECLARATION, n);
+    put_new(frame!(z).slot, CLASS_DECLARATION, n);
     z.fp = z.fp.add(1);
     frame!(z).node = n.add(CLASS);
     class!(z, n, IS_DECLARATION);
@@ -463,6 +472,7 @@ step!(class_expression(z) {
     next!(z)
 });
 step!(class_body(z) {
+    let then = ahead!(z, frame!(z).home);
     let n = frame!(z).owner;
     if frame!(z).token != 0 {
         put(n.add(80), x!(z));
@@ -473,9 +483,12 @@ step!(class_body(z) {
     set_id(b, id(z.i, 2), 0);
     frame!(z).base = z.top;
     z.tab = frame!(z).home;
-    next!(z)
+    next!(z, then)
 });
+/// Whether a key stands in front of the event, where only a field without a value can end.
+macro_rules! is_field { ($z:ident) => { role!($z, $z.i - 1) == KEY || x!($z).tag() == COMPUTED_KEY }; }
 step!(class_close<const DECLARATION: bool, const MORE: bool>(z) {
+    let then = ahead!(z, if DECLARATION { (*z.fp.sub(1)).list } else { frame!(z).tab });
     if MORE && is_field!(z) {
         rest!(z).again = Some(F(class_close::<DECLARATION, false>));
         go!(z, last_field)
@@ -491,20 +504,20 @@ step!(class_close<const DECLARATION: bool, const MORE: bool>(z) {
     z.top = base;
     if DECLARATION {
         z.fp = z.fp.sub(1);
-        next_statement!(z, i + 1)
+        next_statement!(z, i + 1, then)
     }
-    *z.val.add(i) = Val::new(CLASS_EXPRESSION, n);
+    val!(z, i) = Val::new(CLASS_EXPRESSION, n);
     pop!(z);
-    next!(z)
+    next!(z, then)
 });
-/// Whether a key stands in front of the event, where only a field without a value can end.
-macro_rules! is_field { ($z:ident) => { role!($z, $z.i - 1) == KEY || x!($z).tag() == COMPUTED_KEY }; }
 
 step!(
 /// `(` behind a key in a class
 class_method(z) {
+    let then = ahead!(z, FUNCTION_PARAMETERS.as_ptr());
     let (i, x) = (z.i, x!(z));
     let (m, first);
+    let mut constructor = false;
     if x.tag() == COMPUTED_KEY {
         m = x.node();
         first = frame!(z).token;
@@ -513,18 +526,18 @@ class_method(z) {
         m = alloc!(z, 72);
         first = first_token!(z, i - 1);
         put(m.add(40), key);
+        constructor = first == i - 1 && is_constructor!(key);
     }
     let modifiers = modifiers!(z, first);
     let n = method_function!(z, i, modifiers);
     set_start(m, start_of!(z, first));
-    let constructor = first == i - 1 && is_constructor!(z, i - 1);
     set_id(m, id(i - 1, 2), if constructor { 0 } else { modifiers.kind + 1 } << 8 | (modifiers.is_static as u32) << 16);
     empty!(z, m.add(16));
     set8(m.add(56), n as u64);
     set8(m.add(64), (NO_ACCESS as u64) << 8);
-    crate::expressions::property!(z, MEMBER_METHOD, m);
+    property!(z, MEMBER_METHOD, m);
     enter_inside!(z, n.add(PARAMETERS), n, METHOD_BODY, FUNCTION_PARAMETERS, Val::new(0, m));
-    next!(z)
+    next!(z, then)
 });
 /// The node of a field with key `$x` in front of the event
 macro_rules! field { ($z:ident, $x:expr, $step:expr) => {{
@@ -544,29 +557,32 @@ macro_rules! field { ($z:ident, $x:expr, $step:expr) => {{
     empty!($z, p.add(16));
     set8(p.add(56), 0);
     set8(p.add(80), (NO_ACCESS as u64) << 24);
-    crate::expressions::property!($z, MEMBER_PROPERTY, p);
+    property!($z, MEMBER_PROPERTY, p);
     p
 }}; }
 step!(
 /// `a = ..` in a class
 field_value(z) {
+    let then = ahead!(z, FIELD_VALUE.as_ptr());
     let p = field!(z, x!(z), field_value);
     z.hole = p.add(64);
     z.pending = 0;
     z.tab = FIELD_VALUE.as_ptr();
-    next!(z)
+    next!(z, then)
 });
 step!(field_value_semicolon(z) {
+    let then = ahead!(z, frame!(z).home);
     operand!(z);
     set_end(node_at(z.top.sub(16)), end_of!(z, z.i));
     z.tab = frame!(z).home;
-    next!(z)
+    next!(z, then)
 });
 step!(field_value_end(z) {
+    let then = ahead!(z, frame!(z).home);
     operand!(z);
     set_end(node_at(z.top.sub(16)), end_of!(z, z.i - 1));
     z.tab = frame!(z).home;
-    next!(z)
+    next!(z, then)
 });
 step!(field_value_close(z) {
     operand!(z);
@@ -577,18 +593,20 @@ step!(field_value_close(z) {
 step!(
 /// `a;` in a class
 field_semicolon(z) {
+    let then = ahead!(z, z.tab);
     let p = field!(z, x!(z), field_semicolon);
     *p.add(64).cast::<u64>() = NONE_EXPRESSION as u64;
     set_end(p, end_of!(z, z.i));
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `a` at the end of a line
 field_end(z) {
+    let then = ahead!(z, z.tab);
     let p = field!(z, x!(z), field_end);
     *p.add(64).cast::<u64>() = NONE_EXPRESSION as u64;
     set_end(p, end_of!(z, z.i - 1));
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `a }`
@@ -615,25 +633,25 @@ class_key(z) {
     next!(z)
 });
 step!(static_block(z) {
+    let then = ahead!(z, STATIC_STATEMENTS.as_ptr());
     let i = z.i;
     let n = alloc!(z, 40);
     set_start(n, start_of!(z, i - 1));
     set_id_scope(n, id(i, 2));
-    crate::expressions::property!(z, MEMBER_BLOCK, n);
+    property!(z, MEMBER_BLOCK, n);
     push!(z, n, STATIC_STATEMENTS);
-    frame!(z).slot = z.slot;
     frame!(z).base = z.top;
     frame!(z).list = STATIC_STATEMENTS.as_ptr();
-    next_statement!(z, i + 1)
+    next_statement!(z, i + 1, then)
 });
 step!(static_block_close<const MORE: bool>(z) {
+    let then = ahead!(z, frame!(z).tab);
     let bytes = if MORE { last_statement!(z) } else { listed!(z) };
     let n = frame!(z).node;
     let base = frame!(z).base;
     list!(z, n.add(16), base, bytes, static_block_close::<false>);
     set_end(n, end_of!(z, z.i));
     z.top = base;
-    z.slot = frame!(z).slot;
     pop!(z);
-    next!(z)
+    next!(z, then)
 });

@@ -23,7 +23,8 @@ struct Front {
     decorators: [u64; 3],
     /// The bytes of `Class` from `type` on: the type, `abstract`, `declare`.
     flags: u32,
-    /// Whether it needs no name.
+    /// Whether it needs no name. That is so for expressions and behind `export default`. With a modifier or a decorator a missing one is left to the checker as
+    /// well, like in `oxc_parser`.
     nameless: bool,
 }
 const EXPRESSION: u32 = 1;
@@ -53,11 +54,12 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
     }
     /// A class as a statement, with its decorators, from which an `export` can follow them.
     pub unsafe fn class_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
-        let mut front = Front { first: p, decorators: [8, 0, self.arena], flags: 0, nameless: false };
+        let mut front = Front { first: p, decorators: [8, 0, self.arena], flags: 0, nameless: ctx & AMBIENT != 0 };
         if self.k(p) == KwClass {
             let (node, q) = self.class(p, front, ctx);
             return (Val::new(CLASS_DECLARATION, node), q);
         }
+        front.nameless = true;
         let q = self.decorators(p, ctx, front.decorators.as_mut_ptr().cast());
         if self.k(q) != KwExport {
             let (node, q) = self.class_with_modifiers(q, front, ctx);
@@ -66,11 +68,14 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         if ctx & (OUTER | ALONE) != OUTER {
             return self.refuse(q);
         }
+        self.is_module(ctx);
         let export = q;
         let default = self.k(q + 1) == KwDefault;
         let q = q + 1 + default as usize;
         front.first = q;
-        front.nameless = default;
+        if default && self.k(q) == KwDeclare {
+            return self.refuse(q);
+        }
         let (node, q) = self.class_with_modifiers(q, front, ctx);
         if default {
             let v = Val::new(tag!(ExportDefaultDeclarationKind::ClassDeclaration), node);
@@ -79,23 +84,29 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         let v = Val::new(CLASS_DECLARATION, node);
         (self.one(EXPORT_DECLARATION, export, q, id(export, 2), 0, v), q)
     }
-    /// A class behind `export` (`nameless`: `export default`), perhaps with decorators or `abstract`: a `Class`.
-    pub(crate) unsafe fn exported_class(&mut self, p: usize, nameless: bool, ctx: u32) -> (*mut u8, usize) {
-        let mut front = Front { first: p, decorators: [8, 0, self.arena], flags: 0, nameless };
+    /// A class behind `export` or `export default`, perhaps with decorators or `abstract`: a `Class`.
+    pub(crate) unsafe fn exported_class(&mut self, p: usize, default: bool, ctx: u32) -> (*mut u8, usize) {
+        let mut front = Front { first: p, decorators: [8, 0, self.arena], flags: 0, nameless: default || self.k(p) != KwClass };
         let q = if self.k(p) == At { self.decorators(p, ctx, front.decorators.as_mut_ptr().cast()) } else { p };
+        if default && self.k(q) == KwDeclare {
+            let q = self.fail(q);
+            return (self.nothing().node(), q);
+        }
         self.class_with_modifiers(q, front, ctx)
     }
     unsafe fn class_with_modifiers(&mut self, mut q: usize, mut front: Front, ctx: u32) -> (*mut u8, usize) {
-        while self.ts && matches!(self.k(q), KwAbstract | KwDeclare) && !self.nl(q + 1) {
-            front.flags |= if self.k(q) == KwAbstract { ABSTRACT } else { DECLARE };
-            q += 1;
+        for (word, flag) in [(KwDeclare, DECLARE), (KwAbstract, ABSTRACT)] {
+            if self.ts && self.k(q) == word && !self.nl(q + 1) {
+                front.flags |= flag;
+                q += 1;
+            }
         }
         self.class(q, front, ctx)
     }
 
     /// A `Class` from its keyword at `p` on.
     unsafe fn class(&mut self, p: usize, front: Front, ctx: u32) -> (*mut u8, usize) {
-        if self.k(p) != KwClass || self.full() {
+        if self.k(p) != KwClass || self.full(p) {
             let q = self.fail(p);
             return (self.nothing().node(), q);
         }
@@ -199,7 +210,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             }
             q += 1;
         }
-        self.structs(base, HERITAGE, to);
+        self.structs::<HERITAGE>(base, to);
         q
     }
 
@@ -223,7 +234,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             }
         }
         let mut first = q;
-        let mut inner = BODY;
+        let mut inner = BODY | ctx & AMBIENT;
         let mut accessor = Accessor::None;
         if self.k(q) == KwAsync && self.is_modifier(q) {
             inner |= AWAIT;
@@ -300,7 +311,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         let mut value = Val(NONE_EXPRESSION as u64);
         if self.k(q) == Eq {
             let awaited = self.awaited;
-            (value, q) = self.binary(q + 1, COMMA, IN | ANY);
+            (value, q) = self.binary(q + 1, IN | ANY);
             self.awaited = awaited;
         }
         let q = self.semicolon(q);
@@ -364,7 +375,8 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
                 }
                 // Behind one `static` another one is the member's name.
                 KwStatic if !m.is_static && !self.is(q + 1, ENDS_NAME) && self.k(q + 1) != LBrace => m.is_static = true,
-                KwPublic | KwPrivate | KwProtected | KwAbstract | KwOverride | KwReadonly | KwDeclare | KwAccessor if self.ts && self.is_modifier(q) => match k {
+                KwPublic | KwPrivate | KwProtected | KwAbstract | KwOverride | KwReadonly | KwDeclare | KwAccessor if self.ts && self.is_modifier(q) => match k
+                {
                     KwPublic => m.access = TSAccessibility::Public as u8,
                     KwPrivate => m.access = TSAccessibility::Private as u8,
                     KwProtected => m.access = TSAccessibility::Protected as u8,
@@ -393,10 +405,10 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             self.head(entry, q, e, id(q, 2), 0);
             q = e;
         }
-        self.structs(base, DECORATOR_WORDS, to);
+        self.structs::<DECORATOR_WORDS>(base, to);
         q
     }
-    /// `a`, `a.b`, `a.b(c)`, `(a)`
+    /// `a.b`, `a.b(c)`, `(a)`. With TypeScript anything that can be called, what makes no sense is left to the checker.
     unsafe fn decorator_expression(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         let ctx = fresh(ctx) | DECORATOR;
         let (v, q) = if self.k(p) == LParen {
@@ -405,13 +417,31 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             self.parenthesized(p, v, q)
         } else if self.is_name(p, ctx) {
             (self.name(p), p + 1)
+        } else if self.ts && !matches!(self.k(p), Bang | Tilde | Plus | Minus | PlusPlus | MinusMinus | Lt | KwTypeof | KwVoid | KwDelete | KwAwait) {
+            self.binary(p, OPERAND | ctx)
         } else {
             return self.refuse(p);
         };
         let (v, q) = self.suffixes(p, v, q, ctx);
-        if self.marked {
+        if !self.ts && !self.failed() && !Self::is_plain_decorator(v) {
+            return self.refuse(p);
+        }
+        if self.is_marked(p) {
             self.apply_pure(p, v);
         }
         (v, q)
+    }
+    /// What JavaScript allows: names with dots between them, a call of that, or parentheses around everything.
+    unsafe fn is_plain_decorator(mut v: Val) -> bool {
+        if v.tag() == PAREN {
+            return true;
+        }
+        if v.tag() == CALL {
+            v = Val::read(v.node().add(16));
+        }
+        while matches!(v.tag(), STATIC | PRIVATE) {
+            v = Val::read(v.node().add(16));
+        }
+        v.tag() == NAME
     }
 }

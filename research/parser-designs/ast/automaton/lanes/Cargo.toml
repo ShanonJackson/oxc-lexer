@@ -1,0 +1,12 @@
+[package]
+name = "lanes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+oxc_lexer = { path = "../../../../../crates/oxc_lexer" }
+oxc_span = { path = "../../../../../crates/oxc_span" }
+
+[build-dependencies]
+oxc_lexer = { path = "../../../../../crates/oxc_lexer" }

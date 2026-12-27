@@ -274,8 +274,9 @@ step!(short_close, z => {
     go!(z, object_end)
 });
 step!(object_end, z => {
+    let f = ahead!(z, C, (*z.fp.sub(1) as *const F));
     list_end!(z, 16);
-    after!(z)
+    then!(z, f)
 });
 /// `}` behind `{`, a comma or a value
 step!(object_close, z => {
@@ -368,8 +369,8 @@ step!(computed_end, z => {
 step!(object_word, z => {
     let i = z.p + 1;
     if is!(kind!(z, z.p), NAMED) && kind!(z, i) == Colon {
-        let key = (*z.s()).name(z.p, z.bump);
-        z.bump = z.bump.add(32);
+        let key = new!(z, 32);
+        let key = (*z.s()).name(z.p, key);
         let m = new!(z, 48);
         w64(m, 0, start(key) as u64);
         w64(m, 8, id(i, 2) as u64);
@@ -428,8 +429,8 @@ step!(member_rare<const LEAF: bool>, z => {
     } else if is!(k, KEYED) {
         tag = *KEY.as_ptr().add(*val!(z, i) as u8 as usize);
         if tag == 0 {
-            replace!(z, i, (*s).name(i, z.bump));
-            z.bump = z.bump.add(32);
+            let name = new!(z, 32);
+            replace!(z, i, (*s).name(i, name));
             tag = t::KEY;
         }
         i += 1;
@@ -488,7 +489,8 @@ step!(short_default, z => {
 /// `class` where a declaration can stand.
 step!(class_decl, z => {
     let ctx = statement_ctx!(z);
-    let e = z.bump;
+    // What that takes first
+    let e = z.bump.sub(CLASS_SIZE);
     let i = call!(z, class_head(z.p, ctx, true));
     *val!(z, i) = entry(e, 0, t::S_CLASS);
     z.p = i;
@@ -496,7 +498,8 @@ step!(class_decl, z => {
 });
 step!(class_expr, z => {
     let ctx = ctx!(z);
-    let e = z.bump;
+    // What that takes first
+    let e = z.bump.sub(CLASS_SIZE);
     let i = call!(z, class_head(z.p, ctx, false));
     *val!(z, i) = entry(e, 0, t::CLASS);
     z.p = i;

@@ -3,7 +3,9 @@
 use crate::Input;
 use crate::kinds::*;
 use oxc_allocator::Vec as AVec;
-use oxc_ast::ast::{Comment, CommentContent, CommentPosition};
+use oxc_ast::ast::{Comment, CommentContent, CommentKind, CommentNewlines, CommentPosition};
+use oxc_span::Span;
+use std::mem::offset_of;
 
 /// Comments in front of a token that say something about the expression, function or statement which starts with it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,6 +39,24 @@ impl Marks {
     fn search(&self, token: usize) -> Option<&Mark> {
         self.list.binary_search_by_key(&(token as u32), |m| m.token).ok().map(|i| &self.list[i])
     }
+    /// One more comment of this kind, the `i`th of all, in front of `token`. So far it had no effect.
+    #[cold]
+    #[inline(never)]
+    fn add(&mut self, c: &mut Comment, i: usize, token: usize) {
+        if self.list.last().is_none_or(|m| m.token != token as u32) {
+            self.list.push(Mark { token: token as u32, ..Mark::default() });
+        }
+        let m = self.list.last_mut().unwrap();
+        let (range, not_applied) = match c.content {
+            CommentContent::Pure => (&mut m.pure, CommentContent::PureNotApplied),
+            _ => (&mut m.no_side_effects, CommentContent::NoSideEffectsNotApplied),
+        };
+        if range.1 == 0 {
+            range.0 = i as u32;
+        }
+        range.1 = i as u32 + 1;
+        c.content = not_applied;
+    }
     /// The comments `/* @__PURE__ */` in front of a token.
     #[inline(always)]
     pub fn pure(&self, token: usize) -> Option<(u32, u32)> {
@@ -64,18 +84,38 @@ pub fn applied(comments: &mut [Comment], (from, to): (u32, u32), content: Commen
     }
 }
 
-/// These stay with what follows them even at the end of a line.
-fn stays(c: &Comment) -> bool {
-    use CommentContent::*;
-    matches!(c.content, Legal | JsdocLegal | Pure | PureNotApplied | NoSideEffects | NoSideEffectsNotApplied | PropertyKey)
-}
-fn ends_expression(k: u8) -> bool {
+/// What the rules want to know about the kinds of the tokens around a comment.
+static ROLES: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut k = 0;
+    while k < 256 {
+        let kind = k as u8;
+        t[k] = ends_expression(kind) as u8 * ENDS | matches!(kind, Eq | LParen | Colon) as u8 * OPENS | (kind == Eof) as u8 * LAST;
+        k += 1;
+    }
+    t
+};
+const ENDS: u8 = 1;
+/// A line comment behind one of these belongs to what follows.
+const OPENS: u8 = 2;
+/// No token but the end of the program
+const LAST: u8 = 4;
+const fn ends_expression(k: u8) -> bool {
     matches!(
         k,
         Ident | IdentEscaped | PrivateIdent | PrivateIdentEscaped | Number | BigInt | Decimal | Float | Binary | Octal | Hex | String | StringCooked | RegExp
             | TemplateNoSub | TemplateNoSubCooked | TemplateTail | TemplateTailCooked | JsxText | KwNull | KwTrue | KwFalse | KwThis | KwSuper
             | RParen | RBracket | RBrace | Gt | JsxTagEnd | PlusPlus | MinusMinus
     ) || (k > KwYield && k != KwAwait && k != Invalid)
+}
+/// The regular expressions and elements among them start with an operator, which is what `oxc_parser` reads first.
+const fn continues_expression(k: u8) -> bool {
+    matches!(
+        k,
+        EqEq | EqEqEq | BangEq | BangEqEq | Lt | Le | Gt | Ge | LShift | RShift | URShift | Plus | Minus | Star | Slash | Percent | Pipe | Caret | Amp
+            | JsxLt | JsxTagEnd | RegExp | KwIn | KwInstanceof | StarStar | PipePipe | AmpAmp | Nullish | Eq | PlusEq | MinusEq | StarEq | SlashEq
+            | PercentEq | LShiftEq | RShiftEq | URShiftEq | PipePipeEq | AmpAmpEq | PipeEq | CaretEq | AmpEq | NullishEq | StarStarEq
+    )
 }
 /// `a.delete`, `<a class="b">`: for the lexer these are names, `oxc_parser` goes by the word, and none of these words ends an expression.
 #[cold]
@@ -102,20 +142,40 @@ fn is_reserved(word: &str) -> bool {
     };
     matches!(
         word,
-        "await" | "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do" | "else" | "enum" | "export" | "extends"
-            | "finally" | "for" | "function" | "if" | "import" | "in" | "instanceof" | "new" | "return" | "switch" | "throw" | "try" | "typeof" | "var" | "void"
-            | "while" | "with" | "yield"
+        "await" | "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do" | "else" | "enum" | "export"
+            | "extends" | "finally" | "for" | "function" | "if" | "import" | "in" | "instanceof" | "new" | "return" | "switch" | "throw" | "try" | "typeof"
+            | "var" | "void" | "while" | "with" | "yield"
     )
 }
-/// The regular expressions and elements among them start with an operator, which is what `oxc_parser` reads first.
-fn continues_expression(k: u8) -> bool {
-    matches!(
-        k,
-        EqEq | EqEqEq | BangEq | BangEqEq | Lt | Le | Gt | Ge | LShift | RShift | URShift | Plus | Minus | Star | Slash | Percent | Pipe | Caret | Amp
-            | JsxLt | JsxTagEnd | RegExp | KwIn | KwInstanceof | StarStar | PipePipe | AmpAmp | Nullish | Eq | PlusEq | MinusEq | StarEq | SlashEq | PercentEq | LShiftEq | RShiftEq
-            | URShiftEq | PipePipeEq | AmpAmpEq | PipeEq | CaretEq | AmpEq | NullishEq | StarStarEq
-    )
+/// Whether an expression goes on from the token before `next`, which may end one, to that one, or the program ends there.
+#[cold]
+#[inline(never)]
+fn goes_on(input: &Input, next: usize) -> bool {
+    if next == input.n {
+        return next > 0;
+    }
+    let (before, kind) = (input.kinds[next - 1], input.kinds[next]);
+    let word = |i: usize| &input.text[input.spans[i].start as usize..input.spans[i].end as usize];
+    // `<a b/* */in>`: also the name of an attribute
+    (continues_expression(kind) || matches!(kind, Ident | IdentEscaped) && matches!(word(next), "in" | "instanceof"))
+        && !(matches!(before, Ident | IdentEscaped) && is_reserved(word(next - 1)))
 }
+/// Bits by number of the kind of comment: those that run to the end of a line.
+const LINES: u32 = 1 << CommentKind::Line as u32 | 1 << CommentKind::HtmlOpen as u32 | 1 << CommentKind::HtmlClose as u32;
+/// Bits by number of the content: these stay with what follows them even at the end of a line.
+const STAYS: u32 = {
+    use CommentContent::*;
+    1 << Legal as u32 | 1 << JsdocLegal as u32 | 1 << Pure as u32 | 1 << PureNotApplied as u32 | 1 << NoSideEffects as u32
+        | 1 << NoSideEffectsNotApplied as u32 | 1 << PropertyKey as u32
+};
+const _: () = {
+    use CommentContent::*;
+    assert!(ENDS == 1 && OPENS == 1 << 1 && LAST == 1 << 2);
+    assert!(size_of::<Span>() == 8 && offset_of!(Span, start) == 0 && offset_of!(Span, end) == 4);
+    assert!(Pure as u8 == 4 && NoSideEffects as u8 == 6 && PureNotApplied as u8 == 5 && NoSideEffectsNotApplied as u8 == 7);
+    assert!(CommentPosition::Leading as u8 == 0 && CommentPosition::Trailing as u8 == 1);
+    assert!(CommentNewlines::Leading.bits() == 1 && CommentNewlines::Trailing.bits() == 2);
+};
 
 /// The comments of the program, each with its token.
 #[inline]
@@ -127,72 +187,82 @@ pub fn comments<'a>(input: &Input<'a, '_>, marks: &mut Marks) -> AVec<'a, Commen
     attach(input, marks)
 }
 
+/// Most comments stand alone between two tokens, so that every comment is looked at for itself. Nobody can predict what the next one is, so there are only
+/// branches for what is rare. All answers are the lowest bit of a byte, since the compiler makes branches of conditions.
 #[inline(never)]
 fn attach<'a>(input: &Input<'a, '_>, marks: &mut Marks) -> AVec<'a, Comment> {
     let found = input.tokens.comments();
     let mut all = AVec::<Comment>::with_capacity_in(found.len(), &input.allocator);
-    // SAFETY: there is room for them, and comments are plain data.
-    unsafe {
-        std::ptr::copy_nonoverlapping(found.as_ptr(), all.as_mut_ptr(), found.len());
-        all.set_len(found.len());
-    }
-    // The first token behind the comments at hand.
-    let mut next = 0;
-    let mut from = 0;
-    while from < all.len() {
-        // All comments between two tokens.
-        let place = all[from].span.start;
-        next = ahead(input, next, place);
-        let limit = input.spans[next].start;
-        let mut to = from + 1;
-        while to < all.len() && (next == input.n || all[to].span.start < limit) {
-            to += 1;
-        }
-        gap(input, &mut all[from..to], next);
-        for (i, c) in all.iter_mut().enumerate().take(to).skip(from) {
-            let (content, first) = match c.content {
-                CommentContent::Pure => (CommentContent::PureNotApplied, true),
-                CommentContent::NoSideEffects => (CommentContent::NoSideEffectsNotApplied, false),
-                _ => continue,
-            };
-            c.content = content;
-            if marks.list.last().is_none_or(|m| m.token != next as u32) {
-                marks.list.push(Mark { token: next as u32, ..Mark::default() });
+    let (kinds, spans) = (input.kinds.as_ptr(), input.spans.as_ptr());
+    // The first token behind the comment at hand, and the first comment in front of it.
+    let (mut next, mut gap) = (usize::MAX, 0);
+    // Whether the line on which the last token ends goes on.
+    let mut open = 0;
+    for (i, c) in found.iter().enumerate() {
+        // SAFETY: there is room for all of them, and comments are plain data. `next` is at most `n`, where an empty span and `Eof` stand, and there is a
+        // semicolon in front of the first token.
+        unsafe {
+            let to = all.as_mut_ptr().add(i);
+            std::ptr::copy_nonoverlapping(c, to, 1);
+            let last = next;
+            next = ahead(input, if last == usize::MAX { 0 } else { last }, c.span.start);
+            let more = (next == last) as u8;
+            gap = if next == last { gap } else { i };
+            let (left, right) = (ROLES[*kinds.sub(1).add(next) as usize], ROLES[*kinds.add(next) as usize]);
+            let line = (LINES >> c.kind as u32) as u8;
+            let stays = (STAYS >> c.content as u32) as u8;
+            let (preceded, followed) = (c.newlines.bits(), c.newlines.bits() >> 1);
+            open = open & more | (next > 0) as u8 & !preceded & !more;
+            // The last comment on the line belongs to what stands in front of it,
+            let ends = open & !stays & (line & !(left >> 1) | !line & followed) & 1;
+            open &= !(line | followed);
+            // and one in the middle of a line that stands inside of an expression does so as well.
+            let mut trailing = ends;
+            if (left | right >> 2) & !(ends | preceded | stays) & 1 != 0 {
+                trailing = goes_on(input, next) as u8;
             }
-            let m = marks.list.last_mut().unwrap();
-            let range = if first { &mut m.pure } else { &mut m.no_side_effects };
-            if range.1 == 0 {
-                range.0 = i as u32;
+            // The token in front ends right before the start of this one in memory.
+            (*to).position = if trailing != 0 { CommentPosition::Trailing } else { CommentPosition::Leading };
+            (*to).attached_to = *spans.cast::<u32>().add(2 * next).sub(trailing as usize);
+            // It takes the others on its line with it.
+            if ends & more != 0 {
+                for c in std::slice::from_raw_parts_mut(all.as_mut_ptr().add(gap), i - gap) {
+                    c.position = CommentPosition::Trailing;
+                    c.attached_to = (*to).attached_to;
+                }
             }
-            range.1 = i as u32 + 1;
+            if c.content as u8 & !2 == CommentContent::Pure as u8 {
+                marks.add(&mut *to, i, next);
+            }
         }
-        from = to;
     }
+    // SAFETY: all of them are there.
+    unsafe { all.set_len(found.len()) };
     all
 }
 
 /// The first token from `i` on that starts at `place` or behind it, where no token is.
 #[inline(always)]
-fn ahead(input: &Input, mut i: usize, place: u32) -> usize {
+unsafe fn ahead(input: &Input, mut i: usize, place: u32) -> usize {
     use core::arch::x86_64::*;
-    // As numbers of 64 bits spans are in order, and the end counts most.
-    // SAFETY: eight spans at the end of the text follow the last one.
-    unsafe {
-        let p = input.spans.as_ptr().cast::<__m256i>();
-        let limit = _mm256_set1_epi64x(((place as u64) << 32 | 0xFFFF_FFFF) as i64);
-        let behind = |i: usize| _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(_mm256_loadu_si256(p.byte_add(8 * i)), limit))) as u32;
-        let most = i + 256;
-        loop {
-            let m = behind(i) | behind(i + 4) << 4;
-            if m != 0 {
-                return (i + m.trailing_zeros() as usize).min(input.n);
-            }
-            i += 8;
-            if i >= most {
-                return far(input, i, place);
-            }
+    let (n, spans) = (input.n, input.spans.as_ptr());
+    if n < 24 || place > i32::MAX as u32 - 1 {
+        return far(input, i, place);
+    }
+    let most = i + 2048;
+    while i + 32 <= n && (*spans.add(i + 32)).start <= place {
+        i += 32;
+        if i >= most {
+            return far(input, i, place);
         }
     }
+    // Eight empty spans at the end of the text follow the last one. A token in front of the comment starts and ends before `place + 1`.
+    let i = i.min(n - 24);
+    let limit = _mm256_set1_epi32(place as i32 + 1);
+    let in_front = |k: usize| _mm256_cmpgt_epi32(limit, _mm256_loadu_si256(spans.add(i + 4 * k).cast()));
+    let two = |k: usize| _mm256_packs_epi32(in_front(k), in_front(k + 1));
+    let four = |k: usize| _mm256_movemask_epi8(_mm256_packs_epi16(two(k), two(k + 2))) as u32 as u64;
+    i + ((four(0) | four(4) << 32).count_ones() / 2) as usize
 }
 #[cold]
 #[inline(never)]
@@ -201,49 +271,4 @@ fn far(input: &Input, i: usize, place: u32) -> usize {
         return input.n;
     }
     i + input.spans[i..input.n].partition_point(|s| s.start < place)
-}
-
-/// The comments between tokens `next - 1` and `next`.
-fn gap(input: &Input, comments: &mut [Comment], next: usize) {
-    let (before, end) = if next == 0 { (Eof, 0) } else { (input.kinds[next - 1], input.spans[next - 1].end) };
-    let trailing = |c: &mut [Comment]| {
-        for c in c {
-            c.position = CommentPosition::Trailing;
-            c.attached_to = end;
-        }
-    };
-    let mut line_ended = comments[0].preceded_by_newline() || next == 0;
-    let mut waiting = 0;
-    for i in 0..comments.len() {
-        let c = &comments[i];
-        let mine = if c.is_line() {
-            !line_ended && !stays(c) && !matches!(before, Eq | LParen | Colon)
-        } else if c.followed_by_newline() {
-            !line_ended && !stays(c)
-        } else {
-            continue;
-        };
-        line_ended = true;
-        if mine {
-            trailing(&mut comments[waiting..=i]);
-            waiting = i + 1;
-        }
-    }
-    let (kind, start) = (input.kinds[next], input.spans[next].start);
-    let word = |i: usize| &input.text[input.spans[i].start as usize..input.spans[i].end as usize];
-    let backwards = next > 0
-        && (next == input.n
-            || ends_expression(before)
-                // `<a b/* */in>`: also the name of an attribute
-                && (continues_expression(kind) || matches!(kind, Ident | IdentEscaped) && matches!(word(next), "in" | "instanceof"))
-                && !(matches!(before, Ident | IdentEscaped) && is_reserved(word(next - 1))));
-    for c in &mut comments[waiting..] {
-        if !c.preceded_by_newline() && !stays(c) && backwards {
-            c.position = CommentPosition::Trailing;
-            c.attached_to = end;
-        } else {
-            c.position = CommentPosition::Leading;
-            c.attached_to = start;
-        }
-    }
 }

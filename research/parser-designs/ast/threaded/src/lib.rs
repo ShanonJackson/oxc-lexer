@@ -3,7 +3,7 @@
 //! See `engine.rs`. Guaranteed tail calls and the calling convention `preserve_none` are both unstable: `RUSTC_BOOTSTRAP=1`.
 #![recursion_limit = "256"]
 #![allow(unsafe_op_in_unsafe_fn, unused_unsafe, non_upper_case_globals, private_interfaces, incomplete_features, unused_doc_comments, clippy::missing_safety_doc)]
-#![feature(explicit_tail_calls, rust_preserve_none_cc)]
+#![feature(explicit_tail_calls, rust_cold_cc, rust_preserve_none_cc)]
 mod declarations;
 mod engine;
 mod jsx;
@@ -11,18 +11,35 @@ mod lists;
 mod rare;
 mod simd;
 mod types;
+mod window;
 
 use ast_common::comments::{Marks, comments};
 use ast_common::kinds::{Hashbang, KwAwait, TemplateHead, TemplateMiddle, TemplateNoSub, TemplateTail};
 use ast_common::leaves::{Leaves, most};
 use ast_common::program::program;
-use ast_common::raw::{Val, arena};
+use ast_common::raw::arena;
 use ast_common::{Design, Input};
-use engine::{AMBIENT, ANY, AWAIT_CTX, AWAITS, Core, FRONT, MODULE, NO, RETURN_CTX, UNDECIDED, VALUES};
+use engine::{AHEAD, AMBIENT, ANY, AWAIT_CTX, AWAITS, Core, FRONT, MODULE, NO, RETURN_CTX, RING, ROOM, Turned, UNDECIDED, VALUES};
 use oxc_allocator::Vec as AVec;
-use oxc_ast::ast::{Directive, Program, Statement};
+use oxc_ast::ast::{CommentContent, Directive, Program, Statement};
 use oxc_span::SourceType;
 use std::alloc::Layout;
+use window::Window;
+
+/// What each part of the work takes, for the program that looks at that: comments, room, leaves, lanes, engine, end.
+#[cfg(feature = "clock")]
+pub static mut CLOCK: [u64; 8] = [0; 8];
+/// What the engine has spent on leaves and classes, which is not its own work
+#[cfg(feature = "clock")]
+pub static mut INSIDE: u64 = 0;
+macro_rules! lap { ($t:ident, $i:literal) => {
+    #[cfg(feature = "clock")]
+    {
+        let now = core::arch::x86_64::_rdtsc();
+        CLOCK[$i] += now - $t;
+        $t = now;
+    }
+}; }
 
 /// The most bytes that nodes take for each token, those of leaves not counted: `a(){}` is a method, a function, its parameters and its body.
 const NODES: usize = 256;
@@ -36,7 +53,12 @@ pub struct Threaded {
     marks: Marks,
     illegal: Vec<u32>,
     tagged: Vec<u32>,
+    applied: Vec<((u32, u32), CommentContent)>,
     vain: Vec<(u32, u32)>,
+    turns: Vec<Turned>,
+    known: Vec<u32>,
+    /// The lanes of long programs
+    window: Window,
 }
 
 /// How much of the processor's stack a program may use. Of the grammar only types, patterns, JSX and what is rare need it.
@@ -73,7 +95,7 @@ impl Threaded {
     unsafe fn tree<'a>(&mut self, input: &Input<'a, '_>, script: bool) -> (Result<Program<'a>, usize>, u32) {
         let n = input.n;
         // The classes lie in front of the values and take two bytes each.
-        if 2 * (n + 64) > VALUES {
+        if 2 * (n + 3 * RING) > VALUES {
             return (Err(n), 0);
         }
         let source_type = input.source_type;
@@ -90,37 +112,33 @@ impl Threaded {
         if input.dts() {
             ctx |= AMBIENT;
         }
-        let core = at_least(&mut self.lanes, (FRONT + VALUES) / 8 + n + 128).cast::<Core>();
+        #[cfg(feature = "clock")]
+        let mut t = core::arch::x86_64::_rdtsc();
+        let window = if cfg!(not(feature = "plain")) && (n + 128 > RING || self.window.is_there()) { self.window.room(n) } else { None };
+        let room = if window.is_some() || cfg!(feature = "checks") { ROOM } else { usize::MAX };
+        let core = window.unwrap_or_else(|| at_least(&mut self.lanes, (FRONT + VALUES) / 8 + n + 128).cast()).cast::<Core>();
         let base = core.cast::<u8>().add(FRONT);
-        let stack = at_least(&mut self.stack, 24 * (n + 64));
+        // The lists of at least four entries that `spread` takes begin in front of it.
+        let stack = at_least(&mut self.stack, 24 * (n + 64) + 8).add(8);
+        lap!(t, 0);
         let mut comments = comments(input, &mut self.marks);
-        let memory = input.allocator.alloc_layout(Layout::from_size_align_unchecked(most(input) + NODES * (n + 16), 64)).as_ptr();
+        lap!(t, 1);
+        // The leaves go up from the middle of the block, everything else goes down from there.
+        let nodes = NODES * (n + 16);
+        let memory = input.allocator.alloc_layout(Layout::from_size_align_unchecked(nodes + most(input), 64)).as_ptr().add(nodes);
 
-        let val = base.add(VALUES).cast::<Val>();
-        let mut leaves = Leaves::new(input, val, memory, std::mem::take(&mut self.illegal));
-        leaves.all(input);
-        // Behind the last token the engine looks at the values of a few more, which have to be those of no operand.
-        for i in 0..16 {
-            *val.add(n.next_multiple_of(64) + i) = *val.sub(1);
-            if n + i < n.next_multiple_of(64) {
-                *val.add(n + i) = *val.sub(1);
-            }
-        }
-        engine::shift(val.sub(2).cast(), n.next_multiple_of(64) + 18);
+        let mut leaves = Leaves::new(input, base.add(VALUES).cast(), memory, std::mem::take(&mut self.illegal));
         let kinds = input.kinds.as_ptr();
         let ts = input.ts();
-        if ts {
-            engine::lanes::<true>(kinds, base.cast(), n);
-        } else {
-            engine::lanes::<false>(kinds, base.cast(), n);
-        }
-        for m in &self.marks.list {
-            *base.cast::<u16>().add(m.token as usize) = (engine::c::MARK | engine::SELF) as u16 | 1 << 8;
-        }
         let lost = stack.add(16 * (n + 64));
         *lost = 0;
         self.tagged.clear();
+        self.applied.clear();
         self.vain.clear();
+        self.turns.clear();
+        self.known.clear();
+        // What stands for the end behind an error
+        *base.cast::<u16>().sub(1) = engine::END;
         core.write(Core {
             k: kinds,
             arena: arena(input.allocator),
@@ -147,7 +165,7 @@ impl Threaded {
             covers: 0,
             cover: 0,
             err: NO,
-            bump: leaves.bump,
+            bump: memory,
             top: stack,
             end: stack,
             lost: lost.add(2),
@@ -155,14 +173,41 @@ impl Threaded {
             marks: &raw mut self.marks,
             comments: comments.as_mut_ptr(),
             comment_count: comments.len(),
-            escapes: !leaves.illegal.is_empty(),
+            escapes: true,
             tagged: &raw mut self.tagged,
+            applied: &raw mut self.applied,
             vain: &raw mut self.vain,
             reached: 0,
             floor: engine::address().saturating_sub(STACK),
+            ready: 0,
+            made: 0,
+            leaves: &raw mut leaves,
+            input: (&raw const *input).cast(),
+            next_mark: 0,
+            low: 0,
+            room,
+            far: 0,
+            turns: &raw mut self.turns,
+            known: &raw mut self.known,
         });
+        lap!(t, 2);
+        (*core).prepare(AHEAD);
+        // If the leaves are not all there yet, there can be more of these.
+        (*core).escapes = n > AHEAD || !leaves.illegal.is_empty();
         let first = (*kinds == Hashbang) as usize;
+        #[cfg(feature = "clock")]
+        {
+            t = core::arch::x86_64::_rdtsc();
+            INSIDE = 0;
+        }
         engine::run(core, first, stack);
+        lap!(t, 6);
+        #[cfg(feature = "checks")]
+        assert!(leaves.bump as usize + 256 <= memory as usize + most(input), "the leaves take more than has been counted");
+        #[cfg(feature = "clock")]
+        {
+            CLOCK[6] -= INSIDE;
+        }
         let s = &mut *core;
         if undecided && s.err == NO && s.has_module(stack) {
             s.found |= MODULE;
@@ -198,7 +243,9 @@ impl Threaded {
         // SAFETY: both are vectors in the arena of this allocator.
         let directives = lists.as_ptr().cast::<AVec<'a, Directive<'a>>>().read();
         let body = lists.as_ptr().add(3).cast::<AVec<'a, Statement<'a>>>().read();
-        (Ok(program(input, comments, directives, body)), found)
+        let program = program(input, comments, directives, body);
+        lap!(t, 7);
+        (Ok(program), found)
     }
 }
 /// The token that starts the template which token `i` is a part of.

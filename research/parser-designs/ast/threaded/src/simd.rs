@@ -23,10 +23,6 @@ pub unsafe fn ld(p: *const u8) -> V {
     _mm256_loadu_si256(p.cast())
 }
 #[inline(always)]
-pub unsafe fn sv(p: *mut u8, v: V) {
-    _mm256_storeu_si256(p.cast(), v)
-}
-#[inline(always)]
 pub fn b(x: u8) -> V {
     unsafe { _mm256_set1_epi8(x as i8) }
 }

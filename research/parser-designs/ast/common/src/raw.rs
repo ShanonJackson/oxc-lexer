@@ -12,7 +12,20 @@ use std::cell::Cell;
 use std::mem::{offset_of, size_of, transmute};
 use std::ptr::NonNull;
 
-/// A node as the place that holds it sees it: the number of the variant in the lowest byte, the address above it.
+/// How far to the left the address in a `Val` is.
+pub const SHIFT: u32 = 16;
+/// The nodes of a large program go to memory that is in no cache, and what the processor fetches ahead by itself ends with each page. So whoever writes many
+/// nodes one after the other asks for the memory himself, so many bytes before he gets there. The distance hardly matters, from 512 up to 4096.
+pub const SOON: usize = 1024;
+/// The bytes around `at` will be written soon. It need not be an address that anything is at.
+#[inline(always)]
+pub fn soon(at: *const u8) {
+    // SAFETY: this is a hint, which cannot fail.
+    unsafe { core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_ET0 }>(at.cast()) }
+}
+
+/// A node as the place that holds it sees it: the number of the variant in the lowest byte, the address above it. The byte between them is 0 here; a parser
+/// can use it for its own.
 ///
 /// Addresses of a process have 47 bits on x86-64, so that this fits. To write one into a node takes two stores and a shift.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,7 +34,7 @@ pub struct Val(pub u64);
 impl Val {
     #[inline(always)]
     pub fn new(tag: u8, node: *const u8) -> Self {
-        Val((node as u64) << 8 | tag as u64)
+        Val((node as u64) << SHIFT | tag as u64)
     }
     #[inline(always)]
     pub fn tag(self) -> u8 {
@@ -29,7 +42,7 @@ impl Val {
     }
     #[inline(always)]
     pub fn node(self) -> *mut u8 {
-        (self.0 >> 8) as *mut u8
+        (self.0 >> SHIFT) as *mut u8
     }
     /// The same node in another enum.
     #[inline(always)]
@@ -44,17 +57,17 @@ impl Val {
     #[inline(always)]
     pub unsafe fn write(self, to: *mut u8) {
         *to.cast::<u64>() = self.0;
-        *to.cast::<u64>().add(1) = self.0 >> 8;
+        *to.cast::<u64>().add(1) = self.0 >> SHIFT;
     }
     #[inline(always)]
     pub unsafe fn read(from: *const u8) -> Self {
-        Val(*from.cast::<u64>().add(1) << 8 | *from as u64)
+        Val(*from.cast::<u64>().add(1) << SHIFT | *from as u64)
     }
     /// As the enum `T` that the tag belongs to.
     #[inline(always)]
     pub unsafe fn get<T>(self) -> T {
         const { assert!(size_of::<T>() == 16) };
-        let words = [self.0, self.0 >> 8];
+        let words = [self.0, self.0 >> SHIFT];
         words.as_ptr().cast::<T>().read()
     }
     #[inline(always)]

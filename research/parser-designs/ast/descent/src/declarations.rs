@@ -53,9 +53,14 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
                     | matches!(next, KwModule | KwGlobal | KwAsync | KwImport)
                     && !self.nl(p + 1) =>
             {
-                let (v, q) = self.statement(p + 1, ctx | AMBIENT);
-                if self.failed() {
-                    return (v, q);
+                // `/* @__NO_SIDE_EFFECTS__ */` counts in front of `declare` and not behind it.
+                if self.is_marked(p + 1) {
+                    self.unmark(p + 1);
+                }
+                let own = matches!(next, KwAbstract | KwType | KwInterface | KwNamespace | KwModule | KwGlobal);
+                let (v, q) = if own { self.typescript_statement(p + 1, ctx | AMBIENT) } else { self.statement(p + 1, ctx | AMBIENT) };
+                if q == 0 || self.failed() {
+                    return self.refuse(p + 1);
                 }
                 // Not the names `type`, `let` and so on, and `import` only with a `=`.
                 match declare_flag(v.tag()) {
@@ -64,6 +69,9 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
                     None => return self.refuse(p + 1),
                 }
                 *v.node().cast::<u32>() = self.start(p);
+                if self.is_marked(p) {
+                    self.apply_to_statement(p, v);
+                }
                 (v, q)
             }
             _ => (self.nothing(), 0),
@@ -100,7 +108,11 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         if self.k(q) == Lt {
             (types, q) = self.type_parameters(q, ctx, VARIANCE_ALLOWED);
         }
-        if self.k(q) == KwExtends { q = self.heritage(q + 1, ctx, node.add(56)) } else { self.empty(node.add(56)) }
+        if self.k(q) == KwExtends {
+            q = self.heritage(q + 1, ctx, node.add(56))
+        } else {
+            self.empty(node.add(56))
+        }
         let (body, q) = self.type_members(q, ctx);
         self.head(node, p, q, id(p, 2), NO_SCOPE);
         *node.cast::<*const u8>().add(6) = types;
@@ -121,7 +133,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         self.name_at(node.add(16), name, 0);
         let open = name + 1;
         let mut q = self.expect(open, LBrace);
-        let ctx = fresh(ctx) & !(AWAIT | YIELD);
+        let ctx = fresh(ctx) & !(AWAIT | YIELD | UNDECIDED);
         let base = self.top;
         while !matches!(self.k(q), RBrace | Eof) {
             let start = q;
@@ -150,7 +162,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             self.top = self.top.add(MEMBER);
             let mut value = Val(NONE_EXPRESSION as u64);
             if self.k(q) == Eq {
-                (value, q) = self.binary(q + 1, COMMA, ctx);
+                (value, q) = self.binary(q + 1, ctx);
             }
             self.head(entry, start, q, id(start, 3), 0);
             key.write(entry.add(16));
@@ -161,7 +173,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             q += 1;
         }
         let q = self.expect(q, RBrace);
-        self.structs(base, MEMBER, node.add(48 + 16));
+        self.structs::<MEMBER>(base, node.add(48 + 16));
         self.head(node.add(48), open.min(self.n), q, id(open, 2), NO_SCOPE);
         self.head(node, p, q, id(word, 2), constant as u32);
         (Val::new(ENUM, node), q)
@@ -169,7 +181,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
 
     /// `namespace a.b { .. }` with the name `a` at `name`; `namespace` and `module` mean the same.
     unsafe fn namespace(&mut self, p: usize, name: usize, kind: TSNamespaceDeclarationKind, ctx: u32) -> (Val, usize) {
-        if self.full() {
+        if self.full(p) {
             return self.refuse(p);
         }
         let own = if p < name { self.name_as(name, 0) } else { self.inner_name(name) };
@@ -208,13 +220,17 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let x = TSExternalModuleDeclaration::new(self.span_to(p, q), name, attributes, body, false, &self.with(id(p, 2)));
         (self.put(EXTERNAL_MODULE, x), q)
     }
-    /// The body of a namespace or module, where `import` and `export` are allowed again.
+    /// The body of a namespace or module, where `import` and `export` are allowed again. `await` is what it is around the declaration.
     unsafe fn module_block(&mut self, open: usize, ctx: u32) -> (TSModuleBlock<'a>, usize) {
-        let ctx = ctx & !(AWAIT | YIELD | ALONE | FUNCTION_TOO | UNDECIDED) | OUTER;
+        let ctx = ctx & !(YIELD | ALONE | FUNCTION_TOO | UNDECIDED) | OUTER;
         let mut directives = MaybeUninit::<AVec<'a, Directive<'a>>>::uninit();
         let mut q = self.expect(open, LBrace);
         let base = self.top;
-        if self.k(q) == String { q = self.directives(q, ctx, directives.as_mut_ptr().cast()) } else { self.empty(directives.as_mut_ptr().cast()) }
+        if self.k(q) == String {
+            q = self.directives(q, ctx, directives.as_mut_ptr().cast())
+        } else {
+            self.empty(directives.as_mut_ptr().cast())
+        }
         q = self.statements(q, ctx);
         q = self.expect(q, RBrace);
         let body = self.vec(base);

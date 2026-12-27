@@ -9,8 +9,8 @@ use crate::nodes::*;
 use crate::tables::*;
 use ast_common::raw::Val;
 use core::arch::x86_64::_bzhi_u64;
-use joined::lean::Nodes;
-use joined::roles::*;
+use lanes::lean::Nodes;
+use lanes::roles::*;
 
 /// Where the expression is that an operator of level `$level` takes as its left side: the outermost one whose operator holds at least as tightly, or the
 /// last operand.
@@ -19,18 +19,19 @@ macro_rules! left_side { ($z:ident, $level:expr) => {{
     let open = $z.pending >> level;
     if open != 0 { *(&raw const frame!($z).slots).cast::<*mut u8>().add(level + open.trailing_zeros() as usize) } else { $z.hole }
 }}; }
-/// What is at `$at` belongs to an operator that holds more tightly than all others, except for the one that has it.
-macro_rules! tight { ($z:ident, $at:expr) => {{
+/// At `$at` stands an operator that is right associative, or a prefix: the outermost one of this level counts.
+macro_rules! tight { ($z:ident, $level:expr, $at:expr) => {{
     let at = $at;
-    if $z.pending >> 14 & 1 == 0 {
-        frame!($z).slots[14] = at;
+    if $z.pending >> $level & 1 == 0 {
+        frame!($z).slots[$level] = at;
     }
-    $z.pending |= 1 << 14;
+    $z.pending |= 1 << $level;
 }}; }
 
 step!(
 /// `a + b`, `a && b`
 binary(z) {
+    let then = ahead!(z, z.tab);
     let o = INFIX[kind!(z, z.i) as usize];
     if unlikely(o & RARE != 0) {
         go!(z, binary_rare)
@@ -47,27 +48,29 @@ binary(z) {
     z.pending = _bzhi_u64(z.pending, level) | 1 << level;
     z.hole = n.add(32);
     ends_with!(z, n, 40);
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `a ** b`, `a in b`, `#a in b`
 binary_rare(z) {
+    let then = ahead!(z, z.tab);
     let x = operand!(z);
     let o = INFIX[kind!(z, z.i) as usize];
     let level = o & 15;
     let i = z.i;
     if level == 14 {
-        // `a ** b ** c`: what stands on the left is the last operand alone.
-        let at = z.hole;
+        // `a ** b ** c`: what stands on the left is the last operand alone, or `++b`.
+        let at = if z.pending >> PREFIXED & 1 != 0 { frame!(z).slots[PREFIXED] } else { z.hole };
+        z.pending &= !(1 << PREFIXED);
         let n = alloc!(z, 48);
         set_start(n, start(node_at(at)));
         set_id(n, id(i, 2), o >> 16);
         copy16(n.add(16), at);
         put_new(at, BINARY, n);
-        tight!(z, at);
+        tight!(z, 14, at);
         z.hole = n.add(32);
         ends_with!(z, n, 40);
-        next!(z)
+        next!(z, then)
     }
     let private = x.tag() == IDENTIFIER && kind!(z, i - 1) | 16 == kinds::PrivateIdentEscaped;
     let at = left_side!(z, level);
@@ -88,11 +91,12 @@ binary_rare(z) {
     }
     frame!(z).slots[level as usize] = at;
     z.pending = _bzhi_u64(z.pending, level) | 1 << level;
-    next!(z)
+    next!(z, then)
 });
 
 /// An assignment to `$x`, whose target is `$left`.
 macro_rules! assignment { ($z:ident, $x:expr, $left:expr) => {{
+    let then = ahead!($z, $z.tab);
     let n = alloc!($z, 48);
     set_start(n, $x.start());
     set_id(n, id($z.i, 2), OPERATOR[kind!($z, $z.i) as usize] as u32);
@@ -101,7 +105,7 @@ macro_rules! assignment { ($z:ident, $x:expr, $left:expr) => {{
     $z.hole = n.add(32);
     $z.pending &= SEQUENCE;
     ends_with!($z, n, 40);
-    next!($z)
+    next!($z, then)
 }}; }
 /// An expression as the target of an assignment, except for parentheses: names are variant 0.
 #[inline(always)]
@@ -133,6 +137,7 @@ assign_to_group(z) {
 step!(
 /// The `?` of `a ? b : c`
 question(z) {
+    let then = ahead!(z, z.tab);
     operand!(z);
     let open = z.pending & !SEQUENCE;
     let at = if open != 0 { *(&raw const frame!(z).slots).cast::<*mut u8>().add(open.trailing_zeros() as usize) } else { z.hole };
@@ -146,17 +151,18 @@ question(z) {
     z.hole = n.add(32);
     z.pending &= SEQUENCE;
     ends_with!(z, n, 56);
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// The `:` of `a ? b : c`
 otherwise(z) {
+    let then = ahead!(z, z.tab);
     operand!(z);
     let n = frame!(z).conds;
     frame!(z).conds = node_at(n.add(48));
     z.hole = n.add(48);
     z.pending &= SEQUENCE;
-    next!(z)
+    next!(z, then)
 });
 
 /// Room for this many elements at first.
@@ -185,6 +191,7 @@ comma_in_template(z) {
     go!(z, next_comma)
 });
 step!(first_comma(z) {
+    let then = ahead!(z, z.tab);
     let root = frame!(z).root;
     let n = alloc!(z, 40 + 16 * COMMAS);
     set_start(n, start(node_at(root)));
@@ -197,9 +204,10 @@ step!(first_comma(z) {
     z.hole = n.add(56);
     z.pending = SEQUENCE;
     ends_with!(z, n, 64);
-    next!(z)
+    next!(z, then)
 });
 step!(next_comma(z) {
+    let then = ahead!(z, z.tab);
     let n = node_at(frame!(z).root);
     let words = *n.add(24).cast::<u64>();
     let len = words as u32 as usize;
@@ -212,7 +220,7 @@ step!(next_comma(z) {
     if len < REACH {
         ends_with!(z, n, 48 + 16 * len);
     }
-    next!(z)
+    next!(z, then)
 });
 step!(#[cold]
 more_commas(z) {
@@ -235,26 +243,28 @@ more_commas(z) {
 step!(
 /// `-a`, `typeof a`
 unary(z) {
+    let then = ahead!(z, z.tab);
     let at = z.hole;
     let n = alloc!(z, 32);
     set_start(n, start_of!(z, z.i));
     set_id(n, id(z.i, 2), OPERATOR[kind!(z, z.i) as usize] as u32);
     put_new(at, UNARY_EXPRESSION, n);
-    tight!(z, at);
+    tight!(z, 14, at);
     z.hole = n.add(16);
     ends_with!(z, n, 24);
-    next!(z)
+    next!(z, then)
 });
 step!(await_(z) {
+    let then = ahead!(z, z.tab);
     let at = z.hole;
     let n = alloc!(z, 32);
     set_start(n, start_of!(z, z.i));
     set_id(n, id(z.i, 2), 0);
     put_new(at, AWAIT_EXPRESSION, n);
-    tight!(z, at);
+    tight!(z, 14, at);
     z.hole = n.add(16);
     ends_with!(z, n, 24);
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `yield`, `yield a`, `yield* a`
@@ -265,11 +275,11 @@ yield_(z) {
     set_id(n, id(i, 2), (role!(z, i + 1) == YIELD_STAR) as u32);
     put_new(z.hole, YIELD_EXPRESSION, n);
     z.pending &= SEQUENCE;
-    if rest!(z).ast.end(i) == i + 1 {
+    if rest!(z).ast.level(i + 1) <= 2 {
         // Nothing follows. It is complete, and what stands in front of the next event has nowhere to go.
         *n.add(16).cast::<u64>() = NONE_EXPRESSION as u64;
         set_end(n, end_of!(z, i));
-        *z.val.add(i) = Val::new(0, n);
+        val!(z, i) = Val::new(0, n);
         z.hole = scratch!(z);
     } else {
         z.hole = n.add(16);
@@ -280,46 +290,49 @@ yield_(z) {
 step!(
 /// `++a`
 prefix(z) {
+    let then = ahead!(z, z.tab);
     let (i, at) = (z.i, z.hole);
     let n = alloc!(z, 32);
     set_start(n, start_of!(z, i));
     set_id(n, id(i, 2), OPERATOR[kind!(z, i) as usize] as u32 | 1 << 8);
     put_new(at, UPDATE, n);
-    tight!(z, at);
+    tight!(z, PREFIXED, at);
     z.hole = n.add(16);
     ends_with!(z, n, 24);
     // Members have the same number as targets, a name alone has not.
     if !matches!(kind!(z, i + 2), kinds::Dot | kinds::LBracket | kinds::LParen) {
-        let x = z.val.add(i + 1);
-        *x = target(*x);
+        val!(z, i + 1) = target(val!(z, i + 1));
     }
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `a++`
 postfix(z) {
+    let then = ahead!(z, z.tab);
     let (i, x) = (z.i, x!(z));
     let n = alloc!(z, 32);
     set8(n, x.start() as u64 | (end_of!(z, i) as u64) << 32);
     set_id(n, id(i, 2), OPERATOR[kind!(z, i) as usize] as u32);
     put(n.add(16), target(strip(x)));
-    *z.val.add(i) = Val::new(UPDATE, n);
-    next!(z)
+    val!(z, i) = Val::new(UPDATE, n);
+    next!(z, then)
 });
 
 step!(group(z) {
+    let then = ahead!(z, GROUP_TABLE.as_ptr());
     let n = alloc!(z, 32);
     set_start(n, start_of!(z, z.i));
     set_id(n, id(z.i, 2), 0);
     push!(z, n, GROUP_TABLE);
     z.hole = n.add(16);
-    next!(z)
+    next!(z, then)
 });
 step!(group_close(z) {
+    let then = ahead!(z, frame!(z).tab);
     operand!(z);
     let n = frame!(z).node;
     set_end(n, end_of!(z, z.i));
-    *z.val.add(z.i) = Val::new(PARENTHESIZED, n);
+    val!(z, z.i) = Val::new(PARENTHESIZED, n);
     // A function in parentheses is probably called at once.
     let tag = *n.add(16);
     if tag == ARROW_FUNCTION {
@@ -328,11 +341,12 @@ step!(group_close(z) {
         *node_at(n.add(16)).add(93) = 1;
     }
     pop!(z);
-    next!(z)
+    next!(z, then)
 });
 
 /// `a(`, `a?.(`
 macro_rules! call { ($z:ident, $x:expr, $optional:literal) => {{
+    let then = ahead!($z, ARGUMENTS.as_ptr());
     let x = $x;
     let n = alloc!($z, 64);
     set_start(n, x.start());
@@ -342,30 +356,32 @@ macro_rules! call { ($z:ident, $x:expr, $optional:literal) => {{
     push!($z, n, ARGUMENTS);
     frame!($z).base = $z.top;
     element!($z);
-    next!($z)
+    next!($z, then)
 }}; }
 step!(call(z) { call!(z, x!(z), 0) });
-step!(optional_call(z) { call!(z, *z.val.add(z.i).sub(2), 1) });
+step!(optional_call(z) { call!(z, val!(z, z.i - 2), 1) });
 /// `$bytes` of elements on the stack, without the place that has been made for one that did not come
 macro_rules! elements { ($z:ident, $x:expr) => { listed!($z) - if nothing!($z, $x) { 16 } else { 0 } }; }
 step!(
 /// The `)` of a call, or of `new a()`
 arguments_close<const TAG: u8>(z) {
+    let then = ahead!(z, frame!(z).tab);
     let x = operand!(z);
     let n = frame!(z).node;
     let bytes = elements!(z, x);
     let base = frame!(z).base;
     list!(z, n.add(40), base, bytes, arguments_close::<TAG>);
     set_end(n, end_of!(z, z.i));
-    *z.val.add(z.i) = Val::new(TAG, n);
+    val!(z, z.i) = Val::new(TAG, n);
     z.top = base;
     pop!(z);
-    next!(z)
+    next!(z, then)
 });
 step!(arguments_separator(z) {
+    let then = ahead!(z, z.tab);
     operand!(z);
     element!(z);
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `new a`. The arguments may not come at all, and it takes the place of an operator then.
@@ -380,7 +396,7 @@ new(z) {
         end = rest!(z).ast.new_end(i) - 1;
         role!(z, end) == CLOSE && role!(z, rest!(z).ast.open(end)) == NEWARGS
     } {
-        frame!(z).token = i;
+        frame!(z).new = i;
         next!(z)
     }
     let at = z.hole;
@@ -390,22 +406,25 @@ new(z) {
     set8(n.add(32), 0);
     empty!(z, n.add(40));
     put_new(at, NEW_EXPRESSION, n);
-    tight!(z, at);
+    // For `/* @__PURE__ */`
+    val!(z, i) = Val::new(0, n);
+    tight!(z, PREFIXED, at);
     z.hole = n.add(16);
     ends_with!(z, n, 24);
     next!(z)
 });
 step!(new_arguments(z) {
+    let then = ahead!(z, NEW_ARGUMENTS.as_ptr());
     let x = x!(z);
     let n = alloc!(z, 64);
-    set_start(n, start_of!(z, frame!(z).token));
+    set_start(n, start_of!(z, frame!(z).new));
     set_id(n, id(z.i, 2), 0);
     put(n.add(16), x);
     set8(n.add(32), 0);
     push!(z, n, NEW_ARGUMENTS);
     frame!(z).base = z.top;
     element!(z);
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `import(a)`: takes the bracket as well.
@@ -417,7 +436,7 @@ import_call(z) {
     *n.add(32).cast::<u64>() = NONE_EXPRESSION as u64;
     push!(z, n, IMPORT_ARGUMENTS);
     z.hole = n.add(16);
-    skip!(z, IMPORT_OPEN);
+    skip!(z, behind_bracket!(z), IMPORT_ARGUMENTS.as_ptr(), IMPORT_OPEN);
     next!(z)
 });
 step!(import_open(z) {
@@ -439,13 +458,14 @@ step!(import_close(z) {
     }
     let n = frame!(z).node;
     set_end(n, end_of!(z, z.i));
-    *z.val.add(z.i) = Val::new(IMPORT_EXPRESSION, n);
+    val!(z, z.i) = Val::new(IMPORT_EXPRESSION, n);
     pop!(z);
     next!(z)
 });
 
 /// `a[`, `a?.[`
 macro_rules! index { ($z:ident, $x:expr, $optional:literal) => {{
+    let then = ahead!($z, INDEX_TABLE.as_ptr());
     let x = $x;
     let n = alloc!($z, 48);
     set_start(n, x.start());
@@ -453,26 +473,27 @@ macro_rules! index { ($z:ident, $x:expr, $optional:literal) => {{
     put(n.add(16), x);
     push!($z, n, INDEX_TABLE);
     $z.hole = n.add(32);
-    next!($z)
+    next!($z, then)
 }}; }
 step!(index(z) { index!(z, x!(z), 0) });
-step!(optional_index(z) { index!(z, *z.val.add(z.i).sub(2), 1) });
+step!(optional_index(z) { index!(z, val!(z, z.i - 2), 1) });
 step!(index_close(z) {
+    let then = ahead!(z, frame!(z).tab);
     operand!(z);
     let n = frame!(z).node;
     set_end(n, end_of!(z, z.i));
-    *z.val.add(z.i) = Val::new(COMPUTED_MEMBER, n);
+    val!(z, z.i) = Val::new(COMPUTED_MEMBER, n);
     pop!(z);
-    next!(z)
+    next!(z, then)
 });
 
 /// The members from token `$j` on, which are complete but for the first object, start where that does.
 macro_rules! members { ($z:ident, $j:expr, $x:expr) => {{
     let (mut j, x): (usize, Val) = ($j, $x);
-    put((*$z.val.add(j)).node().add(16), x);
+    put(val!($z, j).node().add(16), x);
     let start = x.start();
     loop {
-        *(*$z.val.add(j)).node().cast::<u32>() = start;
+        *val!($z, j).node().cast::<u32>() = start;
         // The leaf pass itself gets it right from here on.
         if !matches!(role!($z, j + 1), DOT | QDOT) || role!($z, j + 2) != NAME || j + 2 >= rest!($z).made() {
             break;
@@ -483,8 +504,9 @@ macro_rules! members { ($z:ident, $j:expr, $x:expr) => {{
 step!(
 /// `.b` behind something that is no leaf. The leaf pass has made the member, but without its object.
 member(z) {
+    let then = ahead!(z, z.tab);
     members!(z, z.i + 1, x!(z));
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `new.target`, `import.meta`
@@ -494,7 +516,7 @@ meta(z) {
     set8(n, start_of!(z, i) as u64 | (end_of!(z, i + 2) as u64) << 32);
     set_id(n, id(i, 2), 0);
     let x = Val::new(if kind!(z, i) == kinds::KwNew { NEW_TARGET } else { IMPORT_META }, n);
-    *z.val.add(i + 2) = x;
+    val!(z, i + 2) = x;
     if matches!(role!(z, i + 3), DOT | QDOT) && role!(z, i + 4) == NAME && i + 4 < rest!(z).made() {
         members!(z, i + 4, x);
     }
@@ -503,17 +525,18 @@ meta(z) {
 step!(
 /// The end of `a?.b.c`
 chain_end(z) {
+    let then = ahead!(z, z.tab);
     let x = x!(z);
     let n = alloc!(z, 32);
     set8(n, x.start() as u64 | (end_of!(z, z.i - 1) as u64) << 32);
     set_id(n, id(z.i - 1, 2), 0);
     put(n.add(16), if x.tag() == CALL_EXPRESSION { x.with_tag(CHAIN_CALL) } else { x });
-    *z.val.add(z.i - 1) = Val::new(CHAIN, n);
-    next!(z)
+    val!(z, z.i - 1) = Val::new(CHAIN, n);
+    next!(z, then)
 });
 
 /// `[`, of an array or of an array pattern
-macro_rules! array { ($z:ident, $size:literal, $table:expr) => {{
+macro_rules! open_array { ($z:ident, $size:literal, $table:expr) => {{
     let n = alloc!($z, $size);
     set_start(n, start_of!($z, $z.i));
     set_id(n, id($z.i, 2), 0);
@@ -522,7 +545,7 @@ macro_rules! array { ($z:ident, $size:literal, $table:expr) => {{
     element!($z);
     n
 }}; }
-pub(crate) use array;
+pub(crate) use open_array;
 /// A comma where an element should be
 macro_rules! elision { ($z:ident) => {{
     let n = alloc!($z, 16);
@@ -532,39 +555,43 @@ macro_rules! elision { ($z:ident) => {{
 }}; }
 pub(crate) use elision;
 step!(array(z) {
-    array!(z, 40, ARRAY_TABLE);
-    next!(z)
+    let then = ahead!(z, ARRAY_TABLE.as_ptr());
+    open_array!(z, 40, ARRAY_TABLE);
+    next!(z, then)
 });
 step!(array_separator(z) {
+    let then = ahead!(z, z.tab);
     let x = operand!(z);
     if unlikely(nothing!(z, x)) {
         elision!(z);
     }
     element!(z);
-    next!(z)
+    next!(z, then)
 });
 step!(array_close(z) {
+    let then = ahead!(z, frame!(z).tab);
     let x = operand!(z);
     let n = frame!(z).node;
     let bytes = elements!(z, x);
     let base = frame!(z).base;
     list!(z, n.add(16), base, bytes, array_close);
     set_end(n, end_of!(z, z.i));
-    *z.val.add(z.i) = Val::new(ARRAY_EXPRESSION, n);
+    val!(z, z.i) = Val::new(ARRAY_EXPRESSION, n);
     z.top = base;
     pop!(z);
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `...a` in arguments and arrays
 spread(z) {
+    let then = ahead!(z, z.tab);
     let n = alloc!(z, 32);
     set_start(n, start_of!(z, z.i));
     set_id(n, id(z.i, 2), 0);
     put_new(z.hole, SPREAD_ELEMENT, n);
     z.hole = n.add(16);
     ends_with!(z, n, 24);
-    next!(z)
+    next!(z, then)
 });
 
 /// One more property of an object
@@ -574,17 +601,19 @@ macro_rules! property { ($z:ident, $tag:expr, $n:expr) => {{
 }}; }
 pub(crate) use property;
 step!(object(z) {
+    let then = ahead!(z, OBJECT_TABLE.as_ptr());
     let n = alloc!(z, 40);
     set_start(n, start_of!(z, z.i));
     set_id(n, id(z.i, 2), 0);
     push!(z, n, OBJECT_TABLE);
     frame!(z).base = z.top;
     z.hole = scratch!(z);
-    next!(z)
+    next!(z, then)
 });
 step!(
 /// `a:`
 property_value(z) {
+    let then = ahead!(z, z.tab);
     let x = x!(z);
     let key = KEYS[x.tag() as usize];
     if unlikely(key == 0) {
@@ -596,7 +625,7 @@ property_value(z) {
     put(p.add(16), x.with_tag(key));
     property!(z, PROPERTY, p);
     z.hole = p.add(32);
-    next!(z)
+    next!(z, then)
 });
 step!(#[cold]
 /// `[a]:`, `if:`
@@ -624,8 +653,9 @@ word(z) {
 step!(
 /// `a` in `{ a }`: the key is a copy of the value.
 shorthand(z) {
+    let then = ahead!(z, z.tab);
     let i = z.i;
-    let x = *z.val.add(i);
+    let x = val!(z, i);
     let p = alloc!(z, 48 + 32);
     let key = p.add(48);
     copy32(key, x.node());
@@ -635,24 +665,27 @@ shorthand(z) {
     put_new(p.add(16), NAME_KEY, key);
     property!(z, PROPERTY, p);
     z.hole = p.add(32);
-    next!(z)
+    next!(z, then)
 });
 step!(object_spread(z) {
+    let then = ahead!(z, z.tab);
     let n = alloc!(z, 32);
     set_start(n, start_of!(z, z.i));
     set_id(n, id(z.i, 2), 0);
     property!(z, PROPERTY_SPREAD, n);
     z.hole = n.add(16);
-    next!(z)
+    next!(z, then)
 });
 step!(object_separator(z) {
+    let then = ahead!(z, z.tab);
     operand!(z);
     set_end(node_at(z.top.sub(16)), end_of!(z, z.i - 1));
     z.hole = scratch!(z);
     z.pending = 0;
-    next!(z)
+    next!(z, then)
 });
 step!(object_close(z) {
+    let then = ahead!(z, frame!(z).tab);
     let x = operand!(z);
     let n = frame!(z).node;
     // Behind `{` or a comma no property ends.
@@ -662,10 +695,10 @@ step!(object_close(z) {
     let bytes = listed!(z);
     list!(z, n.add(16), base, bytes, object_close);
     set_end(n, end_of!(z, z.i));
-    *z.val.add(z.i) = Val::new(OBJECT_EXPRESSION, n);
+    val!(z, z.i) = Val::new(OBJECT_EXPRESSION, n);
     z.top = base;
     pop!(z);
-    next!(z)
+    next!(z, then)
 });
 /// The first token of the member whose key begins with token `$k`: in front of the key may stand `static`, `async`, `*`, `get` and `set`, whose roles are found
 /// nowhere else.
@@ -690,15 +723,16 @@ computed_key(z) {
     next!(z)
 });
 step!(key_close(z) {
+    let then = ahead!(z, frame!(z).tab);
     operand!(z);
-    *z.val.add(z.i) = Val::new(COMPUTED_KEY, frame!(z).node);
+    val!(z, z.i) = Val::new(COMPUTED_KEY, frame!(z).node);
     pop!(z);
-    next!(z)
+    next!(z, then)
 });
 
 /// The expressions and parts of a template lie side by side on the stack until its end is reached.
 macro_rules! part { ($z:ident) => {{
-    let part = (*$z.val.add($z.i)).node();
+    let part = val!($z, $z.i).node();
     $z.hole = $z.top;
     set8($z.top.add(16), part as u64);
     $z.top = $z.top.add(32);
@@ -730,9 +764,10 @@ tagged_template(z) {
     next!(z)
 });
 step!(template_middle(z) {
+    let then = ahead!(z, z.tab);
     operand!(z);
     part!(z);
-    next!(z)
+    next!(z, then)
 });
 step!(template_close<const TAGGED: bool>(z) {
     operand!(z);
@@ -750,7 +785,7 @@ step!(template_close<const TAGGED: bool>(z) {
         copy16(parts.add(48 * k + 32), part.add(32));
         k += 1;
     }
-    let part = (*z.val.add(z.i)).node();
+    let part = val!(z, z.i).node();
     copy32(parts.add(48 * k), part);
     copy16(parts.add(48 * k + 32), part.add(32));
     vector(n.add(16), parts, count + 1, cx!(z).arena);
@@ -759,9 +794,9 @@ step!(template_close<const TAGGED: bool>(z) {
     set_end(n, end);
     if TAGGED {
         set_end(n.sub(40), end);
-        *z.val.add(z.i) = Val::new(TAGGED_TEMPLATE, n.sub(40));
+        val!(z, z.i) = Val::new(TAGGED_TEMPLATE, n.sub(40));
     } else {
-        *z.val.add(z.i) = Val::new(TEMPLATE, n);
+        val!(z, z.i) = Val::new(TEMPLATE, n);
     }
     z.top = base;
     pop!(z);
@@ -770,15 +805,16 @@ step!(template_close<const TAGGED: bool>(z) {
 step!(
 /// a`b`
 tagged(z) {
+    let then = ahead!(z, z.tab);
     let (i, x) = (z.i, x!(z));
     let n = alloc!(z, 104);
     set8(n, x.start() as u64 | (end_of!(z, i) as u64) << 32);
     set_id(n, id(i, 2), 0);
     put(n.add(16), x);
     set8(n.add(32), 0);
-    let quasi = (*z.val.add(i)).node();
+    let quasi = val!(z, i).node();
     copy32(n.add(40), quasi);
     copy32(n.add(72), quasi.add(32));
-    *z.val.add(i) = Val::new(TAGGED_TEMPLATE, n);
-    next!(z)
+    val!(z, i) = Val::new(TAGGED_TEMPLATE, n);
+    next!(z, then)
 });

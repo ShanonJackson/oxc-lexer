@@ -10,7 +10,7 @@ use crate::modules::*;
 use crate::nodes::*;
 use crate::patterns::*;
 use crate::statements::*;
-use joined::roles::*;
+use lanes::roles::*;
 
 type Table = [F; 256];
 
@@ -101,8 +101,82 @@ const STATEMENT: Table = table(
 );
 /// Where a pattern can start
 const PATTERN: Table = table(FEW, &[(ARRAY_BIND, array_pattern::<false> as Step), (OBJECT_BIND, object_pattern::<false>)]);
-/// Where the target of an assignment stands in a pattern
-const TARGET: Table = EXPRESSION;
+/// For a pattern: a table for its elements, one for their default values and one for what follows `...`, in this order behind each other
+const fn pattern(tables: [Table; 3]) -> [F; 768] {
+    let mut t = [F(odd); 768];
+    let mut i = 0;
+    while i < 768 {
+        t[i] = tables[i / 256][i % 256];
+        i += 1;
+    }
+    t
+}
+pub static ARRAY_PATTERN_TABLE: [F; 768] = const {
+    pattern([
+        table(
+            PATTERN,
+            &[
+                (SEP, array_pattern_separator::<false, false> as Step),
+                (DEFAULT, default_value::<false>),
+                (REST, rest_element),
+                (CLOSE, array_pattern_close::<false, false>),
+            ],
+        ),
+        table(EXPRESSION, &[(SEP, array_pattern_separator::<false, true> as Step), (CLOSE, array_pattern_close::<false, true>)]),
+        table(PATTERN, &[(CLOSE, rest_close::<false, true> as Step)]),
+    ])
+};
+pub static ARRAY_TARGET_TABLE: [F; 768] = const {
+    pattern([
+        table(
+            EXPRESSION,
+            &[
+                (SEP, array_pattern_separator::<true, false> as Step),
+                (DEFAULT, default_value::<true>),
+                (REST, rest_element),
+                (CLOSE, array_pattern_close::<true, false>),
+            ],
+        ),
+        table(EXPRESSION, &[(SEP, array_pattern_separator::<true, true> as Step), (CLOSE, array_pattern_close::<true, true>)]),
+        table(EXPRESSION, &[(CLOSE, rest_close::<true, true> as Step)]),
+    ])
+};
+pub static OBJECT_PATTERN_TABLE: [F; 768] = const {
+    pattern([
+        table(
+            PATTERN,
+            &[
+                (SHORT_BIND, pattern_shorthand as Step),
+                (PROP_COLON, pattern_property::<false>),
+                (COMPUTED, pattern_key::<false>),
+                (SEP, object_pattern_separator::<false, false>),
+                (DEFAULT, default_value::<false>),
+                (REST, rest_element),
+                (CLOSE, object_pattern_close::<false, false>),
+            ],
+        ),
+        table(EXPRESSION, &[(SEP, object_pattern_separator::<false, true> as Step), (CLOSE, object_pattern_close::<false, true>)]),
+        table(PATTERN, &[(CLOSE, rest_close::<false, false> as Step)]),
+    ])
+};
+pub static OBJECT_TARGET_TABLE: [F; 768] = const {
+    pattern([
+        table(
+            EXPRESSION,
+            &[
+                (SHORT, target_shorthand as Step),
+                (PROP_COLON, pattern_property::<true>),
+                (COMPUTED, pattern_key::<true>),
+                (SEP, object_pattern_separator::<true, false>),
+                (DEFAULT, default_value::<true>),
+                (REST, rest_element),
+                (CLOSE, object_pattern_close::<true, false>),
+            ],
+        ),
+        table(EXPRESSION, &[(SEP, object_pattern_separator::<true, true> as Step), (CLOSE, object_pattern_close::<true, true>)]),
+        table(EXPRESSION, &[(CLOSE, rest_close::<true, false> as Step)]),
+    ])
+};
 
 tables! {
     // Expressions in brackets
@@ -113,8 +187,8 @@ tables! {
     IMPORT_OPEN = FEW { CALL import_open }
     IMPORT_ARGUMENTS = EXPRESSION { SEP import_separator, CLOSE import_close }
     ARRAY_TABLE = EXPRESSION { SEP array_separator, CLOSE array_close, SPREAD spread }
-    OBJECT_TABLE = EXPRESSION { PROP_COLON property_value, SHORT shorthand, SEP object_separator, CLOSE object_close, SPREAD object_spread, PARAMS object_method,
-        COMPUTED computed_key }
+    OBJECT_TABLE = EXPRESSION { PROP_COLON property_value, SHORT shorthand, SEP object_separator, CLOSE object_close, SPREAD object_spread,
+        PARAMS object_method, COMPUTED computed_key }
     KEY_TABLE = EXPRESSION { CLOSE key_close }
     TEMPLATE_TABLE = EXPRESSION { TPL_MID template_middle, TPL_TAIL template_close::<false>, SEQ comma_in_template }
     TAGGED_TABLE = EXPRESSION { TPL_MID template_middle, TPL_TAIL template_close::<true>, SEQ comma_in_template }
@@ -132,10 +206,10 @@ tables! {
     EXPRESSION_BODY = STATEMENT { CLOSE body_close::<EXPRESSED, true>, DONE body_close::<EXPRESSED, false> }
     METHOD_BODY = STATEMENT { CLOSE body_close::<METHOD, true>, DONE body_close::<METHOD, false> }
     CLASS_HEAD = EXPRESSION { CLASS_BODY class_body }
-    DECLARED_CLASS = FEW { PARAMS class_method, FIELD field_value, SEMI field_semicolon, ASI field_end, EMPTY pass, COMPUTED class_key, STATIC_BLOCK static_block,
-        CLOSE class_close::<true, true>, DONE class_close::<true, false> }
-    EXPRESSED_CLASS = FEW { PARAMS class_method, FIELD field_value, SEMI field_semicolon, ASI field_end, EMPTY pass, COMPUTED class_key, STATIC_BLOCK static_block,
-        CLOSE class_close::<false, true>, DONE class_close::<false, false> }
+    DECLARED_CLASS = FEW { PARAMS class_method, FIELD field_value, SEMI field_semicolon, ASI field_end, EMPTY pass, COMPUTED class_key,
+        STATIC_BLOCK static_block, CLOSE class_close::<true, true>, DONE class_close::<true, false> }
+    EXPRESSED_CLASS = FEW { PARAMS class_method, FIELD field_value, SEMI field_semicolon, ASI field_end, EMPTY pass, COMPUTED class_key,
+        STATIC_BLOCK static_block, CLOSE class_close::<false, true>, DONE class_close::<false, false> }
     FIELD_VALUE = EXPRESSION { SEMI field_value_semicolon, ASI field_value_end, CLOSE field_value_close }
     STATIC_STATEMENTS = STATEMENT { CLOSE static_block_close::<true>, DONE static_block_close::<false> }
 

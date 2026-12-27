@@ -68,11 +68,18 @@ impl Core {
     pub(crate) unsafe fn end(&self, i: usize) -> u32 {
         (*self.spans.add(i) >> 32) as u32
     }
+    /// Room for a node. Memory is taken from the end of the block: what is left over is in one piece with the rest of the arena, and the next file finds in
+    /// the cache what this one has used.
+    #[inline(always)]
+    pub(crate) unsafe fn take(&mut self, size: usize) -> *mut u8 {
+        self.bump = self.bump.sub(size);
+        ast_common::raw::soon(self.bump.wrapping_sub(ast_common::raw::SOON));
+        self.bump
+    }
     /// A node with everything that all of them have.
     #[inline(always)]
     pub(crate) unsafe fn make(&mut self, size: usize, start: u32, end: u32, id: u32, small: u32) -> *mut u8 {
-        let x = self.bump;
-        self.bump = x.add(size);
+        let x = self.take(size);
         w64(x, 0, start as u64 | (end as u64) << 32);
         w64(x, 8, id as u64 | (small as u64) << 32);
         x
@@ -100,9 +107,8 @@ impl Core {
     #[inline(always)]
     pub(crate) unsafe fn enums(&mut self, base: *mut u64, to: *mut u8) {
         let n = self.top.offset_from_unsigned(base);
-        let items = self.bump;
-        spread(base.add(1), items, n);
-        self.bump = items.add(16 * n);
+        spread(self.top, self.bump, n);
+        let items = self.take(16 * n);
         self.vector(to, items, n);
         self.top = base;
     }
@@ -110,9 +116,13 @@ impl Core {
     #[inline(always)]
     pub(crate) unsafe fn nodes(&mut self, base: *mut u64, words: usize, to: *mut u8) {
         let all = self.top.offset_from_unsigned(base);
-        let items = self.bump;
-        std::ptr::copy_nonoverlapping(base.add(1), items.cast::<u64>(), all);
-        self.bump = items.add(8 * all);
+        let items = self.take(8 * all);
+        // From the end on, 32 bytes at once: what is written in front of the nodes is free.
+        let (mut from, mut at) = (self.top.add(1).cast::<u8>(), items.add(8 * all));
+        while at > items {
+            (from, at) = (from.sub(32), at.sub(32));
+            copy32(from, at);
+        }
         self.vector(to, items, all / words);
         self.top = base;
     }
@@ -160,8 +170,7 @@ impl Core {
     /// Reserved words are no names, so that they have no node yet.
     #[inline(never)]
     unsafe fn keyword(&mut self, i: usize) -> u64 {
-        let at = self.bump;
-        self.bump = at.add(32);
+        let at = self.take(32);
         self.name(i, at)
     }
     pub(crate) unsafe fn name(&self, i: usize, at: *mut u8) -> u64 {
@@ -170,15 +179,6 @@ impl Core {
         w64(at, 8, id(i, 0) as u64);
         at.add(16).cast::<Name>().write(Name::from(text));
         entry(at, 0, t::IDENT)
-    }
-    /// A name once more, with an id of its own.
-    #[inline(always)]
-    unsafe fn copy(&mut self, v: u64, id: u32) -> u64 {
-        let x = self.bump;
-        self.bump = x.add(32);
-        copy32(node(v), x);
-        w64(x, 8, id as u64);
-        entry(x, 0, v as u8)
     }
 
     // ------------------------------------------------------------------------------------------ the engine, for the functions below
@@ -199,15 +199,6 @@ impl Core {
             &place::ONE
         };
         self.run(p, place, ctx, 0)
-    }
-    /// An expression, with commas.
-    #[inline]
-    pub(crate) unsafe fn all(&mut self, p: usize, ctx: u32) -> usize {
-        let w = self.info(p);
-        if ends(w as u8) && w as u8 != c::COMMA {
-            return p + (w >> 8) as usize - 1;
-        }
-        self.run(p, &place::ALL, ctx, 0)
     }
     /// An operand and what is attached to it.
     #[inline(never)]
@@ -300,15 +291,14 @@ impl Core {
         if likely(e != 0) {
             // `{a, b, c}`: the properties, then the names once more as their keys
             let n = (e - open) / 2;
-            let items = self.bump;
+            let items = self.take((48 + 32) * n);
             let mut key = items.add(48 * n);
             self.vector(x.add(16), items, n);
             for j in 0..n {
                 let i = open + 1 + 2 * j;
-                self.shorthand(items.add(48 * j), key, i, *self.val(i));
+                self.shorthand(items.add(48 * j), key, i, *self.near(i));
                 key = key.add(32);
             }
-            self.bump = key;
             w32(x, 4, self.end(e));
             return (e + 1, entry(x, 0, tag!(BindingPattern::ObjectPattern)));
         }
@@ -338,8 +328,7 @@ impl Core {
                     return self.nothing(p);
                 }
                 let v = *self.val(p);
-                let key = self.bump;
-                self.bump = key.add(32);
+                let key = self.take(32);
                 self.shorthand(m, key, p, v);
                 p += 1;
                 if self.kind(p) == Eq {
@@ -400,7 +389,8 @@ impl Core {
         if self.kind(q) != RBracket {
             return self.fail(q);
         }
-        self.set(q, *self.val(q - 1));
+        let v = *self.val(q - 1);
+        self.set(q, v);
         q + 1
     }
 
@@ -457,8 +447,7 @@ impl Core {
                     return self.fail(q);
                 }
                 q = self.one(q + 1, ctx | IN);
-                let e = self.bump;
-                self.bump = e.add(16);
+                let e = self.take(16);
                 put(self.val(q - 1), e);
                 value = e as u64;
             }
@@ -525,8 +514,7 @@ impl Core {
     }
     /// The function starts with token `first` and has the type parameters `types`; `inside`: the words that are no names in there.
     pub(crate) unsafe fn arrow_parameters(&mut self, first: usize, open: usize, types: u64, is_async: bool, inside: u32) -> usize {
-        let f = self.bump;
-        self.bump = f.add(48);
+        let f = self.take(48);
         let mut q = self.parameters(f, open, FormalParameterKind::ArrowFormalParameters as u32, inside | ANY | IN);
         let mut returns = 0;
         if self.ts && self.kind(q) == Colon {
@@ -574,7 +562,8 @@ impl Core {
     }
     #[inline(never)]
     pub(crate) unsafe fn simple_target(&mut self, p: usize, _ctx: u32) -> usize {
-        let x = self.simple(*self.val(p - 1));
+        let v = *self.val(p - 1);
+        let x = self.simple(v);
         if x == 0 {
             return self.fail(p);
         }
@@ -662,8 +651,7 @@ impl Core {
         if self.full() {
             return 0;
         }
-        let x = self.bump;
-        self.bump = x.add(48);
+        let x = self.take(48);
         copy32(from, x);
         w64(x, 32, *from.add(32).cast::<u64>());
         w64(x, 40, 0);
@@ -691,8 +679,7 @@ impl Core {
         if self.full() {
             return 0;
         }
-        let x = self.bump;
-        self.bump = x.add(48);
+        let x = self.take(48);
         copy32(from, x);
         w64(x, 32, *from.add(32).cast::<u64>());
         w64(x, 40, 0);
@@ -712,8 +699,7 @@ impl Core {
             let value = read(m.add(32));
             if *m.add(12) != 0 {
                 // `a` or `a = 1`
-                let y = self.bump;
-                self.bump = y.add(64);
+                let y = self.take(64);
                 w64(y, 0, *m.cast::<u64>());
                 w64(y, 8, *m.add(8).cast::<u32>() as u64);
                 if value as u8 == t::ASSIGN {
@@ -819,7 +805,25 @@ impl Core {
         self.applied(range, CommentContent::Pure);
     }
     unsafe fn applied(&mut self, range: (u32, u32), content: CommentContent) {
+        if (*self.comments.add(range.1 as usize - 1)).content != content {
+            (*self.applied).push((range, content));
+        }
         ast_common::comments::applied(std::slice::from_raw_parts_mut(self.comments, self.comment_count), range, content);
+    }
+    /// What an attempt has found out about comments is forgotten with it.
+    #[cold]
+    #[inline(never)]
+    pub(crate) unsafe fn take_back(&mut self, count: usize) {
+        while (*self.applied).len() > count {
+            let Some(((from, to), content)) = (*self.applied).pop() else { return };
+            let before = if content == CommentContent::Pure { CommentContent::PureNotApplied } else { CommentContent::NoSideEffectsNotApplied };
+            for i in from..to {
+                let c = &mut *self.comments.add(i as usize);
+                if c.content == content {
+                    c.content = before;
+                }
+            }
+        }
     }
     /// The function that `v` is, which has comments `/* @__NO_SIDE_EFFECTS__ */`. Nothing else can have them.
     unsafe fn pure_function(&mut self, v: u64, range: (u32, u32)) {
@@ -871,7 +875,7 @@ impl Core {
     pub(crate) unsafe fn is_prefix(&self, i: usize) -> bool {
         let k = self.kind(i);
         matches!(self.class_of(i), c::UNOP | c::ADD | c::BANG | c::INCDEC | c::LT | c::SPREAD | c::JSX)
-            || k == KwYield
+            || k == KwYield && self.ctx & YIELD_CTX != 0
             || is_private(k)
             || k == KwAwait && self.ctx & AWAIT_CTX != 0
     }
@@ -890,26 +894,27 @@ impl Core {
         let mut at = self.lost;
         while *at.sub(2) as usize > open {
             at = at.sub(2);
-            *self.val(*at as usize) = *at.add(1);
+            self.value_again(*at as usize, *at.add(1));
         }
         self.lost = at;
+        // It starts an operand, so there is no value in front of it.
+        self.back_to(open, entry(self.bump.sub(NOWHERE), 0, 0));
     }
 
     /// The statements like `"use strict"` in front of all others, from the entry behind `t` on, as a vector at `to`: the entry in front of the first other one.
     #[inline(never)]
     pub(crate) unsafe fn directives(&mut self, t: *mut u64, top: *mut u64, to: *mut u8) -> *mut u64 {
         let mut last = t;
-        let items = self.bump;
-        while last < top {
-            let v = *last.add(1);
-            let x = node(v);
-            // Not in parentheses
-            if v as u8 != t::S_EXPR || *x.add(16) != t::STRING {
-                break;
-            }
+        // Not in parentheses
+        while last < top && *last.add(1) as u8 == t::S_EXPR && *node(*last.add(1)).add(16) == t::STRING {
+            last = last.add(1);
+        }
+        let n = last.offset_from_unsigned(t);
+        let items = self.take(80 * n);
+        for i in 0..n {
+            let x = node(*t.add(1 + i));
             let string = node(read(x.add(16)));
-            let d = self.bump;
-            self.bump = d.add(80);
+            let d = items.add(80 * i);
             w64(d, 0, *x.cast::<u64>());
             w64(d, 8, *x.add(8).cast::<u32>() as u64);
             copy32(string, d.add(16));
@@ -919,9 +924,8 @@ impl Core {
             let (from, end) = (span as u32 as usize + 1, (span >> 32) as usize - 1);
             w64(d, 64, self.src.add(from) as u64);
             w64(d, 72, (end - from) as u64);
-            last = last.add(1);
         }
-        self.vector(to, items, last.offset_from_unsigned(t));
+        self.vector(to, items, n);
         last
     }
 
@@ -1058,7 +1062,14 @@ impl Core {
             KwAwait => NO,
             _ if self.ts => {
                 // `await` is a name in there, but not in `export declare abstract class`.
-                let exported = *self.top as u8 == W_DECLARE && *self.top >> 8 & 0xFF == PART as u64 && *self.top.sub(1) as u8 == tag!(Statement::ExportDeclaration);
+                let part = |t: *mut u64, what: u8| *t as u16 == what as u16 | (PART as u16) << 8;
+                let mut t = self.top;
+                let declared = part(t, W_DECLARE);
+                if declared {
+                    // There may be a comment between the two words.
+                    t = t.sub(1 + part(t.sub(1), W_HINT) as usize);
+                }
+                let exported = declared && *t as u8 == tag!(Statement::ExportDeclaration);
                 let q = self.ts_statement(p, if exported { ctx } else { ctx & !(AWAIT_CTX | UNDECIDED) });
                 if q != NO && ctx & ALONE != 0 { self.fail(p) } else { q }
             }
@@ -1087,7 +1098,7 @@ impl Core {
     }
     /// The literal at `p` as a part of another node.
     #[inline(always)]
-    pub(crate) unsafe fn string(&self, p: usize, to: *mut u8) {
+    pub(crate) unsafe fn string(&mut self, p: usize, to: *mut u8) {
         let v = node(*self.val(p));
         copy32(v, to);
         copy32(v.add(16), to.add(16));
@@ -1360,7 +1371,7 @@ impl Core {
     }
     /// The same with what may stand in front of `class`: decorators, and `flags`, 256 for `abstract` and 65536 for `declare`.
     pub(crate) unsafe fn class_from(&mut self, p: usize, start: u32, decorators: Listed, flags: u32, ctx: u32, decl: bool) -> usize {
-        let x = self.make(144, start, 0, id(p, 2), 0);
+        let x = self.make(CLASS_SIZE, start, 0, id(p, 2), 0);
         let mut q = p + 1;
         let k = self.kind(q);
         w64(x, 56, 0);
@@ -1398,14 +1409,17 @@ impl Core {
         }
         if self.ts && self.kind(e) == Lt && self.class_of(p).wrapping_sub(c::TPL) <= c::NAME - c::TPL {
             // `extends a<b>`: the arguments belong to the class, unless this is only a part of what it extends.
-            let saved = self.save();
+            let word = *self.val(p - 1);
+            let saved = self.save(e);
+            let v = *self.val(e - 1);
             let (q, types) = self.type_arguments(e, ctx);
             if self.err == NO && matches!(self.kind(q), LBrace | KwImplements) {
-                put(self.val(e - 1), x.add(80));
+                put(&raw const v, x.add(80));
                 w64(x, 96, types);
                 return q;
             }
             self.put_back(saved);
+            self.back_to(p, word);
         }
         let mut q = self.unit(p, ctx | IN);
         let (v, mut types) = Self::unwrapped(*self.val(q.wrapping_sub(1)));
@@ -1652,11 +1666,10 @@ impl Core {
     /// The nodes on the stack above `base` behind those that `list` has.
     pub(crate) unsafe fn listed(&mut self, list: Listed, base: *mut u64) -> Listed {
         let more = self.top.offset_from_unsigned(base) / 4;
-        let items = self.bump;
+        let items = self.take(32 * (list.n + more));
         std::ptr::copy_nonoverlapping(list.items, items, 32 * list.n);
         std::ptr::copy_nonoverlapping(base.add(1).cast::<u8>(), items.add(32 * list.n), 32 * more);
         self.top = base;
-        self.bump = items.add(32 * (list.n + more));
         Listed { items, n: list.n + more }
     }
     /// `a.b(c)` or `(a)` behind `@`.
@@ -1679,7 +1692,8 @@ impl Core {
     }
     /// All of a class, for functions.
     pub(crate) unsafe fn whole_class(&mut self, p: usize, start: u32, decorators: Listed, flags: u32, ctx: u32, decl: bool) -> usize {
-        let x = self.bump;
+        // What that takes first
+        let x = self.bump.sub(CLASS_SIZE);
         let open = self.class_from(p, start, decorators, flags, ctx, decl);
         if self.err != NO {
             return self.n;

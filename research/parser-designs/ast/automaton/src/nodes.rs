@@ -92,6 +92,8 @@ pub const PRIVATE_IN: u8 = tag!(Expression::PrivateInExpression);
 pub const IMPORT_META: u8 = tag!(Expression::ImportMeta);
 pub const NEW_TARGET: u8 = tag!(Expression::NewTarget);
 pub const COMPUTED_MEMBER: u8 = tag!(Expression::ComputedMemberExpression);
+pub const STATIC_MEMBER: u8 = tag!(Expression::StaticMemberExpression);
+pub const PRIVATE_MEMBER: u8 = tag!(Expression::PrivateFieldExpression);
 /// The same in arguments and in arrays.
 pub const SPREAD_ELEMENT: u8 = tag!(Argument::SpreadElement);
 pub const CHAIN_CALL: u8 = tag!(ChainElement::CallExpression);
@@ -103,7 +105,7 @@ const _: () = assert!(tag!(ArrayPatternElement::Elision) == NO_ELEMENT && tag!(A
 
 // Properties and their keys
 pub const PROPERTY: u8 = tag!(ObjectPropertyKind::ObjectProperty);
-pub const PROPERTY_METHOD: u8 = tag!(ObjectPropertyKind::ObjectMethodProperty);
+pub const PROPERTY_METHOD: u8 = tag!(ObjectPropertyKind::MethodProperty);
 pub const PROPERTY_SPREAD: u8 = tag!(ObjectPropertyKind::SpreadProperty);
 pub const NAME_KEY: u8 = tag!(PropertyKey::StaticIdentifier);
 pub const PRIVATE_KEY: u8 = tag!(PropertyKey::PrivateIdentifier);
@@ -130,7 +132,8 @@ pub const TARGET_SHORT: u8 = tag!(AssignmentTargetProperty::AssignmentTargetProp
 pub const TARGET_PROPERTY: u8 = tag!(AssignmentTargetProperty::AssignmentTargetPropertyProperty);
 /// Names are the variant 0 of patterns and targets, and what is a target in an expression keeps its number.
 const _: () = assert!(tag!(BindingPattern::BindingIdentifier) == 0 && tag!(AssignmentTarget::AssignmentTargetIdentifier) == 0);
-const _: () = assert!(tag!(SimpleAssignmentTarget::AssignmentTargetIdentifier) == 0 && tag!(AssignmentTargetMaybeDefault::ArrayAssignmentTarget) == ARRAY_TARGET);
+const _: () = assert!(tag!(SimpleAssignmentTarget::AssignmentTargetIdentifier) == 0);
+const _: () = assert!(tag!(AssignmentTargetMaybeDefault::ArrayAssignmentTarget) == ARRAY_TARGET);
 const _: () = assert!(tag!(AssignmentTarget::ComputedMemberExpression) == COMPUTED_MEMBER && tag!(ChainElement::ComputedMemberExpression) == COMPUTED_MEMBER);
 const _: () = assert!(tag!(SimpleAssignmentTarget::ComputedMemberExpression) == COMPUTED_MEMBER);
 
@@ -160,6 +163,15 @@ const _: () = assert!(tag!(Declaration::VariableDeclaration) == VARIABLE_DECLARA
 const _: () = assert!(tag!(Declaration::ClassDeclaration) == CLASS_DECLARATION);
 pub const FOR_INIT_DECLARATION: u8 = tag!(ForStatementInit::VariableDeclaration);
 pub const FOR_LEFT_DECLARATION: u8 = tag!(ForStatementLeft::VariableDeclaration);
+pub const NO_FOR_INIT: u8 = {
+    let x: Option<ForStatementInit<'static>> = None;
+    // SAFETY: the first byte of these enums is the number of the variant, and `None` is one that no variant has.
+    unsafe { *(&raw const x).cast::<u8>() }
+};
+pub const EXPORT_STATEMENT: u8 = tag!(Statement::ExportDeclaration);
+pub const EXPORT_DEFAULT_STATEMENT: u8 = tag!(Statement::ExportDefaultDeclaration);
+pub const DEFAULT_FUNCTION: u8 = tag!(ExportDefaultDeclarationKind::FunctionDeclaration);
+pub const DEFAULT_CLASS: u8 = tag!(ExportDefaultDeclarationKind::ClassDeclaration);
 
 // Members of classes
 pub const MEMBER_BLOCK: u8 = tag!(ClassElement::StaticBlock);
@@ -174,7 +186,6 @@ pub const IS_DECLARATION: u64 = FunctionType::FunctionDeclaration as u64;
 pub const IS_EXPRESSION: u64 = FunctionType::FunctionExpression as u64;
 const _: () = assert!(ClassType::ClassDeclaration as u64 == IS_DECLARATION && ClassType::ClassExpression as u64 == IS_EXPRESSION);
 const _: () = assert!(MethodDefinitionType::MethodDefinition as u32 == 0 && PropertyDefinitionType::PropertyDefinition as u32 == 0);
-const _: () = assert!(PropertyKind::Init as u32 == 0);
 // SAFETY: enums of one byte with a niche.
 pub const NO_ACCESS: u8 = unsafe { transmute::<Option<TSAccessibility>, u8>(None) };
 pub const NO_PHASE: u8 = unsafe { transmute::<Option<ImportPhase>, u8>(None) };
@@ -182,15 +193,17 @@ pub const NO_PHASE: u8 = unsafe { transmute::<Option<ImportPhase>, u8>(None) };
 pub const PLAIN_PARAMETER: u32 = (NO_ACCESS as u32) << 8;
 
 /// `None` for the inline fields of functions, classes, jumps and `catch`.
+#[repr(C)]
 pub struct Blank {
     pub name: [u64; 4],
     pub label: [u64; 4],
     pub catch: [u64; 5],
-    pub heritage: [u64; 3],
+    /// The last word is not a part of it.
+    pub heritage: [u64; 4],
 }
 impl Default for Blank {
     fn default() -> Self {
-        let mut x = Self { name: [0; 4], label: [0; 4], catch: [0; 5], heritage: [0; 3] };
+        let mut x = Self { name: [0; 4], label: [0; 4], catch: [0; 5], heritage: [0; 4] };
         // SAFETY: the sizes are asserted above. What a `None` leaves undefined stays zero.
         unsafe {
             (&raw mut x.name).cast::<Option<BindingIdentifier>>().write(None);

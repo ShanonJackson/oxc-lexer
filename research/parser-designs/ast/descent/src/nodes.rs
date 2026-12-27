@@ -73,6 +73,8 @@ layout! {
         readonly 82, accessibility 83 }
     AccessorProperty 88 { r#type 12, r#static 13, r#override 14, definite 15, decorators 16, key 40, type_annotation 56, value 64, accessibility 80 }
     Decorator 32 { expression 16 }
+    ImportSpecifier 104 { import_kind 12, imported 16, local 72 }
+    ExportSpecifier 128 { export_kind 12, local 16, exported 72 }
     ExportDeclaration 32 { declaration 16 }
     ExportDefaultDeclaration 32 { declaration 16 }
     JSXElement 56 { opening_element 16, children 24, closing_element 48 }
@@ -106,6 +108,7 @@ layout! {
     TSLiteralType 32 { literal 16 }
     TSOptionalType 32 { type_annotation 16 }
     TSRestType 32 { type_annotation 16 }
+    JSDocNullableType 32 { postfix 12, type_annotation 16 }
     TSTypeOperator 32 { operator 12, type_annotation 16 }
     TSIndexedAccessType 48 { object_type 16, index_type 32 }
     TSConditionalType 80 { scope_id 12, check_type 16, extends_type 32, true_type 48, false_type 64 }
@@ -166,6 +169,7 @@ pub const CALL: u8 = tag!(Expression::CallExpression);
 pub const CHAIN: u8 = tag!(Expression::ChainExpression);
 pub const LOGICAL: u8 = tag!(Expression::LogicalExpression);
 pub const BINARY: u8 = tag!(Expression::BinaryExpression);
+pub const PRIVATE_IN: u8 = tag!(Expression::PrivateInExpression);
 pub const NEW: u8 = tag!(Expression::NewExpression);
 pub const PAREN: u8 = tag!(Expression::ParenthesizedExpression);
 pub const TAGGED: u8 = tag!(Expression::TaggedTemplateExpression);
@@ -198,6 +202,7 @@ pub const KEY_STRING: u8 = tag!(PropertyKey::StaticStringLiteral);
 pub const KEY_NUMBER: u8 = tag!(PropertyKey::StaticNumericLiteral);
 pub const KEY_BIGINT: u8 = tag!(PropertyKey::StaticBigIntLiteral);
 // Statements, which have the same numbers as declarations.
+pub const EXPRESSION_STATEMENT: u8 = tag!(Statement::ExpressionStatement);
 pub const VARIABLES: u8 = tag!(Statement::VariableDeclaration);
 pub const FUNCTION_DECLARATION: u8 = tag!(Statement::FunctionDeclaration);
 pub const CLASS_DECLARATION: u8 = tag!(Statement::ClassDeclaration);
@@ -341,10 +346,10 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         node.cast::<T>().write(x);
         Val::new(tag, node)
     }
-    /// The builder that gives a node this id.
+    /// The builder that gives a node this id. An id lies in memory as its complement, and the nodes that are written as bytes have the plain number there.
     #[inline(always)]
     pub(crate) fn with(&self, id: u32) -> ast_common::build::WithId<'a> {
-        ast_common::build::WithId { allocator: self.input.allocator, id }
+        ast_common::build::WithId { allocator: self.input.allocator, id: !id }
     }
     /// The elements on the stack from `base` on as a vector for a typed constructor.
     pub(crate) unsafe fn vec<T>(&mut self, base: *mut u64) -> AVec<'a, T> {

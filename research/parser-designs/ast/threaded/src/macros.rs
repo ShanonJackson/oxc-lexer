@@ -30,7 +30,7 @@ macro_rules! read_again { ($z:ident, $e:expr) => {{
     (*s).covers = *e.add(12).cast::<u32>();
     (*s).restore(open);
     (*s).known(open);
-    $z.bump = e;
+    $z.bump = e.add(GROUP_SIZE);
     $z.p = open;
     go!($z, arrow_params)
 }}; }
@@ -80,8 +80,8 @@ macro_rules! gathered { ($z:ident, $t:expr, $size:literal, $to:expr) => {{
     let n = $z.top.offset_from_unsigned(t);
     let mut items = node(*t.add(1));
     if n > 1 {
-        items = $z.bump;
-        $z.bump = gather::<$size>(t.add(1), n, items);
+        items = new!($z, $size * n);
+        gather::<$size>(t.add(1), n, items);
     }
     w64(to, 0, items as u64);
     w64(to, 8, n as u64 | (n as u64) << 32);
@@ -90,6 +90,7 @@ macro_rules! gathered { ($z:ident, $t:expr, $size:literal, $to:expr) => {{
 /// The end of a statement whose last value lies in front of token `$i`. Its text goes up to `$end`, the next statement starts at token `$next`, for which the
 /// event at hand is set.
 macro_rules! finish { ($z:ident, $i:expr, $end:expr, $id:expr, $next:expr) => {{
+    let f = ahead!($z, S, T_STMT.as_ptr());
     let (i, end) = ($i, $end);
     let mut v: *const u64 = val!($z, i - 1);
     settle!($z, v, i - 1);
@@ -109,7 +110,7 @@ macro_rules! finish { ($z:ident, $i:expr, $end:expr, $id:expr, $next:expr) => {{
         element!($z, v);
         declaration_end!($z, end)
     };
-    deliver!($z, x, $next)
+    deliver!($z, x, $next, f)
 }}; }
 /// The declarators behind `fp` belong to the declaration there.
 macro_rules! declaration_end { ($z:ident, $end:expr) => {{

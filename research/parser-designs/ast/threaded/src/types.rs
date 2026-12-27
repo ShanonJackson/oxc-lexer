@@ -7,7 +7,6 @@ use crate::engine::*;
 use crate::rare::{Listed, TS_INSTANTIATION, read, with_tag};
 use crate::simd::{likely, unlikely};
 use ast_common::kinds::*;
-use ast_common::raw::NONE_EXPRESSION;
 use ast_common::tag;
 use oxc_ast::ast::*;
 
@@ -22,6 +21,10 @@ const START: u8 = 4;
 const NAME: u8 = 8;
 /// Behind a type of one token that is itself in type arguments: more of them, or more of the type, also in `abstract new () => a`.
 const LONGER: u8 = 16;
+/// What starts something that is more than parts and operators between them.
+const ODD: u8 = 32;
+/// What belongs to the type in front of it, if it is on the same line: `[]`, `[A]`, and `!` and `?` from comments.
+const SUFFIX: u8 = 64;
 
 const fn is_number(k: u8) -> bool {
     matches!(k, Number | Decimal | Float | Binary | Octal | Hex)
@@ -38,50 +41,58 @@ static TYPES: [u8; 256] = {
         if name && SHORT[i] as u8 == REFERENCE {
             t[i] |= NAME;
         }
-        if matches!(k, Comma | RParen | Semi | Eq | Gt | LBrace | RBrace | RBracket | Arrow | Colon | Question | Eof) {
+        if matches!(k, Comma | RParen | Semi | Eq | Gt | LBrace | RBrace | RBracket | Arrow | Colon | Eof) {
             t[i] |= END;
+        }
+        if matches!(k, LBracket | Bang | Question) {
+            t[i] |= SUFFIX;
         }
         if t[i] & SINGLE != 0
             || IS[i] & IDENT != 0
-            || matches!(k, KwConst | KwTypeof | KwNew | KwImport | LBrace | LBracket | LParen | Lt | Pipe | Amp | Minus | TemplateHead)
+            || matches!(k, KwFunction | KwTypeof | KwNew | KwImport | LBrace | LBracket | LParen | Lt | Pipe | Amp | Minus | TemplateHead | Bang | Question)
         {
             t[i] |= START;
         }
         if matches!(k, Comma | Gt | LBracket | Dot | Lt | Pipe | Amp | KwExtends | KwNew) {
             t[i] |= LONGER;
         }
+        if matches!(k, LParen | Lt | KwNew | KwAbstract | Pipe | Amp) {
+            t[i] |= ODD;
+        }
         i += 1;
     }
     t
 };
-/// The node that a token with `SINGLE` is: its tag, its size, the tag of what it holds, which is always the leaf, if anything at all, and which of the ids of
-/// the token it has. A statement that ends with a template has the first one.
+/// The node that a token with `SINGLE` is: its tag, the tag of what it holds, which is always the leaf, if anything at all, and which of the ids of the token it
+/// has. A statement that ends with a template has the first one.
 static SHORT: [u32; 256] = {
-    const fn node(tag: u8, size: u32, holds: u8) -> u32 {
-        tag as u32 | size << 8 | (holds as u32) << 16 | 1 << 24
+    const fn node(tag: u8, holds: u8) -> u32 {
+        tag as u32 | (holds as u32) << 16 | 1 << 24
     }
     let mut t = [0; 256];
     let mut i = 0;
     while i < 256 {
         if IS[i] & IDENT != 0 {
-            t[i] = node(REFERENCE, 40, ONE_NAME);
+            t[i] = node(REFERENCE, ONE_NAME);
         }
         if is_number(i as u8) {
-            t[i] = node(LITERAL, 32, tag!(TSLiteral::NumericLiteral));
+            t[i] = node(LITERAL, tag!(TSLiteral::NumericLiteral));
         }
         i += 1;
     }
-    macro_rules! words { ($($k:ident $v:ident),+) => { $(t[$k as usize] = node(tag!(TSType::$v), 16, 0);)+ } }
+    macro_rules! words { ($($k:ident $v:ident),+) => { $(t[$k as usize] = node(tag!(TSType::$v), 0);)+ } }
     words! { KwAny TSAnyKeyword, KwUnknown TSUnknownKeyword, KwNumber TSNumberKeyword, KwObject TSObjectKeyword, KwBoolean TSBooleanKeyword,
         KwString TSStringKeyword, KwSymbol TSSymbolKeyword, KwNever TSNeverKeyword, KwUndefined TSUndefinedKeyword, KwBigInt TSBigIntKeyword,
         KwVoid TSVoidKeyword, KwNull TSNullKeyword, KwThis TSThisType }
-    macro_rules! literals { ($($k:ident $v:ident),+) => { $(t[$k as usize] = node(LITERAL, 32, tag!(TSLiteral::$v));)+ } }
+    macro_rules! literals { ($($k:ident $v:ident),+) => { $(t[$k as usize] = node(LITERAL, tag!(TSLiteral::$v));)+ } }
     literals! { String StringLiteral, BigInt BigIntLiteral, KwTrue BooleanLiteral, KwFalse BooleanLiteral, TemplateNoSub TemplateLiteral }
     t[TemplateNoSub as usize] += 1 << 24;
     t
 };
 
 const REFERENCE: u8 = tag!(TSType::TSTypeReference);
+const NULLABLE: u8 = tag!(TSType::JSDocNullableType);
+const NON_NULLABLE: u8 = tag!(TSType::JSDocNonNullableType);
 const LITERAL: u8 = tag!(TSType::TSLiteralType);
 /// A `TSTypeName` that is one name.
 const ONE_NAME: u8 = tag!(TSTypeName::IdentifierReference);
@@ -121,12 +132,16 @@ pub(crate) const fn fresh(ctx: u32) -> u32 {
 /// What an attempt has to put back if it fails.
 #[derive(Clone, Copy)]
 pub(crate) struct Saved {
+    /// The token that the attempt begins with, and the value in front of it
+    from: usize,
+    front: u64,
     bump: *mut u8,
     top: *mut u64,
     covers: u32,
     cover: usize,
     lost: *mut u64,
     tagged: usize,
+    applied: usize,
 }
 
 /// The parts of a call signature or method signature.
@@ -140,22 +155,28 @@ struct Signature {
 const _: () = assert!(
     size_of::<TSTypeReference>() == 40 && size_of::<TSLiteralType>() == 32 && size_of::<TSMappedType>() == 104 && size_of::<TSImportType>() == 96
         && size_of::<TSMethodSignature>() == 72 && size_of::<TSTypeParameter>() == 80 && size_of::<TSFunctionType>() == 48
+        && std::mem::offset_of!(JSDocNullableType, postfix) == 12 && std::mem::offset_of!(JSDocNonNullableType, postfix) == 12
 );
 
 impl Core {
     // ------------------------------------------------------------------------------------------ attempts
 
-    pub(crate) unsafe fn save(&self) -> Saved {
-        Saved { bump: self.bump, top: self.top, covers: self.covers, cover: self.cover, lost: self.lost, tagged: (*self.tagged).len() }
+    pub(crate) unsafe fn save(&mut self, from: usize) -> Saved {
+        let front = *self.val(from.wrapping_sub(1));
+        Saved { from, front, bump: self.bump, top: self.top, covers: self.covers, cover: self.cover, lost: self.lost, tagged: (*self.tagged).len(), applied: (*self.applied).len() }
     }
     pub(crate) unsafe fn put_back(&mut self, s: Saved) {
         (self.bump, self.top, self.covers, self.cover) = (s.bump, s.top, s.covers, s.cover);
         while self.lost > s.lost {
             self.lost = self.lost.sub(2);
-            *self.val(*self.lost as usize) = *self.lost.add(1);
+            self.value_again(*self.lost as usize, *self.lost.add(1));
         }
         (*self.tagged).truncate(s.tagged);
+        if unlikely((*self.applied).len() > s.applied) {
+            self.take_back(s.applied);
+        }
         self.err = NO;
+        self.back_to(s.from, s.front);
     }
     /// Whether the same attempt at `p` has failed before. Without this list the work would double with every level of
     /// `a ? (b, a ? (b, a ? (b, c) : d) : d) : d`: whoever tries to read something around an attempt in another way gets there again.
@@ -246,11 +267,27 @@ impl Core {
         if likely(self.is_type(p, SINGLE) && self.is_type(p + 1, END)) { (p + 1, self.single(p)) } else { self.full_type(p, ctx, true) }
     }
     /// `: T`: the token behind it, and the address of a `TSTypeAnnotation`.
-    #[inline(never)]
+    #[inline(always)]
     pub(crate) unsafe fn annotation(&mut self, colon: usize, ctx: u32) -> (usize, u64) {
-        let x = self.bump;
-        self.bump = x.add(32);
-        let (q, v) = self.ty(colon + 1, ctx);
+        if likely(self.is_type(colon + 1, SINGLE) && self.is_type(colon + 2, END)) {
+            (colon + 2, self.short_annotation(colon))
+        } else {
+            self.long_annotation(colon, ctx)
+        }
+    }
+    /// With a type of one token.
+    #[inline(never)]
+    unsafe fn short_annotation(&mut self, colon: usize) -> u64 {
+        let x = self.take(32);
+        let v = self.single(colon + 1);
+        put(&raw const v, x.add(16));
+        self.head(x, colon, colon + 2, id(colon, 2), 0);
+        x as u64
+    }
+    #[inline(never)]
+    unsafe fn long_annotation(&mut self, colon: usize, ctx: u32) -> (usize, u64) {
+        let x = self.take(32);
+        let (q, v) = self.full_type(colon + 1, ctx, true);
         put(&raw const v, x.add(16));
         self.head(x, colon, q, id(colon, 2), 0);
         (q, x as u64)
@@ -270,10 +307,12 @@ impl Core {
     /// The annotation that starts with `:` or `=>`.
     #[inline(always)]
     unsafe fn returned_behind(&mut self, sign: usize, id: u32, ctx: u32) -> (usize, u64) {
-        let x = self.bump;
-        self.bump = x.add(32);
         let p = sign + 1;
-        let (q, v) = if likely(self.is_type(p, SINGLE) && self.is_type(p + 1, END)) { (p + 1, self.single(p)) } else { self.type_or_predicate(p, ctx) };
+        if likely(id & 3 == 2 && self.is_type(p, SINGLE) && self.is_type(p + 1, END)) {
+            return (p + 1, self.short_annotation(sign));
+        }
+        let x = self.take(32);
+        let (q, v) = self.type_or_predicate(p, ctx);
         put(&raw const v, x.add(16));
         self.head(x, sign, q, id, 0);
         (q, x as u64)
@@ -285,8 +324,8 @@ impl Core {
     #[inline(always)]
     unsafe fn single(&mut self, p: usize) -> u64 {
         let what = *SHORT.as_ptr().add(self.kind(p) as usize);
-        let x = self.bump;
-        self.bump = x.add((what >> 8 & 0xFF) as usize);
+        // Each of them gets the room that the largest one needs, a reference: what stands behind smaller ones is not looked at.
+        let x = self.take(40);
         w64(x, 0, *self.spans.add(p));
         w64(x, 8, (id(p, 0) + (what >> 24)) as u64);
         w64(x, 16, (what >> 16) as u64);
@@ -300,6 +339,14 @@ impl Core {
     unsafe fn full_type(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
         // In types `await` and `yield` are names.
         let ctx = ctx & !(AWAIT_CTX | YIELD_CTX | UNDECIDED);
+        if self.is_type(p, ODD) || self.full() {
+            return self.odd_type(p, ctx, cond);
+        }
+        let (q, v) = self.part(p, ctx, cond);
+        if self.is_type(q, END) { (q, v) } else { self.joined_type(p, q, v, ctx, cond) }
+    }
+    #[inline(never)]
+    unsafe fn odd_type(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
         if self.full() {
             return self.nothing(p);
         }
@@ -312,11 +359,24 @@ impl Core {
             }
             KwNew => return self.constructor_type(p, p, ctx),
             KwAbstract if self.kind(p + 1) == KwNew => return self.constructor_type(p, p + 1, ctx),
+            Pipe | Amp => return self.joined_type(p, p, 0, ctx, cond),
             _ => {}
         }
-        let (q, check) = self.joined::<true>(p, ctx, cond);
+        let (q, v) = self.part(p, ctx, cond);
+        self.joined_type(p, q, v, ctx, cond)
+    }
+    /// What can stand behind the first part `v` of a type, which ends in front of `q`: `& B`, `| C`, `extends D ? E : F`. A type that starts with an operator has
+    /// no part in front of it, there `q` is `p`.
+    #[inline(never)]
+    unsafe fn joined_type(&mut self, p: usize, mut q: usize, mut v: u64, ctx: u32, cond: bool) -> (usize, u64) {
+        if self.kind(q) == Amp {
+            (q, v) = self.joined::<false>(p, q, v, ctx, cond);
+        }
+        if self.kind(q) == Pipe {
+            (q, v) = self.joined::<true>(p, q, v, ctx, cond);
+        }
         if likely(self.kind(q) != KwExtends) || !cond || self.nl(q) {
-            return (q, check);
+            return (q, v);
         }
         let (question, extends) = self.full_type(q + 1, ctx, false);
         if self.kind(question) != Question {
@@ -328,64 +388,139 @@ impl Core {
         }
         let (q, no) = self.ty(colon + 1, ctx);
         let x = self.between(80, p, q, id(question, 2), 0);
-        put(&raw const check, x.add(16));
+        put(&raw const v, x.add(16));
         put(&raw const extends, x.add(32));
         put(&raw const yes, x.add(48));
         put(&raw const no, x.add(64));
         (q, entry(x, 0, tag!(TSType::TSConditionalType)))
     }
-    /// `A | B` or, if not `UNION`, `A & B`, which binds tighter. An operator in front of the first type makes one even of a single type.
-    unsafe fn joined<const UNION: bool>(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
-        let operator = if UNION { Pipe } else { Amp };
-        let leading = self.kind(p) == operator;
-        let mut q = p + leading as usize;
-        let first;
-        (q, first) = if UNION { self.joined::<false>(q, ctx, cond) } else { self.type_operator(q, ctx, cond) };
-        if likely(self.kind(q) != operator && !leading) {
-            return (q, first);
-        }
-        let x = self.bump;
-        self.bump = x.add(40);
-        let at = if leading { p } else { q };
+    /// `A | B` or, if not `UNION`, `A & B`, which binds tighter, with an operator at `operator` and `v` in front of it. An operator in front of the first type
+    /// makes a node even of a single type.
+    #[inline(never)]
+    unsafe fn joined<const UNION: bool>(&mut self, p: usize, operator: usize, v: u64, ctx: u32, cond: bool) -> (usize, u64) {
+        let sign = if UNION { Pipe } else { Amp };
+        let x = self.take(40);
         let base = self.top;
-        self.push(first);
-        while self.kind(q) == operator {
+        if operator != p {
+            self.push(v);
+        }
+        let mut q = operator;
+        while self.kind(q) == sign {
             q += 1;
-            let v;
-            (q, v) = if likely(self.is_type(q, SINGLE) && (self.is_type(q + 1, END) || self.kind(q + 1) == operator)) {
-                (q + 1, self.single(q))
-            } else if UNION {
-                self.joined::<false>(q, ctx, cond)
+            let mut v;
+            if likely(self.is_type(q, SINGLE) && (self.kind(q + 1) == sign || self.is_type(q + 1, END))) {
+                v = self.single(q);
+                q += 1;
             } else {
-                self.type_operator(q, ctx, cond)
-            };
+                let first = q;
+                if !UNION || self.kind(q) != Amp {
+                    (q, v) = self.part(q, ctx, cond);
+                } else {
+                    v = 0;
+                }
+                if UNION && self.kind(q) == Amp {
+                    (q, v) = self.joined::<false>(first, q, v, ctx, cond);
+                }
+            }
             self.push(v);
         }
         self.enums(base, x.add(16));
-        self.head(x, p, q, id(at, 2), 0);
+        self.head(x, p, q, id(operator, 2), 0);
         (q, entry(x, 0, if UNION { tag!(TSType::TSUnionType) } else { tag!(TSType::TSIntersectionType) }))
     }
 
-    /// `keyof A`, `infer A` or a type without anything in front of it.
-    #[inline]
-    unsafe fn type_operator(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
-        if likely(self.is_type(p, SINGLE)) { self.primary_type(p, ctx) } else { self.operator_type(p, ctx, cond) }
+    /// A type without an operator between types: `A`, `A.B<C>`, `A[]`, `keyof A`.
+    #[inline(never)]
+    unsafe fn part(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
+        if unlikely(!self.is_type(p, SINGLE)) {
+            return self.other_part(p, ctx, cond);
+        }
+        let mut q = p + 1;
+        let k = self.kind(q);
+        if k == Dot && self.is(p, IDENT) {
+            // Also `number.a`
+            return self.long_reference(p, ctx);
+        }
+        let v = self.single(p);
+        // `a as number < b` compares.
+        if k == Lt && self.is_type(p, NAME) && self.goes_on(q) {
+            let types;
+            (q, types) = self.type_arguments(q, ctx);
+            let x = node(v);
+            w64(x, 32, types);
+            w32(x, 4, self.end(q.wrapping_sub(1)));
+        }
+        if self.is_type(q, SUFFIX) { self.indexed(p, q, v, ctx) } else { (q, v) }
     }
     #[inline(never)]
-    unsafe fn operator_type(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
+    unsafe fn other_part(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
+        if self.kind(p + 1) == Dot && self.is(p, IDENT) {
+            // `keyof.a`
+            return self.long_reference(p, ctx);
+        }
         let operator = match self.kind(p) {
-            _ if self.kind(p + 1) == Dot => return self.primary_type(p, ctx),
             KwKeyof => TSTypeOperatorOperator::Keyof,
             KwUnique => TSTypeOperatorOperator::Unique,
             KwReadonly => TSTypeOperatorOperator::Readonly,
             KwInfer => return self.inferred_type(p, ctx, cond),
-            _ => return self.primary_type(p, ctx),
+            _ => {
+                let (q, v) = self.other_type(p, ctx);
+                return if self.is_type(q, SUFFIX) { self.indexed(p, q, v, ctx) } else { (q, v) };
+            }
         };
         if self.full() {
             return self.nothing(p);
         }
-        let (q, v) = self.type_operator(p + 1, ctx, cond);
+        let (q, v) = self.part(p + 1, ctx, cond);
         (q, self.wrap(tag!(TSType::TSTypeOperatorType), p, q, id(p, 2), operator as u32, v))
+    }
+    /// `A[]`, `A[B]` with the bracket at `q` behind the type `v`, which starts at `p`. On the next line it is something else. Also `A!` and `A?`, which
+    /// only comments should have, as long as this `?` is not the one of a conditional.
+    #[inline(never)]
+    unsafe fn indexed(&mut self, p: usize, mut q: usize, mut v: u64, ctx: u32) -> (usize, u64) {
+        while self.is_type(q, SUFFIX) && self.goes_on(q) {
+            let open = q;
+            if unlikely(self.kind(open) != LBracket) {
+                let tag = if self.kind(open) == Bang { NON_NULLABLE } else { NULLABLE };
+                if tag == NULLABLE && self.may_be_type(open + 1) {
+                    break;
+                }
+                q = open + 1;
+                v = self.wrap(tag, p, q, id(open, 2), 1, v);
+            } else if likely(self.kind(open + 1) == RBracket) {
+                q = open + 2;
+                v = self.wrap(tag!(TSType::TSArrayType), p, q, id(open, 2), 0, v);
+            } else {
+                let (e, index) = self.ty(open + 1, ctx);
+                q = self.close(e, RBracket);
+                v = self.pair(tag!(TSType::TSIndexedAccessType), p, q, id(open, 2), 0, v, index);
+            }
+        }
+        (q, v)
+    }
+    /// `!A`, `?A` and `?` without a type, which only comments should have. TypeScript reads them everywhere, to say so.
+    #[cold]
+    unsafe fn commented(&mut self, p: usize, ctx: u32) -> (usize, u64) {
+        let q = p + 1;
+        if self.full() {
+            return self.nothing(p);
+        }
+        if self.kind(p) == Question {
+            if matches!(self.kind(q), Comma | RBrace | RParen | Gt | Eq | Pipe | TemplateMiddle | TemplateTail | TemplateMiddleCooked | TemplateTailCooked) {
+                return (q, self.bare(tag!(TSType::JSDocUnknownType), p, q, id(p, 2)));
+            }
+            let (e, v) = self.ty(q, ctx);
+            return (e, self.wrap(NULLABLE, p, e, id(p, 2), 0, v));
+        }
+        // What stands behind the next type belongs to all of this.
+        let (e, v) = if self.is(q, IDENT) && (self.kind(q + 1) == Dot || !self.is_type(q, SINGLE) || self.is_type(q, NAME)) {
+            self.reference(q, ctx)
+        } else if self.is_type(q, SINGLE) {
+            (q + 1, self.single(q))
+        } else {
+            self.other_type(q, ctx)
+        };
+        (e, self.wrap(NON_NULLABLE, p, e, id(p, 2), 0, v))
     }
     /// `infer A`, `infer A extends B`
     unsafe fn inferred_type(&mut self, p: usize, ctx: u32, cond: bool) -> (usize, u64) {
@@ -393,11 +528,12 @@ impl Core {
         if !self.is(name, IDENT) {
             return self.nothing(name);
         }
+        let leaf = node(*self.val(name));
         let mut q = name + 1;
         let mut constraint = NO_TYPE;
         if self.kind(q) == KwExtends && self.err == NO && !(cond && self.in_vain(q, ctx | INFERRED)) {
             // A constraint, unless `?` shows that this is the condition around it.
-            let saved = self.save();
+            let saved = self.save(q);
             let (e, v) = self.full_type(q + 1, ctx, false);
             if !cond || self.err == NO && self.kind(e) != Question {
                 (constraint, q) = (v, e);
@@ -406,7 +542,7 @@ impl Core {
             }
         }
         let y = self.between(80, name, q, id(name, 1), 0);
-        copy32(node(*self.val(name)), y.add(16));
+        copy32(leaf, y.add(16));
         put(&raw const constraint, y.add(48));
         w64(y, 64, NO_TYPE);
         let x = self.between(24, p, q, id(p, 2), 0);
@@ -440,7 +576,7 @@ impl Core {
                     return true;
                 }
                 // `(a): ({ b: c; d: e }) => f`: the braces have to be a pattern.
-                let saved = self.save();
+                let saved = self.save(p);
                 let (e, _) = self.binding(p + 1, fresh(ctx));
                 let fine = self.err == NO && e == q;
                 self.put_back(saved);
@@ -460,7 +596,7 @@ impl Core {
         }
         let kind = FormalParameterKind::Signature as u32;
         if self.kind(open + 1) == RParen {
-            self.bump = self.plain_params(open, open + 1, kind, f, self.bump);
+            self.plain_params(open, open + 1, kind, f, self.bump);
             self.this = 0;
             return open + 2;
         }
@@ -468,8 +604,7 @@ impl Core {
     }
     /// `(a: B) => C` from the parenthesis at `open` on.
     unsafe fn function_type(&mut self, p: usize, open: usize, types: u64, ctx: u32) -> (usize, u64) {
-        let x = self.bump;
-        self.bump = x.add(48 + 48);
+        let x = self.take(48 + 48);
         let f = x.add(48);
         let arrow = self.parameters_of_type(f, open, ctx);
         let this = self.this;
@@ -484,7 +619,7 @@ impl Core {
     /// `=> C`, which is a type annotation as well.
     unsafe fn arrow_and_type(&mut self, arrow: usize, ctx: u32) -> (usize, u64) {
         if self.kind(arrow) != Arrow {
-            return (self.fail(arrow), self.bump as u64);
+            return (self.fail(arrow), node(*self.val(self.n.wrapping_sub(1))) as u64);
         }
         self.returned_behind(arrow, id(arrow, 3), ctx)
     }
@@ -494,8 +629,7 @@ impl Core {
         if self.kind(open) == Lt {
             open = self.type_parameters((&raw mut types).cast(), open, ctx, CONST_ALLOWED);
         }
-        let x = self.bump;
-        self.bump = x.add(48 + 48);
+        let x = self.take(48 + 48);
         let f = x.add(48);
         let arrow = self.parameters_of_type(f, open, ctx);
         if self.this != 0 {
@@ -522,8 +656,8 @@ impl Core {
         self.full_type(p, ctx, true)
     }
     unsafe fn predicate(&mut self, p: usize, name: usize, ctx: u32) -> (usize, u64) {
-        let x = self.bump;
-        self.bump = x.add(40);
+        let x = self.take(40);
+        let leaf = *self.val(name);
         let mut q = name + 1;
         w64(x, 32, 0);
         if self.kind(q) == KwIs {
@@ -536,7 +670,7 @@ impl Core {
         let what = if self.kind(name) == KwThis {
             self.bare(tag!(TSTypePredicateName::This), name, name + 1, id(name, 1))
         } else {
-            with_tag(*self.val(name), tag!(TSTypePredicateName::Identifier))
+            with_tag(leaf, tag!(TSTypePredicateName::Identifier))
         };
         put(&raw const what, x.add(16));
         // With `asserts` that is its token, else `is`.
@@ -572,45 +706,6 @@ impl Core {
         if self.kind(q) == Lt && self.goes_on(q) { self.type_arguments(q, ctx) } else { (q, 0) }
     }
 
-    #[inline(never)]
-    unsafe fn primary_type(&mut self, p: usize, ctx: u32) -> (usize, u64) {
-        let (mut q, mut v);
-        if likely(self.is_type(p, SINGLE)) {
-            q = p + 1;
-            let k = self.kind(q);
-            if k == Dot && self.is(p, IDENT) {
-                // Also `number.a`
-                (q, v) = self.reference(p, ctx);
-            } else {
-                v = self.single(p);
-                // `a as number < b` compares.
-                if k == Lt && self.is_type(p, NAME) && self.goes_on(q) {
-                    let types;
-                    (q, types) = self.type_arguments(q, ctx);
-                    let x = node(v);
-                    w64(x, 32, types);
-                    w32(x, 4, self.end(q.wrapping_sub(1)));
-                }
-            }
-        } else if self.kind(p + 1) == Dot && self.is(p, IDENT) {
-            // `keyof.a`
-            (q, v) = self.reference(p, ctx);
-        } else {
-            (q, v) = self.other_type(p, ctx);
-        }
-        while self.kind(q) == LBracket && self.goes_on(q) {
-            let open = q;
-            if likely(self.kind(open + 1) == RBracket) {
-                q = open + 2;
-                v = self.wrap(tag!(TSType::TSArrayType), p, q, id(open, 2), 0, v);
-            } else {
-                let (e, index) = self.ty(open + 1, ctx);
-                q = self.close(e, RBracket);
-                v = self.pair(tag!(TSType::TSIndexedAccessType), p, q, id(open, 2), 0, v, index);
-            }
-        }
-        (q, v)
-    }
     /// `a.b<C>`
     unsafe fn reference(&mut self, p: usize, ctx: u32) -> (usize, u64) {
         let (q, name) = self.type_name(p);
@@ -619,6 +714,12 @@ impl Core {
         put(&raw const name, x.add(16));
         w64(x, 32, arguments);
         (q, entry(x, 0, REFERENCE))
+    }
+    /// The same with what belongs to it.
+    #[inline]
+    unsafe fn long_reference(&mut self, p: usize, ctx: u32) -> (usize, u64) {
+        let (q, v) = self.reference(p, ctx);
+        if self.is_type(q, SUFFIX) { self.indexed(p, q, v, ctx) } else { (q, v) }
     }
     /// The types that start with something else than a name or a literal.
     unsafe fn other_type(&mut self, p: usize, ctx: u32) -> (usize, u64) {
@@ -644,10 +745,14 @@ impl Core {
             // A predicate, which is no type but where a function returns.
             KwAsserts if !((self.is(q, IDENT) || self.kind(q) == KwThis) && !self.nl(q)) => self.reference(p, ctx),
             Minus if is_number(self.kind(q)) || self.kind(q) == BigInt => {
-                let v = self.wrap(tag!(TSLiteral::UnaryExpression), p, q + 1, id(p, 2), UnaryOperator::UnaryNegation as u32, *self.val(q));
+                let v = *self.val(q);
+            let v = self.wrap(tag!(TSLiteral::UnaryExpression), p, q + 1, id(p, 2), UnaryOperator::UnaryNegation as u32, v);
                 (q + 1, self.wrap(LITERAL, p, q + 1, id(p, 1), 0, v))
             }
             TemplateHead => self.template_type(p, ctx),
+            Bang | Question => self.commented(p, ctx),
+            // To the parser of TypeScript a reserved word is as good a name of a type as any.
+            _ if self.is(p, NAMED) => self.reference(p, ctx),
             _ => self.nothing(p),
         }
     }
@@ -657,19 +762,21 @@ impl Core {
         let base = self.top;
         let mut q = head;
         // The parts and the types between them take turns on the stack.
-        self.push(*self.val(q));
+        let v = *self.val(q);
+        self.push(v);
         while self.kind(q) != TemplateTail {
             let (e, v) = self.ty(q + 1, ctx);
             if !matches!(self.kind(e), TemplateMiddle | TemplateTail) {
                 return self.nothing(e);
             }
             self.push(v);
-            self.push(*self.val(e));
+            let v = *self.val(e);
+            self.push(v);
             q = e;
         }
         let n = (self.top.offset_from_unsigned(base) - 1) / 2;
-        let (parts, types) = (self.bump, self.bump.add(48 * (n + 1)));
-        self.bump = types.add(16 * n);
+        let parts = self.take(48 * (n + 1) + 16 * n);
+        let types = parts.add(48 * (n + 1));
         for i in 0..=n {
             let part = node(*base.add(1 + 2 * i));
             copy32(part, parts.add(48 * i));
@@ -693,8 +800,11 @@ impl Core {
                 let (q, v) = self.import_type(name, ctx);
                 (q, with_tag(v, tag!(TSTypeQueryExprName::TSImportType)))
             }
-            KwThis => self.qualified(name, with_tag(*self.val(name), tag!(TSTypeName::ThisExpression))),
-            _ if self.is(name, IDENT) => self.type_name(name),
+            KwThis => {
+                let v = with_tag(*self.val(name), tag!(TSTypeName::ThisExpression));
+                self.qualified(name, v)
+            }
+            _ if self.is(name, NAMED) => self.type_name(name),
             _ => return self.nothing(name),
         };
         let (q, arguments) = if self.kind(name) == KwImport { (q, 0) } else { self.arguments_of_name(q, ctx) };
@@ -708,8 +818,7 @@ impl Core {
         if self.kind(p + 1) != LParen || self.kind(p + 2) != String {
             return self.nothing(p + 1);
         }
-        let x = self.bump;
-        self.bump = x.add(96);
+        let x = self.take(96);
         self.string(p + 2, x.add(16));
         let mut q = p + 3;
         w64(x, 64, 0);
@@ -732,8 +841,7 @@ impl Core {
                 return self.nothing(q + 1);
             }
             if q + 1 == first {
-                let name = self.bump;
-                self.bump = name.add(32);
+                let name = self.take(32);
                 self.behind_dot(name, first);
                 qualifier = entry(name, 0, tag!(TSImportTypeQualifier::Identifier));
             } else {
@@ -769,23 +877,15 @@ impl Core {
                 (q, v) = self.ty(p + 2 + optional as usize, ctx);
                 put(&raw const v, y.add(48));
                 w32(y, 4, self.end(q.wrapping_sub(1)));
+                if v as u8 == NULLABLE {
+                    q = self.fail(p);
+                }
                 v = entry(y, 0, tag!(TSTupleElement::TSNamedTupleMember));
             } else {
                 (q, v) = self.ty(p, ctx);
-                // In `keyof a?` or `a | b?` the `?` belongs to the last type in there, where it means nothing, like in `...a?`.
-                const OPEN: [u8; 7] = [
-                    tag!(TSType::TSTypeOperatorType),
-                    tag!(TSType::TSInferType),
-                    tag!(TSType::TSUnionType),
-                    tag!(TSType::TSIntersectionType),
-                    tag!(TSType::TSConditionalType),
-                    tag!(TSType::TSFunctionType),
-                    tag!(TSType::TSConstructorType),
-                ];
-                let whole = !OPEN.contains(&(v as u8));
-                if self.kind(q) == Question && whole && !rest && !self.nl(q) {
-                    q += 1;
-                    v = self.wrap(tag!(TSTupleElement::TSOptionalType), p, q, id(q - 1, 2), 0, v);
+                // In `keyof a?` or `a | b?` the `?` belongs to the last type in there.
+                if v as u8 == NULLABLE && *node(v).add(12) != 0 && !rest {
+                    v = entry(node(v), 0, tag!(TSTupleElement::TSOptionalType));
                 }
             }
             if rest {
@@ -812,12 +912,12 @@ impl Core {
     /// The same behind an operand, where `await` and `yield` can be operators.
     #[inline(always)]
     unsafe fn type_arguments_of<const OPERAND: bool>(&mut self, open: usize, ctx: u32) -> (usize, u64) {
-        let x = self.bump;
-        self.bump = x.add(40);
+        let x = self.take(40);
         let base = self.top;
         let mut q = open + 1;
         loop {
-            if OPERAND && matches!(self.kind(q), KwAwait | KwYield) && !is_name(self.kind(q), ctx) {
+            // Reserved words are no types here.
+            if unlikely(!self.is_type(q, START)) || OPERAND && matches!(self.kind(q), KwAwait | KwYield) && !is_name(self.kind(q), ctx) {
                 q = self.fail(q);
                 break;
             }
@@ -841,10 +941,10 @@ impl Core {
     #[inline(never)]
     pub(crate) unsafe fn try_type_arguments(&mut self, p: usize, ctx: u32) -> usize {
         // `a < b;`, `a < b && c`: most comparisons show with the second token behind the operator.
-        if !self.is_type(p + 1, START) || self.is_type(p + 1, SINGLE) && !self.is_type(p + 2, LONGER) || self.in_vain(p, ctx) {
+        if !self.is_type(p + 1, START) || self.is_type(p + 1, SINGLE) && !self.is_type(p + 2, LONGER) && !self.is_commented(p + 2) || self.in_vain(p, ctx) {
             return 0;
         }
-        let saved = self.save();
+        let saved = self.save(p);
         let (q, types) = self.type_arguments_of::<true>(p, ctx);
         if self.err == NO && self.follows_type_arguments(q) {
             // `a<b>` has no members.
@@ -857,6 +957,15 @@ impl Core {
         }
         self.give_up(saved, p, q, ctx);
         0
+    }
+    /// `!` or `?` at `p` belongs to a type in front of it, in type arguments.
+    #[inline(always)]
+    unsafe fn is_commented(&self, p: usize) -> bool {
+        match self.kind(p) {
+            Bang => matches!(self.kind(p + 1), Comma | Gt | LBracket | Pipe | Amp | KwExtends | Bang | Question),
+            Question => matches!(self.kind(p + 1), Comma | Gt | KwExtends),
+            _ => false,
+        }
     }
     #[inline]
     unsafe fn follows_type_arguments(&self, q: usize) -> bool {
@@ -876,8 +985,7 @@ impl Core {
     /// `<A, const B extends C = D>`: a `TSTypeParameterDeclaration`, whose address comes to `to`.
     #[inline(never)]
     pub(crate) unsafe fn type_parameters(&mut self, to: *mut u8, open: usize, ctx: u32, allowed: u8) -> usize {
-        let x = self.bump;
-        self.bump = x.add(40);
+        let x = self.take(40);
         let base = self.top;
         let mut q = open + 1;
         while self.kind(q) != Gt {
@@ -1034,20 +1142,32 @@ impl Core {
                 break;
             }
             let v;
+            let first = q;
+            let mut small = 0;
+            if k == KwReadonly && self.is(q + 1, LEAF_KEY) && self.goes_on(q + 1) {
+                (q, small) = (q + 1, 1 << 8);
+            }
             let key = *self.val(q);
             // Most keywords have no leaf.
             let tag = *KEY.as_ptr().add(key as u8 as usize);
-            if likely(self.kind(q + 1) == Colon && tag != 0 && self.is(q, LEAF_KEY)) {
-                // `a: B`
-                let y = self.make(40, self.from(q), 0, id(q, 3), 0);
+            let optional = self.kind(q + 1) == Question;
+            let behind = q + 1 + optional as usize;
+            let next = self.kind(behind);
+            small |= optional as u32;
+            if likely(next == Colon && tag != 0 && self.is(q, LEAF_KEY)) {
+                // `a: B`, `readonly a?: B`
+                let y = self.make(40, self.from(first), 0, id(first, 3), small);
                 put_as(key, y.add(16), tag);
                 let annotation;
-                (q, annotation) = self.annotation(q + 1, ctx);
+                (q, annotation) = self.annotation(behind, ctx);
                 w32(y, 4, self.end(q.wrapping_sub(1)));
                 w64(y, 32, annotation);
                 v = entry(y, 0, tag!(TSSignature::TSPropertySignature));
+            } else if likely(next == LParen && tag != 0 && k != KwNew && k != KwReadonly && self.is(q, LEAF_KEY)) {
+                // `a(b: C): D`
+                (q, v) = self.method(q, behind, with_tag(key, tag), small as u64 | (TSMethodSignatureKind::Method as u64) << 8, ctx);
             } else {
-                (q, v) = self.type_member(q, ctx);
+                (q, v) = self.type_member(first, ctx);
             }
             self.push(v);
             let k = self.kind(q);
@@ -1068,8 +1188,7 @@ impl Core {
     unsafe fn type_member(&mut self, p: usize, ctx: u32) -> (usize, u64) {
         let (k, next) = (self.kind(p), self.kind(p + 1));
         if matches!(k, LParen | Lt) {
-            let x = self.bump;
-            self.bump = x.add(48);
+            let x = self.take(48);
             let (q, s) = self.signature(p, ctx);
             self.head(x, p, q, id(p, 3), 0);
             w64(x, 16, s.types);
@@ -1079,8 +1198,7 @@ impl Core {
             return (q, entry(x, 0, tag!(TSSignature::TSCallSignatureDeclaration)));
         }
         if k == KwNew && matches!(next, LParen | Lt) {
-            let x = self.bump;
-            self.bump = x.add(40);
+            let x = self.take(40);
             let (q, s) = self.signature(p + 1, ctx);
             if s.this != 0 {
                 return self.nothing(p + 1);
@@ -1116,17 +1234,7 @@ impl Core {
         let optional = self.kind(q) == Question && !accessor;
         q += optional as usize;
         if matches!(self.kind(q), LParen | Lt) {
-            let x = self.bump;
-            self.bump = x.add(72);
-            let (q, s) = self.signature(q, ctx);
-            self.head(x, p, q, id(p, 3), 0);
-            put(&raw const key, x.add(16));
-            w64(x, 32, s.types);
-            w64(x, 40, s.this);
-            w64(x, 48, s.params as u64);
-            w64(x, 56, s.returns);
-            w64(x, 64, optional as u64 | (kind as u64) << 8);
-            return (q, entry(x, 0, tag!(TSSignature::TSMethodSignature)));
+            return self.method(p, q, key, optional as u64 | (kind as u64) << 8, ctx);
         }
         if accessor {
             return self.nothing(q);
@@ -1140,14 +1248,27 @@ impl Core {
         w64(x, 32, annotation);
         (q, entry(x, 0, tag!(TSSignature::TSPropertySignature)))
     }
+    /// The method `key` with its parameters or type parameters at `q`. `p` is its first token.
+    #[inline(never)]
+    unsafe fn method(&mut self, p: usize, q: usize, key: u64, small: u64, ctx: u32) -> (usize, u64) {
+        let x = self.take(72);
+        put(&raw const key, x.add(16));
+        w64(x, 64, small);
+        let (q, s) = self.signature(q, ctx);
+        self.head(x, p, q, id(p, 3), 0);
+        w64(x, 32, s.types);
+        w64(x, 40, s.this);
+        w64(x, 48, s.params as u64);
+        w64(x, 56, s.returns);
+        (q, entry(x, 0, tag!(TSSignature::TSMethodSignature)))
+    }
     /// `<T>(a: B): C`
     unsafe fn signature(&mut self, mut q: usize, ctx: u32) -> (usize, Signature) {
         let (mut types, mut returns) = (0u64, 0);
         if self.kind(q) == Lt {
             q = self.type_parameters((&raw mut types).cast(), q, ctx, CONST_ALLOWED);
         }
-        let params = self.bump;
-        self.bump = params.add(48);
+        let params = self.take(48);
         q = self.parameters_of_type(params, q, ctx);
         let this = self.this;
         if self.kind(q) == Colon {
@@ -1177,7 +1298,7 @@ impl Core {
     // ------------------------------------------------------------------------------------------ operators of types
 
     /// `as T`, `satisfies T` at `p` behind the value `v`, as often as they follow each other. `last` is the level of the operator that has made that value, 0 if
-    /// none has. The result is the value at the last token of the type.
+    /// none has. The result is the value at the last token of the type, with `WHOLE` if an operator follows that would bind in another way without the types.
     #[inline(never)]
     pub(crate) unsafe fn casts(&mut self, mut p: usize, mut v: u64, last: u8, ctx: u32) -> usize {
         loop {
@@ -1190,15 +1311,11 @@ impl Core {
             put(&raw const ty, x.add(32));
             w32(x, 4, self.end(q - 1));
             v = entry(x, 0, if self.kind(p) == KwAs { tag!(Expression::TSAsExpression) } else { tag!(Expression::TSSatisfiesExpression) });
-            // In `a as b ? + c : d` TypeScript reads the type `b?`, because no type starts with `+`.
             let k = self.kind(q);
-            if k == Question && !self.nl(q) && !self.may_be_type(q + 1) {
-                return self.fail(q);
-            }
-            // Without the types everything has to bind as it does with them: `a + b as c * d` is an error.
             let next = level_of(k);
-            if last != 0 && (next > last || next == POW && last >= POW) {
-                return self.fail(q);
+            if unlikely(last != 0 && (next > last || next == POW && last >= POW)) {
+                self.set(q - 1, v);
+                return q | WHOLE;
             }
             if !matches!(k, KwAs | KwSatisfies) || self.nl(q) {
                 self.set(q - 1, v);
@@ -1207,8 +1324,8 @@ impl Core {
             p = q;
         }
     }
-    /// Whether what stands behind the `?` in front of `p` may be a type. If not, TypeScript takes the `?` for a part of the type in front of it, which only
-    /// comments can have.
+    /// Whether what stands behind the `?` in front of `p` may be a type. If not, TypeScript takes the `?` for a part of the type in front of it, as in
+    /// `a as b ? + c : d`.
     unsafe fn may_be_type(&self, mut p: usize) -> bool {
         while self.kind(p) == LParen {
             p += 1;
@@ -1249,7 +1366,7 @@ impl Core {
         if !head || self.in_vain(lt, ctx | GENERIC) {
             return 0;
         }
-        let saved = self.save();
+        let saved = self.save(lt);
         let mut types = 0u64;
         let mut q = self.type_parameters((&raw mut types).cast(), lt, ctx, CONST_ALLOWED);
         if self.kind(q) == LParen {
@@ -1271,10 +1388,10 @@ impl Core {
         if !matches!(*group.add(16), t::IDENT | t::ARRAY | t::OBJECT | t::ASSIGN | t::SEQUENCE) || !self.type_ahead(p + 1, ctx) {
             return 0;
         }
-        let (open, covers, top) = (self.token(group), *group.add(12).cast::<u32>(), self.top);
+        let (open, covers, top, applied) = (self.token(group), *group.add(12).cast::<u32>(), self.top, (*self.applied).len());
         self.covers = covers;
         self.restore(open);
-        self.bump = group;
+        self.bump = group.add(GROUP_SIZE);
         let q = self.arrow_parameters(open, open, 0, false, arrow_ctx(ctx, false));
         let q = self.arrow_ends(q, ctx);
         if self.is_arrow(q, ctx) {
@@ -1285,16 +1402,21 @@ impl Core {
         self.err = NO;
         self.covers = covers;
         self.restore(open);
-        (self.bump, self.top) = (group, top);
+        self.take_back(applied);
+        (self.bump, self.top) = (group.add(GROUP_SIZE), top);
         self.never_again(p + 1, ctx | RETURNS);
         AGAIN
     }
     /// The same for the arguments of a call of `async`, which have not been read yet.
     pub(crate) unsafe fn async_with_type(&mut self, open: usize, p: usize, ctx: u32) -> usize {
-        if !self.type_ahead(p + 1, ctx) {
+        let word = *self.val(open - 1);
+        let is_type = self.type_ahead(p + 1, ctx);
+        // The parentheses can be a long way behind that.
+        self.back_to(open, word);
+        if !is_type {
             return 0;
         }
-        let saved = self.save();
+        let saved = self.save(open);
         let q = self.arrow_parameters(open - 1, open, 0, true, arrow_ctx(ctx, true));
         let q = self.arrow_ends(q, ctx);
         if self.is_arrow(q, ctx) {
@@ -1311,7 +1433,7 @@ impl Core {
         if self.in_vain(colon, ctx | RETURNS) {
             return false;
         }
-        let saved = self.save();
+        let saved = self.save(colon);
         let (q, _) = self.returned(colon, ctx);
         if self.err != NO || self.kind(q) != Arrow {
             self.give_up(saved, colon, q, ctx | RETURNS);
@@ -1355,6 +1477,4 @@ impl Core {
         }
         (v, 0)
     }
-    /// An optional expression that is not there.
-    pub(crate) const NO_VALUE: u64 = NONE_EXPRESSION as u64;
 }

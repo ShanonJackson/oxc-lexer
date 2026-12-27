@@ -51,7 +51,7 @@ impl Core {
                 let x = self.make(96, self.from(p), 0, id(p, 2), 0);
                 w64(x, 16, *self.spans.add(p));
                 w64(x, 88, 0);
-                return self.block_of(x, entry(x, 0, GLOBAL), x.add(24), p + 1);
+                return self.block_of(entry(x, 0, GLOBAL), x.add(24), p + 1);
             }
             KwAbstract if next == KwClass && self.goes_on(p + 1) => return self.class_statement(p, self.from(p), Listed::default(), ctx),
             _ => return NO,
@@ -87,8 +87,7 @@ impl Core {
 
     /// `type A<B> = C`
     unsafe fn alias(&mut self, p: usize, ctx: u32) -> (usize, u64) {
-        let x = self.bump;
-        self.bump = x.add(80);
+        let x = self.take(80);
         copy32(node(*self.val(p + 1)), x.add(16));
         w64(x, 48, 0);
         let mut q = p + 2;
@@ -111,8 +110,7 @@ impl Core {
 
     /// `interface A<B> extends C { .. }` with a name behind the first word.
     pub(crate) unsafe fn interface(&mut self, p: usize, ctx: u32) -> (usize, u64) {
-        let x = self.bump;
-        self.bump = x.add(96);
+        let x = self.take(96);
         copy32(node(*self.val(p + 1)), x.add(16));
         w64(x, 48, 0);
         let mut q = p + 2;
@@ -162,8 +160,7 @@ impl Core {
         if !self.is(name, IDENT) {
             return self.nothing(name);
         }
-        let x = self.bump;
-        self.bump = x.add(88);
+        let x = self.take(88);
         copy32(node(*self.val(name)), x.add(16));
         let mut q = self.close(open, LBrace);
         let ctx = fresh(ctx) & !(AWAIT_CTX | YIELD_CTX);
@@ -231,10 +228,9 @@ impl Core {
             last = y;
             q += 2;
         }
-        let b = self.bump;
-        self.bump = b.add(MODULE_BLOCK);
+        let b = self.take(MODULE_BLOCK);
         put_as(entry(b, 0, 0), last.add(48), BLOCK);
-        self.block_of(x, entry(x, 0, NAMESPACE_), b, q)
+        self.block_of(entry(x, 0, NAMESPACE_), b, q)
     }
     /// `module "a" {`, `module "a";`
     unsafe fn external_module(&mut self, p: usize) -> usize {
@@ -251,10 +247,9 @@ impl Core {
         }
         let v = entry(x, 0, EXTERNAL_MODULE);
         if self.kind(q) == LBrace {
-            let b = self.bump;
-            self.bump = b.add(MODULE_BLOCK);
+            let b = self.take(MODULE_BLOCK);
             w64(x, 72, b as u64);
-            return self.block_of(x, v, b, q);
+            return self.block_of(v, b, q);
         }
         let q = self.terminated(q);
         w32(x, 4, self.end(q.wrapping_sub(1)));
@@ -262,7 +257,7 @@ impl Core {
         q
     }
     /// The statements of the declaration `v` come next, from the brace at `open` on; `b` is the node of the body.
-    unsafe fn block_of(&mut self, _: *mut u8, v: u64, b: *mut u8, open: usize) -> usize {
+    unsafe fn block_of(&mut self, v: u64, b: *mut u8, open: usize) -> usize {
         if self.kind(open) != LBrace {
             return self.fail(open);
         }

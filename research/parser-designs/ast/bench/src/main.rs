@@ -18,8 +18,8 @@ const HELP: &str = "ast-bench [options] <file or directory>...
   --check          compare all trees with those of oxc_parser instead of timing. LAX=1 lists what is accepted against its will
   --cases <file>   the same for a list of small programs, one in a line
   --programs <file> the same for programs from the grammar: DUMP=2 NOOXC=1 gram js,ts,tsx,dts <seconds> <seed> > file (`generator/src/bin/gram.rs`)
-  --fuzz <seconds> the same for damaged pieces of the files; --seed <n> starts elsewhere
-  --show <n>       at most so many differences for each design (default 5)
+  --fuzz <seconds> the same for damaged pieces of the files; --seed <n> starts elsewhere, --long takes pieces of up to 3,000 tokens
+  --show <n>       at most so many differences for each design (default 5); of small programs all other trees and crashes are shown in any case
   --oxc            time oxc_parser as well, which includes its own lexer
   --rounds <n>     (default 9)
   --quiet <a,b>    for a machine that others use, too: the cycles per token that the lexer takes when it is quiet, for each kind of file in the
@@ -35,6 +35,7 @@ struct Options {
     programs: Vec<String>,
     fuzz: usize,
     seed: usize,
+    long: bool,
     show: usize,
     oxc: bool,
     rounds: usize,
@@ -49,7 +50,7 @@ struct Options {
 
 fn options() -> Options {
     let mut o =
-        Options { check: false, cases: vec![], programs: vec![], fuzz: 0, seed: 1, show: 5, oxc: false, rounds: 9, quiet: vec![], only: vec![], tokens: 20_000_000, min: 0, max: usize::MAX, core: 3, paths: vec![] };
+        Options { check: false, cases: vec![], programs: vec![], fuzz: 0, seed: 1, long: false, show: 5, oxc: false, rounds: 9, quiet: vec![], only: vec![], tokens: 20_000_000, min: 0, max: usize::MAX, core: 3, paths: vec![] };
     let mut args = std::env::args().skip(1);
     let number = |v: Option<String>| -> usize { v.and_then(|v| v.replace('_', "").parse().ok()).unwrap_or_else(|| stop(HELP)) };
     while let Some(a) = args.next() {
@@ -59,6 +60,7 @@ fn options() -> Options {
             "--programs" => o.programs.extend(args.next()),
             "--fuzz" => o.fuzz = number(args.next()),
             "--seed" => o.seed = number(args.next()),
+            "--long" => o.long = true,
             "--show" => o.show = number(args.next()),
             "--oxc" => o.oxc = true,
             "--rounds" => o.rounds = number(args.next()).max(1),
@@ -146,7 +148,7 @@ fn main() {
             println!("({left_out} more files were not looked at, see --tokens)");
         }
         if o.fuzz > 0 {
-            wrong |= programs::fuzz(&files, &mut designs, o.fuzz as u64, o.seed as u64, o.show);
+            wrong |= programs::fuzz(&files, &mut designs, o.fuzz as u64, o.seed as u64, o.long, o.show);
         } else if o.check {
             if o.only.is_empty() || o.only.iter().any(|n| n == "leaves") {
                 wrong |= leaves::check(&files, o.show);

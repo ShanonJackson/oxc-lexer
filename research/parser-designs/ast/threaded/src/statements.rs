@@ -8,7 +8,7 @@ const GIVEN: u8 = 1;
 const DECLARED_: u8 = 2;
 
 #[inline(always)]
-unsafe fn gather<const SIZE: usize>(mut from: *const u64, n: usize, mut to: *mut u8) -> *mut u8 {
+unsafe fn gather<const SIZE: usize>(mut from: *const u64, n: usize, mut to: *mut u8) {
     for _ in 0..n {
         let x = node(*from);
         copy32(x, to);
@@ -19,7 +19,6 @@ unsafe fn gather<const SIZE: usize>(mut from: *const u64, n: usize, mut to: *mut
         from = from.add(1);
         to = to.add(SIZE);
     }
-    to
 }
 const _: () = assert!(TemplateNoSub == 7 && TemplateHead == 8 && TemplateMiddle == 9 && TemplateTail == 10);
 
@@ -45,6 +44,7 @@ step!(new_line_or_tagged<const KIND: u8>, z => {
 });
 /// What waits for the end of a statement in front of token `p`: `if`, `else`, loops, labels. Its value lies in front of `p`.
 step!(unwind, z => {
+    let f = ahead!(z, S, T_STMT.as_ptr());
     let mut v = val!(z, z.p - 1);
     let end = end!(z, z.p - 1);
     loop {
@@ -73,7 +73,8 @@ step!(unwind, z => {
         z.top = z.top.sub(1);
     }
     element!(z, v);
-    statement!(z)
+    z.tab = T_STMT.as_ptr();
+    then!(z, f)
 });
 step!(empty, z => {
     if !(kind!(z, z.p) == Semi) {
@@ -97,6 +98,7 @@ step!(end_of_file, z => {
 // ------------------------------------------------------------------------------------------ blocks and heads
 
 step!(block_open, z => {
+    let f = ahead!(z, S, T_STMT.as_ptr());
     let e = new!(z, 40);
     w64(e, 0, from!(z, z.p) as u64);
     w64(e, 8, id(z.p, 2) as u64);
@@ -105,7 +107,8 @@ step!(block_open, z => {
     *t.add(2) = entry(e, 0, t::B_BLOCK);
     z.fp = t.add(2);
     z.top = z.fp;
-    statement!(z)
+    z.tab = T_STMT.as_ptr();
+    then!(z, f)
 });
 /// `}` where a statement could start. The tag of what it closes says how to go on.
 step!(block_end, z => {
@@ -239,6 +242,7 @@ step!(declarator_rare, z => {
 // ------------------------------------------------------------------------------------------ return, throw, break, continue, labels
 
 step!(return_, z => {
+    let f = ahead!(z, A, T_GIVEN.as_ptr());
     let s = z.s();
     if unlikely((*s).ctx & RETURN_CTX == 0) {
         bad!(z, z.p)
@@ -258,7 +262,7 @@ step!(return_, z => {
     }
     push!(z, entry(e, OWN, t::S_RETURN));
     z.tab = T_GIVEN.as_ptr();
-    operand!(z)
+    then!(z, f)
 });
 step!(throw, z => {
     if unlikely(!(*z.s()).goes_on(z.p + 1)) {
@@ -644,7 +648,7 @@ const W_FINALLY: u8 = 2;
 const W_DO: u8 = 3;
 const W_DEFAULT: u8 = 4;
 /// No part of a statement but all of one, with a comment `/* @__NO_SIDE_EFFECTS__ */` in front of it: the address is its first token.
-const W_HINT: u8 = 5;
+pub(crate) const W_HINT: u8 = 5;
 /// The same with `declare` in front of it, see there.
 pub(crate) const W_DECLARE: u8 = 6;
 

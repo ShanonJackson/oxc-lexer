@@ -14,7 +14,7 @@ const FRAGMENT: u8 = tag!(Expression::JSXFragment);
 impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
     /// An element or a fragment from its first `<`, as an expression.
     pub unsafe fn jsx(&mut self, open: usize, ctx: u32) -> (Val, usize) {
-        if self.full() {
+        if self.full(open) {
             return self.refuse(open);
         }
         if self.k(open + 1) == Gt {
@@ -43,7 +43,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             (v, q) = if self.is(q, NAMEISH) {
                 self.attribute(q, ctx)
             } else if self.k(q) == LBrace && self.k(q + 1) == Ellipsis {
-                let (v, e) = self.binary(q + 2, COMMA, fresh(ctx));
+                let (v, e) = self.binary(q + 2, fresh(ctx));
                 let e = self.expect(e, RBrace);
                 (self.one(tag!(JSXAttributeItem::SpreadAttribute), q, e, id(q, 2), 0, v), e)
             } else {
@@ -94,7 +94,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
                     (Val::new(tag!(JSXChild::Text), node), q + 1)
                 }
                 LBrace if self.k(q + 1) == Ellipsis => {
-                    let (v, e) = self.binary(q + 2, COMMA, fresh(ctx));
+                    let (v, e) = self.binary(q + 2, fresh(ctx));
                     let e = self.expect(e, RBrace);
                     (self.one(tag!(JSXChild::Spread), q, e, id(q, 2), 0, v), e)
                 }
@@ -121,7 +121,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             *node.cast::<u64>().add(1) = id(open, 3) as u64;
             (Val::new(tag!(JSXExpression::EmptyExpression), node), open + 1)
         } else {
-            self.binary(open + 1, COMMA, fresh(ctx))
+            self.binary(open + 1, fresh(ctx))
         };
         let q = self.expect(q, RBrace);
         (self.one(0, open, q, id(open, 2), 0, v), q)
@@ -205,15 +205,14 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             Dot => {}
             _ if this => return (self.bare(tag!(JSXElementName::ThisExpression), p, q, id(p, 0)), q),
             // A variable starts with something else than a small letter.
-            _ if !first.is_ascii_lowercase() && !self.text(p).contains('-') => return (Val::new(tag!(JSXElementName::IdentifierReference), self.key_name(p)), q),
+            _ if !first.is_ascii_lowercase() && !self.text(p).contains('-') => {
+                return (Val::new(tag!(JSXElementName::IdentifierReference), self.key_name(p)), q);
+            }
             _ => {
                 let node = self.take(32);
                 self.jsx_identifier(node, p);
                 return (Val::new(tag!(JSXElementName::Identifier), node), q);
             }
-        }
-        if self.text(p).contains('-') {
-            return self.refuse(p);
         }
         let mut object = if this {
             self.bare(tag!(JSXMemberExpressionObject::ThisExpression), p, q, id(p, 0))

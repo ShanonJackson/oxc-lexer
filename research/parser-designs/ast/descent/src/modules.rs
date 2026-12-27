@@ -1,4 +1,4 @@
-//! `import` and `export`. There are few of them in a file, so that their nodes are made with the typed constructors.
+//! `import` and `export`. There are few of them in a file, so that their nodes are made with the typed constructors, except for the names in braces.
 use crate::nodes::*;
 use crate::parser::*;
 use ast_common::kinds::*;
@@ -8,6 +8,30 @@ use ast_common::tag;
 use oxc_allocator::{Box as ABox, Vec as AVec};
 use oxc_ast::ast::*;
 use oxc_span::Span;
+use std::mem::MaybeUninit;
+
+/// How many words an `ExportSpecifier` has.
+const SPECIFIER: usize = 16;
+/// The number of a variant of `ModuleExportName`, in which there are the nodes themselves, 8 bytes behind the start, and not pointers to them.
+macro_rules! name_tag {
+    ($variant:ident, $words:literal) => {
+        const {
+            assert!(size_of::<ModuleExportName>() == 8 + 48);
+            // SAFETY: nobody looks at the node, and all of its fields may be ones.
+            let x = ModuleExportName::$variant(unsafe { std::mem::transmute::<[u64; $words], _>([1; $words]) });
+            // SAFETY: the first byte is the number of the variant.
+            unsafe { *(&raw const x).cast::<u8>() }
+        }
+    };
+}
+const JUST_NAME: u8 = name_tag!(IdentifierName, 4);
+const VARIABLE: u8 = name_tag!(IdentifierReference, 4);
+const STRING_NAME: u8 = name_tag!(StringLiteral, 6);
+
+/// `type` in front of a name, or not.
+fn kind_of(only_type: bool) -> ImportOrExportKind {
+    if only_type { ImportOrExportKind::Type } else { ImportOrExportKind::Value }
+}
 
 impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     /// Whether a module can export a thing under the name at `p`: any word or a string.
@@ -15,14 +39,16 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     unsafe fn is_module_name(&self, p: usize) -> bool {
         self.is(p, NAMEISH) || self.k(p) == String
     }
-    /// The first or, with `which` 1, the second node for such a name.
-    unsafe fn module_name(&mut self, p: usize, which: u32) -> ModuleExportName<'a> {
+    /// Such a name as a `ModuleExportName` at `to`.
+    #[inline(always)]
+    unsafe fn module_name(&mut self, to: *mut u8, p: usize) {
         if self.k(p) == String {
-            let mut literal = self.string_literal(p);
-            literal.node_id = ast_common::raw::node_id(id(p, which));
-            return ModuleExportName::StringLiteral(literal);
+            *to = STRING_NAME;
+            copy(self.string(p).node(), to.add(8), 6);
+        } else {
+            *to = JUST_NAME;
+            self.name_at(to.add(8), p, 0);
         }
-        ModuleExportName::IdentifierName(self.name_as(p, which))
     }
     /// The name at `p` as an `IdentifierName`, a `BindingIdentifier` or an `IdentifierReference`, which have the same layout.
     pub(crate) unsafe fn name_as<T>(&mut self, p: usize, which: u32) -> T {
@@ -153,13 +179,16 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             if !self.is_name(local, ctx) {
                 return self.fail(local);
             }
-            let imported = self.module_name(q, 0);
-            let binding = self.name_as(local, !renamed as u32);
+            let node = self.node(104, p, local + 1, id(p, 2), kind_of(only_type) as u32);
+            self.module_name(node.add(16), q);
+            if renamed {
+                self.name_at(node.add(72), local, 0);
+            } else {
+                copy(node.add(24), node.add(72), 4);
+                *node.add(72 + 8).cast::<u32>() = id(q, 1);
+            }
+            self.push(Val::new(tag!(ImportDeclarationSpecifier::ImportSpecifier), node));
             q = local + 1;
-            let kind = if only_type { ImportOrExportKind::Type } else { ImportOrExportKind::Value };
-            let x = ImportSpecifier::new(self.span(p, q), imported, binding, kind, &self.with(id(p, 2)));
-            let v = self.put(tag!(ImportDeclarationSpecifier::ImportSpecifier), x);
-            self.push(v);
             if self.k(q) != Comma {
                 break;
             }
@@ -186,7 +215,11 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
                 q = self.fail(q);
                 break;
             }
-            let key = if self.k(q) == String { ImportAttributeKey::StringLiteral(self.string_literal(q)) } else { ImportAttributeKey::Identifier(self.name_as(q, 0)) };
+            let key = if self.k(q) == String {
+                ImportAttributeKey::StringLiteral(self.string_literal(q))
+            } else {
+                ImportAttributeKey::Identifier(self.name_as(q, 0))
+            };
             let value = self.string_literal(q + 2);
             entries.push(ImportAttribute::new(self.span(q, q + 3), key, value, &self.with(id(q + 1, 2))));
             q += 3;
@@ -205,10 +238,11 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     }
 
     /// `export ..` as a statement.
+    #[inline(never)]
     pub unsafe fn export(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         self.is_module(ctx);
         let (v, q) = self.exported(p, ctx);
-        if self.marked {
+        if self.is_marked(p) || self.is_marked(p + 1) {
             // Behind `default` or in front of what is exported they have been found already.
             self.apply_to_statement(p, v);
             self.apply_to_statement(p + 1, v);
@@ -239,7 +273,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             KwAsync if self.k(q + 1) == KwFunction && !self.nl(q + 1) => self.statement(q, ctx),
             _ if !self.ts => return self.refuse(q),
             Eq => {
-                let (v, e) = self.binary(q + 1, COMMA, fresh(ctx));
+                let (v, e) = self.binary(q + 1, fresh(ctx));
                 let e = self.semicolon(e);
                 return (self.one(tag!(Statement::TSExportAssignment), p, e, id(p, 2), 0, v), e);
             }
@@ -294,13 +328,13 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         if function.1 != 0 {
             return (function.0.with_tag(tag!(ExportDefaultDeclarationKind::FunctionDeclaration)), function.1);
         }
-        let (v, q) = self.binary(p, COMMA, fresh(ctx));
+        let (v, q) = self.binary(p, fresh(ctx));
         (v, self.semicolon(q))
     }
 
     /// `export { a, b as c } from "m"`
     unsafe fn export_list(&mut self, p: usize, open: usize, kind: ImportOrExportKind, ctx: u32) -> (Val, usize) {
-        let mut specifiers = AVec::new_in(&self.input.allocator);
+        let base = self.top;
         let mut q = open + 1;
         // The first name that cannot be one of this module.
         let mut foreign = 0;
@@ -316,17 +350,26 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             if foreign == 0 && !self.is_name(q, ctx) {
                 foreign = q;
             }
-            let local = self.module_name(q, 0);
-            let exported = self.module_name(last, !renamed as u32);
+            let node = self.top.cast::<u8>();
+            self.top = self.top.add(SPECIFIER);
+            self.head(node, first, last + 1, id(first, 2), kind_of(only_type) as u32);
+            self.module_name(node.add(16), q);
+            if renamed {
+                self.module_name(node.add(72), last);
+            } else {
+                copy(node.add(16), node.add(72), 7);
+                *node.add(80 + 8).cast::<u32>() = id(q, 1);
+            }
             q = last + 1;
-            let kind = if only_type { ImportOrExportKind::Type } else { ImportOrExportKind::Value };
-            specifiers.push(ExportSpecifier::new(self.span(first, q), local, exported, kind, &self.with(id(first, 2))));
             if self.k(q) != Comma {
                 break;
             }
             q += 1;
         }
         let q = self.expect(q, RBrace);
+        let mut specifiers = MaybeUninit::<AVec<ExportSpecifier>>::uninit();
+        self.structs::<SPECIFIER>(base, specifiers.as_mut_ptr().cast());
+        let mut specifiers = specifiers.assume_init();
         if self.k(q) == KwFrom {
             if self.k(q + 1) != String {
                 return self.refuse(q + 1);
@@ -342,9 +385,8 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         }
         // Without `from` the first names are variables of this module.
         for specifier in &mut specifiers {
-            if let ModuleExportName::IdentifierName(name) = &specifier.local {
-                specifier.local = ModuleExportName::IdentifierReference(std::mem::transmute_copy::<IdentifierName, IdentifierReference>(name));
-            }
+            // The two look the same but for their number. A string cannot be here, since `foreign` is 0.
+            *(&raw mut specifier.local).cast::<u8>() = VARIABLE;
         }
         let q = self.semicolon(q);
         let x = ExportNamedDeclaration::new(self.span(p, q), specifiers, kind, &self.with(id(p, 2)));
@@ -358,7 +400,9 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             if !self.is_module_name(q + 1) {
                 return self.refuse(q + 1);
             }
-            exported = Some(self.module_name(q + 1, 0));
+            let mut name = MaybeUninit::<ModuleExportName>::uninit();
+            self.module_name(name.as_mut_ptr().cast(), q + 1);
+            exported = Some(name.assume_init());
             q += 2;
         }
         let q = self.expect(q, KwFrom);

@@ -26,9 +26,10 @@ unsafe fn unwrap(mut v: Val) -> Val {
         }
     }
 }
-/// The token that a node has its id from.
+/// The token that a node has its id from. Some nodes of the leaf pass have the complement of the number.
 pub(crate) unsafe fn token(v: Val) -> usize {
-    (*v.node().add(8).cast::<u32>() as usize).saturating_sub(4) / 4
+    let id = *v.node().add(8).cast::<u32>();
+    (id.min(!id) as usize).saturating_sub(4) / 4
 }
 /// Whether this is `a = b` and not `a += b`.
 unsafe fn is_plain(v: Val) -> bool {
@@ -234,8 +235,8 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         }
         self.binding_of(v).write(rest.add(16));
     }
-    /// The target of an assignment as a `BindingPattern`, if it is one of a parameter: `([a] = b) => c`. `outside` says that the caller has made sure that it is not
-    /// in parentheses, which a target does not show.
+    /// The target of an assignment as a `BindingPattern`, if it is one of a parameter: `([a] = b) => c`. `outside` says that the caller has made sure that it
+    /// is not in parentheses, which a target does not show.
     unsafe fn binding_of_target(&mut self, v: Val, outside: bool) -> Val {
         if self.failed() {
             return self.nothing();

@@ -8,6 +8,7 @@ pub(crate) const NAMESPACE: usize = 1 << 61;
 /// `<` behind an operand: type arguments, or an operator.
 step!(less, z => {
     let ctx = ctx!(z);
+    let mut v = *val!(z, z.p - 1);
     let i = call!(z, try_type_arguments(z.p, ctx));
     let s = z.s();
     let behind_optional = kind!(z, z.p - 1) == OptionalChain;
@@ -18,7 +19,6 @@ step!(less, z => {
         go!(z, (*z.tab.add(E + c::LT as usize)).0)
     }
     let types = (*s).slot;
-    let mut v = *val!(z, z.p - 1);
     let k = kind!(z, i);
     if k == LParen {
         if z.tab == T_NEW.as_ptr() {
@@ -121,6 +121,18 @@ step!(as_type, z => {
     }
     let v = *v & !LEVEL;
     let i = call!(z, casts(z.p, v, last, ctx));
+    if unlikely(i & WHOLE != 0) {
+        // In `a || b + c as d * e` all that binds as tightly as `b + c` ends with the type, and the operator behind it takes `a || b + c as d`. `a + b as c * d` is
+        // an error.
+        let i = i & !WHOLE;
+        if lv!(z.top) < INFIX {
+            bad!(z, i)
+        }
+        let mut v: *const u64 = val!(z, i - 1);
+        give!(z, v, end!(z, i - 1));
+        replace!(z, i - 1, *v & !LEVEL);
+        tail!(z, i)
+    }
     tail!(z, i)
 });
 /// `a!`
@@ -227,7 +239,8 @@ step!(declare, z => {
         bad!(z, z.p)
     }
     // Not a node but a token, and what this changes. Behind `export`, `await` keeps its meaning.
-    let exported = lv!(z.top) == PLAIN && *z.top as u8 == tag!(Statement::ExportDeclaration);
+    let t = z.top.sub((*z.top as u16 == W_HINT as u16 | (PART as u16) << 8) as usize);
+    let exported = lv!(t) == PLAIN && *t as u8 == tag!(Statement::ExportDeclaration);
     let ctx = if exported { (*s).ctx } else { (*s).ctx & !(AWAIT_CTX | UNDECIDED) } | AMBIENT;
     push!(z, entry((z.p << 17 | ((*s).ctx ^ ctx) as usize) as *const u8, PART, W_DECLARE));
     (*s).ctx = ctx;

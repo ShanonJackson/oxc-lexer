@@ -168,7 +168,10 @@ static T_CHAIN: T = {
 /// Behind `++` or `--`.
 static T_PREFIX: T = unit(F(prefix_end::<false>), F(prefix_end::<true>));
 /// Behind a comment `/* @__PURE__ */`.
-static T_PURE: T = unit(F(mark_end::<false>), F(mark_end::<true>));
+const T_PURE_: T = unit(F(mark_end::<false>), F(mark_end::<true>));
+static T_PURE: T = T_PURE_;
+/// The same in a decorator, which `[` does not belong to.
+static T_PURE_DECORATOR: T = with(T_PURE_, c::LB, F(mark_end::<false>));
 /// Behind `new`.
 static T_NEW: T = {
     let mut t = with(unit(F(new_end::<false>), F(new_end::<true>)), c::LP, F(new_arguments));
@@ -183,7 +186,6 @@ pub(crate) static T_ONE: T = ONE;
 /// In the middle of a conditional. No class is 127: tables with the same entries could end up at the same address.
 pub(crate) static T_ONE_TERN: T = starting(ONE, 127, F(wrong));
 pub(crate) static T_ONE_NO_IN: T = with(ONE, c::REL, F(leave_relation));
-pub(crate) static T_ALL: T = with(ONE, c::COMMA, F(comma_seq));
 const UNIT: T = unit(F(leave_unit::<false>), F(leave_unit::<true>));
 pub(crate) static T_UNIT: T = UNIT;
 /// `@a [b]` is a decorator and a name in brackets.

@@ -42,11 +42,14 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
     /// A name or a pattern, without a default value: a `BindingPattern`.
     #[inline(always)]
     pub unsafe fn binding(&mut self, p: usize, ctx: u32) -> (Val, usize) {
-        if self.is_name(p, ctx) { (self.name(p).with_tag(BOUND), p + 1) } else { self.binding_pattern(p, ctx) }
+        if let Some(v) = self.usual_name(p) { (v.with_tag(BOUND), p + 1) } else { self.other_binding(p, ctx) }
     }
     #[inline(never)]
-    unsafe fn binding_pattern(&mut self, p: usize, ctx: u32) -> (Val, usize) {
-        if self.full() {
+    unsafe fn other_binding(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        if self.is_name(p, ctx) {
+            return (self.name(p).with_tag(BOUND), p + 1);
+        }
+        if self.full(p) {
             return self.refuse(p);
         }
         match self.k(p) {
@@ -62,8 +65,13 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
     }
     /// `v = a`
     unsafe fn with_default(&mut self, p: usize, v: Val, equals: usize, ctx: u32) -> (Val, usize) {
-        let (value, q) = self.binary(equals + 1, COMMA, fresh(ctx));
+        let (value, q) = self.binary(equals + 1, fresh(ctx));
         (self.two(DEFAULT_PATTERN, p, q, id(equals, 2), 0, v, value), q)
+    }
+
+    /// The token behind a rest element that ends in front of `q`: only where nothing is run, as in `declare function a([...b,])`, a comma can follow it.
+    unsafe fn ambient_comma(&self, q: usize, ctx: u32) -> usize {
+        q + (ctx & AMBIENT != 0 && self.k(q) == Comma) as usize
     }
 
     unsafe fn array_binding(&mut self, open: usize, ctx: u32) -> (Val, usize) {
@@ -83,7 +91,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
                     // It is the last one: no default value, no comma.
                     let (v, e) = self.binding(q + 1, ctx);
                     rest = self.one(0, q, e, id(q, 2), 0, v).node();
-                    q = e;
+                    q = self.ambient_comma(e, ctx);
                     break;
                 }
                 _ => {}
@@ -120,7 +128,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
                 }
                 let v = self.name(q + 1).with_tag(BOUND);
                 rest = self.one(0, q, q + 2, id(q, 2), 0, v).node();
-                q += 2;
+                q = self.ambient_comma(q + 2, ctx);
                 break;
             }
             let entry = self.top.cast::<u8>();
@@ -171,7 +179,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         }
         let q = self.expect(q, RBrace);
         let node = self.node(48, open, q, id(open, 2), 0);
-        self.structs(base, PROPERTY_WORDS, node.add(16));
+        self.structs::<PROPERTY_WORDS>(base, node.add(16));
         *node.cast::<*const u8>().add(5) = rest;
         (Val::new(OBJECT_PATTERN, node), q)
     }
@@ -204,7 +212,6 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         let from = v.node();
         self.plain_parameter(to, Val::read(from.add(16)));
         *to = *from.cast::<u64>();
-        *to.cast::<u32>().add(2) = *from.cast::<u32>().add(2) | 3;
         *to.add(8) = from.add(32) as u64;
     }
 
@@ -297,6 +304,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
                 RParen => break,
                 Ellipsis => {
                     (rest, q) = self.rest_parameter(q, q, ctx);
+                    q = self.ambient_comma(q, ctx);
                     break;
                 }
                 At if self.ts => {
@@ -305,7 +313,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
                     if self.k(e) == Ellipsis {
                         let (node, end) = self.rest_parameter(q, e, ctx);
                         node.add(16).cast::<[u64; 3]>().write(decorators);
-                        (rest, q) = (node, end);
+                        (rest, q) = (node, self.ambient_comma(end, ctx));
                         break;
                     }
                     q = self.parameter(q, e, decorators, ctx);
@@ -325,7 +333,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
     unsafe fn finish_parameters(&mut self, open: usize, base: *mut u64, q: usize, rest: *const u8, this: *const u8, kind: FormalParameterKind) -> Parameters {
         let q = self.expect(q, RParen);
         let node = self.node(48, open, q, id(open, 2), kind as u32);
-        self.structs(base, PARAMETER, node.add(16));
+        self.structs::<PARAMETER>(base, node.add(16));
         *node.cast::<*const u8>().add(5) = rest;
         Parameters { node, this, end: q }
     }
@@ -372,7 +380,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             }
         }
         if self.k(q) == Eq {
-            let (v, e) = self.binary(q + 1, COMMA, fresh(ctx));
+            let (v, e) = self.binary(q + 1, fresh(ctx));
             let place = self.take(16);
             v.write(place);
             *entry.add(8) = place as u64;
@@ -418,7 +426,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
     /// A function expression from `first`, which is the `async` in front of `function` at `p` or `p` itself.
     pub unsafe fn function_expression(&mut self, first: usize, p: usize, asynchronous: u32, ctx: u32) -> (Val, usize) {
         let mut q = p + 1;
-        let mut inner = BODY | asynchronous;
+        let mut inner = BODY | ctx & AMBIENT | asynchronous;
         if self.k(q) == Star {
             inner |= YIELD;
             q += 1;
@@ -432,7 +440,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
     /// The same as a statement. `nameless`: behind `export default`, where it needs no name.
     pub unsafe fn function_declaration(&mut self, first: usize, p: usize, asynchronous: u32, ctx: u32, nameless: bool) -> (Val, usize) {
         let mut q = p + 1;
-        let mut inner = BODY | asynchronous;
+        let mut inner = BODY | ctx & AMBIENT | asynchronous;
         if self.k(q) == Star {
             inner |= YIELD;
             q += 1;
@@ -445,7 +453,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         let open = q + (name != 0) as usize;
         let (node, q) = self.function_from(first, id(p, 2), name, Role::Declaration, open, inner, ctx, true);
         let v = Val::new(FUNCTION_DECLARATION, node);
-        if self.marked {
+        if self.is_marked(first) {
             self.apply_no_side_effects(first, v.with_tag(FUNCTION));
         }
         (v, q)
@@ -454,23 +462,33 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
     pub(crate) unsafe fn method(&mut self, open: usize, accessor: Accessor, inner: u32, ctx: u32, bodyless: bool) -> (*mut u8, usize) {
         let (node, q) = self.function_from(open, id(open, 3), 0, Role::Method, open, inner, ctx, bodyless);
         if accessor != Accessor::None && !self.failed() {
-            // A getter has no parameters, a setter exactly one, which is not optional and has no modifiers.
-            let params = *node.cast::<*const u8>().add(8);
-            let (parameter, len) = items(params.add(16));
-            let plain = || parameter.add(12).cast::<[u8; 4]>().read() == [0, NO_ACCESS, 0, 0];
-            if len != (accessor == Accessor::Set) as usize || *params.cast::<u64>().add(5) != 0 || len == 1 && !plain() {
+            let parts = node.cast::<*const u8>();
+            if !Self::fits_accessor(accessor, *parts.add(6), *parts.add(8), *parts.add(9)) {
                 return (node, self.fail(open));
             }
         }
         (node, q)
     }
+    /// Whether an accessor can have these type parameters, parameters and return type: a getter has no parameters, a setter exactly one, which is not optional
+    /// and has no modifiers, and no return type. Neither of them has type parameters.
+    pub(crate) unsafe fn fits_accessor(accessor: Accessor, types: *const u8, params: *const u8, returns: *const u8) -> bool {
+        let setter = accessor == Accessor::Set;
+        let (parameter, len) = items(params.add(16));
+        let rest = *params.cast::<*const u8>().add(5);
+        let plain = || parameter.add(12).cast::<[u8; 4]>().read() == [0, NO_ACCESS, 0, 0];
+        types.is_null() && rest.is_null() && len == setter as usize && (!setter || returns.is_null() && plain())
+    }
 
-    /// A `Function` from its parameters on. `name` is the token of its name, or 0. `bodyless`: an overload, a declaration or an abstract method may end behind the
-    /// parameters.
+    /// A `Function` from its parameters on. `name` is the token of its name, or 0. `bodyless`: an overload, a declaration or an abstract method may end behind
+    /// the parameters.
     #[allow(clippy::too_many_arguments)]
     unsafe fn function_from(&mut self, first: usize, id: u32, name: usize, role: Role, open: usize, inner: u32, ctx: u32, bodyless: bool) -> (*mut u8, usize) {
         let node = self.take(96);
-        if name != 0 { self.name_at(node.add(16), name, 0) } else { copy(self.blank.name.as_ptr().cast(), node.add(16), 4) }
+        if name != 0 {
+            self.name_at(node.add(16), name, 0)
+        } else {
+            copy(self.blank.name.as_ptr().cast(), node.add(16), 4)
+        }
         let awaited = self.awaited;
         let (mut types, mut returns, mut q) = (null(), null(), open);
         if self.ts && self.k(q) == Lt {
@@ -519,8 +537,8 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
         (node, q)
     }
 
-    /// The directives at the start of a program, function or namespace, as a vector at `to`: statements that are only a string. If another statement starts with a
-    /// string, it is left on the stack.
+    /// The directives at the start of a program, function or namespace, as a vector at `to`: statements that are only a string. If another statement starts
+    /// with a string, it is left on the stack.
     pub(crate) unsafe fn directives(&mut self, mut q: usize, ctx: u32, to: *mut u8) -> usize {
         let base = self.top;
         while self.k(q) == String {
@@ -532,7 +550,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             }
             let v = Val::read(statement.node().add(16));
             if statement.tag() != tag!(Statement::ExpressionStatement) || v.tag() != STRING {
-                self.structs(base, DIRECTIVE, to);
+                self.structs::<DIRECTIVE>(base, to);
                 self.push(statement);
                 return q;
             }
@@ -545,7 +563,7 @@ impl<const LEAVES: bool> Parser<'_, '_, LEAVES> {
             *entry.cast::<u64>().add(8) = self.src.add(start + 1) as u64;
             *entry.cast::<u64>().add(9) = (end - start - 2) as u64;
         }
-        self.structs(base, DIRECTIVE, to);
+        self.structs::<DIRECTIVE>(base, to);
         q
     }
 }

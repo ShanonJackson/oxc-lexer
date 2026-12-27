@@ -2,13 +2,12 @@
 //! have other names but nearly the same shapes.
 //!
 //! What stands in front of an event is an element or, in the tables whose name ends with `VALUE`, a default value.
-use crate::events::*;
-use crate::expressions::{array, elision, property, strip, target, word};
+use crate::expressions::{elision, open_array, property, strip, target, word};
 use crate::machine::*;
 use crate::nodes::*;
 use crate::tables::*;
 use ast_common::raw::Val;
-use joined::roles::*;
+use lanes::roles::*;
 
 /// An expression as an element of a pattern. Only in an assignment there may be parentheses around it.
 #[inline(always)]
@@ -27,7 +26,7 @@ macro_rules! part { ($z:ident, $target:expr, $value:expr) => {{
 
 step!(array_pattern<const TARGET: bool>(z) {
     let table = if TARGET { ARRAY_TARGET_TABLE.as_ptr() } else { ARRAY_PATTERN_TABLE.as_ptr() };
-    let n = array!(z, 48, ARRAY_PATTERN_TABLE);
+    let n = open_array!(z, 48, ARRAY_PATTERN_TABLE);
     set8(n.add(40), 0);
     z.tab = table;
     frame!(z).home = table;
@@ -54,7 +53,7 @@ step!(array_pattern_done<const TARGET: bool>(z) {
     let bytes = listed!(z);
     list!(z, n.add(16), base, bytes, array_pattern_done::<TARGET>);
     set_end(n, end_of!(z, z.i));
-    *z.val.add(z.i) = Val::new(if TARGET { ARRAY_TARGET } else { ARRAY_PATTERN }, n);
+    val!(z, z.i) = Val::new(if TARGET { ARRAY_TARGET } else { ARRAY_PATTERN }, n);
     z.top = base;
     pop!(z);
     next!(z)
@@ -143,7 +142,7 @@ step!(object_pattern_done<const TARGET: bool>(z) {
         records!(z, n.add(16), base, bytes, 48, object_pattern_done::<TARGET>);
     }
     set_end(n, end_of!(z, z.i));
-    *z.val.add(z.i) = Val::new(if TARGET { OBJECT_TARGET } else { OBJECT_PATTERN }, n);
+    val!(z, z.i) = Val::new(if TARGET { OBJECT_TARGET } else { OBJECT_PATTERN }, n);
     z.top = base;
     pop!(z);
     next!(z)
@@ -203,7 +202,7 @@ step!(
 /// `a` in `{ a }`: the key is a copy of the value.
 pattern_shorthand(z) {
     let i = z.i;
-    let x = *z.val.add(i);
+    let x = val!(z, i);
     let key = alloc!(z, 32);
     copy32(key, x.node());
     *key.add(8).cast::<u32>() = id(i, 1);
@@ -219,7 +218,7 @@ step!(
 /// The same in an assignment, where the name itself is a part of the node.
 target_shorthand(z) {
     let i = z.i;
-    let x = *z.val.add(i);
+    let x = val!(z, i);
     let p = alloc!(z, 64);
     set8(p, *z.spans.add(i));
     set_id(p, id(i, 2), 0);

@@ -8,11 +8,13 @@ step!(infix<const LEVEL: u8, const TAG: u8>, z => {
     if unlikely(lv!(z.top) >= least || LEVEL == ANDAND && lv!(z.top) == NULLISH) {
         go!(z, infix_after::<LEVEL, TAG>)
     }
+    let f = ahead!(z, A);
     infix_node!(z, LEVEL, TAG, val!(z, z.p - 1));
-    operand!(z)
+    then!(z, f)
 });
 /// The operator in front holds at least as tightly.
 step!(infix_after<const LEVEL: u8, const TAG: u8>, z => {
+    let f = ahead!(z, A);
     let mut v: *const u64 = val!(z, z.p - 1);
     let end = end!(z, z.p - 1);
     while lv!(z.top) >= LEVEL {
@@ -25,7 +27,7 @@ step!(infix_after<const LEVEL: u8, const TAG: u8>, z => {
         bad!(z, z.p)
     }
     infix_node!(z, LEVEL, TAG, v);
-    operand!(z)
+    then!(z, f)
 });
 step!(power, z => {
     // Right associative, and nothing prefixed on its left
@@ -36,6 +38,7 @@ step!(power, z => {
     operand!(z)
 });
 step!(question, z => {
+    let f = ahead!(z, A, T_COND.as_ptr());
     let mut v: *const u64 = val!(z, z.p - 1);
     if lv!(z.top) >= INFIX {
         let end = end!(z, z.p - 1);
@@ -48,16 +51,17 @@ step!(question, z => {
     w64(e, 8, id(z.p, 2) as u64);
     put(v, e.add(16));
     open!(z, T_COND, entry(e, 0, t::CONDITIONAL));
-    operand!(z)
+    then!(z, f)
 });
 step!(cond_colon, z => {
+    let f = ahead!(z, A, (*z.fp.sub(1) as *const F));
     let mut v: *const u64 = val!(z, z.p - 1);
     settle!(z, v);
     let e = *z.fp;
     put(v, node(e).add(32));
     shut!(z);
     push!(z, e | (LOW as u64) << 8);
-    operand!(z)
+    then!(z, f)
 });
 /// `a ? :`, `a ? ,` or `a ? )`: perhaps an optional parameter.
 step!(cond_empty, z => {
@@ -69,6 +73,7 @@ step!(cond_empty, z => {
 });
 /// `=` or `op=`.
 step!(assign, z => {
+    let f = ahead!(z, A);
     let v = *val!(z, z.p - 1);
     let tag = target_tag!(v, go!(z, assign_rare));
     if unlikely(lv!(z.top) >= INFIX) {
@@ -79,7 +84,7 @@ step!(assign, z => {
     w64(e, 8, id(z.p, 2) as u64 | (*OPERATOR.as_ptr().add(kind!(z, z.p) as usize) as u64) << 32);
     put_as(v, e.add(16), tag);
     push!(z, entry(e, LOW, t::ASSIGN));
-    operand!(z)
+    then!(z, f)
 });
 /// The same behind anything but a name or a member: a pattern, a target in parentheses, or nothing that could be one.
 step!(assign_rare, z => {
@@ -98,11 +103,12 @@ step!(assign_rare, z => {
     operand!(z)
 });
 step!(unary, z => {
+    let f = ahead!(z, A);
     let e = new!(z, 32);
     w64(e, 0, from!(z, z.p) as u64);
     w64(e, 8, id(z.p, 2) as u64 | (*PREFIX.as_ptr().add(kind!(z, z.p) as usize) as u64) << 32);
     push!(z, entry(e, UNARY, t::UNARY));
-    operand!(z)
+    then!(z, f)
 });
 step!(await_, z => {
     if unlikely((*z.s()).ctx & (AWAIT_CTX | UNDECIDED) != AWAIT_CTX) {
@@ -205,6 +211,7 @@ pub(crate) const TAIL: usize = 1 << 62;
 
 /// `.a`
 step!(dot, z => {
+    sure!(z);
     if unlikely(!is!(kind!(z, z.p + 1), DOTTED)) {
         bad!(z, z.p + 1)
     }
@@ -220,6 +227,7 @@ step!(optional, z => {
         w64(e, 8, id(z.p, 2) as u64);
         open!(z, T_CHAIN, entry(e, 0, t::CHAIN));
     }
+    sure!(z);
     if z.c as u8 & SELF != 0 {
         if !matches!(z.c as u8 ^ SELF, c::LP | c::LB | c::LT) {
             bad!(z, z.p + 1)
@@ -258,6 +266,7 @@ step!(chain_end<const BEHIND: bool>, z => {
 });
 /// `(` of a call. `CHAIN`: there is a `?.` in front of it or further on the left.
 step!(call_open<const CHAIN: bool>, z => {
+    let f = ahead!(z, A, T_ARGS.as_ptr());
     let v = val!(z, z.p - 1);
     let e = new!(z, 64);
     let optional = CHAIN && kind!(z, z.p - 1) == OptionalChain;
@@ -268,32 +277,34 @@ step!(call_open<const CHAIN: bool>, z => {
     if z.c & 0x7F == c::RP as usize {
         // `f()`, `f(a)`, `f(a.b)`
         let (q, n) = (z.q, z.c as u64 >> 7 ^ 1);
-        put(val!(z, q - 1), e.add(64));
-        w64(e, 40, e as u64 + 64);
+        put(val!(z, q - 1), e.sub(16));
+        w64(e, 40, e as u64 - 16);
         w64(e, 48, n | n << 32);
         w64(e, 56, (*z.s()).arena);
-        z.bump = e.add(64 + 16 * n as usize);
+        z.bump = e.sub(16 * n as usize);
         w32(e, 4, end!(z, q));
         *val!(z, q) = entry(e, 0, t::CALL);
         from_token!(z, q + 1);
         after!(z)
     }
     open!(z, T_ARGS, entry(e, 0, t::CALL));
-    operand!(z)
+    then!(z, f)
 });
 step!(comma_list, z => {
+    let f = ahead!(z, A);
     let mut v: *const u64 = val!(z, z.p - 1);
     settle!(z, v);
     element!(z, v);
-    operand!(z)
+    then!(z, f)
 });
 /// A list of expressions ends at `p`, its vector lies `AT` bytes behind the start of the node.
 step!(close_list<const AT: usize>, z => {
+    let f = ahead!(z, C, (*z.fp.sub(1) as *const F));
     let mut v: *const u64 = val!(z, z.p - 1);
     settle!(z, v);
     element!(z, v);
     list_end!(z, AT);
-    after!(z)
+    then!(z, f)
 });
 /// `[]`, `f(a, )`, `[a, ]`
 step!(close_empty<const AT: usize>, z => {
@@ -365,11 +376,11 @@ step!(new, z => {
         let w = info!(z, open + 1);
         if w as u8 & !SELF == c::RP {
             let (q, n) = (open + (w >> 8) as usize, (w >> 7 & 1 ^ 1) as u64);
-            put(val!(z, q - 1), e.add(64));
-            w64(e, 40, e as u64 + 64);
+            put(val!(z, q - 1), e.sub(16));
+            w64(e, 40, e as u64 - 16);
             w64(e, 48, n | n << 32);
             w64(e, 56, (*z.s()).arena);
-            z.bump = e.add(64 + 16 * n as usize);
+            z.bump = e.sub(16 * n as usize);
             w32(e, 4, end!(z, q));
             *val!(z, q) = entry(e, 0, t::NEW);
             from_token!(z, q + 1);
@@ -569,7 +580,7 @@ step!(close_group, z => {
     w32(node(e), 4, end!(z, z.p));
     *val!(z, z.p) = e;
     shut!(z);
-    if unlikely(z.c as u8 == c::COLON | SELF) {
+    if unlikely(z.c as u8 == c::COLON | SELF || z.c as u8 == c::MARK | SELF && kind!(z, z.q) == Colon) {
         go!(z, group_colon)
     }
     after!(z)
@@ -591,7 +602,7 @@ step!(group_colon, z => {
         after!(z)
     }
     if i == AGAIN {
-        z.bump = e;
+        z.bump = e.add(GROUP_SIZE);
         event_at!(z, open);
         go!(z, group)
     }
@@ -678,8 +689,12 @@ step!(seq_end<const BEHIND: bool>, z => {
         event_at!(z, i);
         other!(z)
     }
-    // No call or member can follow. One that seems to do so starts a statement in the next line: `a, b++⏎(c)`.
-    after_tail!(z)
+    // What stands here did not belong to the last part: `(a, () => {} + b)` is an error, and in `a, b++⏎(c)` the next line starts a statement.
+    let x = *CLASS[(*z.s()).ts as usize].as_ptr().add(kind!(z, z.p) as usize);
+    if unlikely(!ends!(x | SELF)) {
+        other!(z)
+    }
+    go!(z, (*z.tab.add(E + x as usize)).0)
 });
 /// `in` ends an expression in the head of `for`.
 step!(seq_relation, z => {
@@ -755,7 +770,8 @@ step!(template_close, z => {
     let e = *z.fp;
     let literal = if e as u8 == t::TAGGED { node(e).add(40) } else { node(e) };
     let n = (z.top.offset_from_unsigned(z.fp) - 1) / 2;
-    let (parts, values) = (z.bump, z.bump.add(48 * (n + 1)));
+    let parts = new!(z, 48 * (n + 1) + 16 * n);
+    let values = parts.add(48 * (n + 1));
     let mut from: *const u64 = z.fp.add(1);
     for i in 0..n {
         let part = node(*from);
@@ -767,7 +783,6 @@ step!(template_close, z => {
     let part = node(*from);
     copy32(part, parts.add(48 * n));
     copy32(part.add(16), parts.add(48 * n + 16));
-    z.bump = values.add(16 * n);
     let end = end!(z, z.p);
     let arena = (*z.s()).arena;
     w32(node(e), 4, end);
@@ -787,54 +802,84 @@ step!(template_close, z => {
 
 /// An operand with a comment `/* @__PURE__ */` or `/* @__NO_SIDE_EFFECTS__ */` in front of it: what is attached to it, up to the last call, belongs to it.
 step!(mark, z => {
+    border!(z, A);
+    go!(z, mark_there)
+});
+step!(mark_there, z => {
     let s = z.s();
     let x = (*s).class_of(z.p);
     // Such a comment in front of an operator says nothing, and neither does one in front of the class that `new` makes something of.
     if z.tab == T_NEW.as_ptr() && x.wrapping_sub(c::TPL) <= c::NAME - c::TPL {
         go!(z, mark_operand)
     }
-    if z.tab == T_NEW.as_ptr() || (*s).is_prefix(z.p) {
+    // Nor one where no operand is.
+    if z.tab == T_NEW.as_ptr() || (*s).is_prefix(z.p) || ends!(x | SELF) {
         go!(z, (*z.tab.add(B + x as usize)).0)
     }
+    let decorator = z.tab == T_DECORATOR.as_ptr();
     // Not a node but a token
     open!(z, T_PURE, entry(z.p as *const u8, 0, t::PAREN));
+    if decorator {
+        z.tab = T_PURE_DECORATOR.as_ptr();
+    }
     go!(z, mark_operand)
 });
 /// The same at the start of a statement, which need not be an expression.
 step!(mark_statement, z => {
+    border!(z, S);
     let s = z.s();
-    // The statement as a whole may be what the comment is about.
-    hint!(z, z.p);
     let x = (*s).class_of(z.p) as usize;
+    if !ends!(x as u8 | SELF) {
+        // The statement as a whole may be what the comment is about.
+        hint!(z, z.p);
+    }
     if x.wrapping_sub(c::TPL as usize) <= (c::NAME - c::TPL) as usize {
         let e = (*s).operand_end(z.p);
         let k = (*s).class_of(e) as usize;
         if (*z.tab.add(S + k)).0 as usize == (*z.tab.add(A + k)).0 as usize {
-            go!(z, mark)
+            go!(z, mark_there)
         }
         // A label, or a word that starts a declaration
         z.p = e;
+        need!(z, e + 1);
         from_token!(z, e + 1);
         go!(z, (*z.tab.add(S + k)).0)
     }
-    if matches!(x as u8, c::LP | c::LB | c::NEW | c::TH) || x as u8 == c::ASYNC && kind!(z, z.p + 1) != KwFunction || x as u8 == c::IMPORT && matches!(kind!(z, z.p + 1), LParen | Dot) {
-        go!(z, mark)
+    let (k, next) = (kind!(z, z.p), kind!(z, z.p + 1));
+    let expression = match x as u8 {
+        c::LP | c::LB | c::NEW | c::TH => true,
+        c::ASYNC => next != KwFunction,
+        c::IMPORT => matches!(next, LParen | Dot),
+        c::LET => !(is!(next, IDENT) || matches!(next, LBrace | LBracket | Colon)),
+        // `await` and `yield` as names
+        c::AWAIT | c::ODD => k == KwSuper || is_name(k, (*s).ctx) && next != Colon,
+        _ => false,
+    };
+    if expression {
+        go!(z, mark_there)
     }
     go!(z, (*z.tab.add(R + x)).0)
 });
 /// There is such a comment in front of the event at hand, which does not care.
 step!(marked<const PART_: usize>, z => {
+    if PART_ == D {
+        border!(z, C);
+    } else if likely((*z.s()).no_mark(z.p)) {
+        tail!(z, z.p)
+    }
     let x = (*z.s()).class_of(z.p) as usize;
     go!(z, (*z.tab.add(PART_ + x)).0)
 });
 /// The same in front of a member of an object or a class.
 step!(marked_start, z => {
+    border!(z, S);
     let s = z.s();
     let x = (*s).class_of(z.p) as usize;
     if x.wrapping_sub(c::TPL as usize) <= (c::NAME - c::TPL) as usize {
         let e = (*s).operand_end(z.p);
         let k = (*s).class_of(e) as usize;
         z.p = e;
+        need!(z, e + 1);
         from_token!(z, e + 1);
         go!(z, (*z.tab.add(S + k)).0)
     }
@@ -848,6 +893,7 @@ step!(mark_operand, z => {
         let e = (*s).operand_end(z.p);
         let k = (*s).class_of(e) as usize;
         z.p = e;
+        need!(z, e + 1);
         from_token!(z, e + 1);
         go!(z, (*z.tab.add(A + k)).0)
     }

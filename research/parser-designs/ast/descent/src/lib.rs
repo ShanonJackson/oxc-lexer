@@ -19,21 +19,23 @@
 //! | `types.rs` | types, their parameters and arguments |
 //! | `declarations.rs` | declarations that only TypeScript has |
 //! | `jsx.rs` | JSX |
+//! | `rules.rs` | none: what other parsers can call |
 #![allow(non_upper_case_globals, reason = "the kinds of tokens have the names of the lexer")]
 #![allow(clippy::missing_safety_doc, reason = "all rules have the condition of `Parser::new`: the lanes and the block are those of the program")]
 #![allow(unsafe_op_in_unsafe_fn, reason = "nearly every line of a rule reads a lane or writes a node")]
-pub mod classes;
-pub mod declarations;
-pub mod expressions;
-pub mod functions;
-pub mod jsx;
-pub mod leaves;
-pub mod modules;
-pub mod nodes;
-pub mod parser;
-pub mod statements;
-pub mod targets;
-pub mod types;
+mod classes;
+mod declarations;
+mod expressions;
+mod functions;
+mod jsx;
+mod leaves;
+mod modules;
+mod nodes;
+mod parser;
+pub mod rules;
+mod statements;
+mod targets;
+mod types;
 
 use ast_common::comments::{Marks, comments};
 use ast_common::kinds::KwAwait;
@@ -45,13 +47,17 @@ use nodes::Blank;
 use oxc_allocator::Vec as AVec;
 use oxc_ast::ast::*;
 use oxc_span::SourceType;
-use parser::{AWAITS, MODULE, Memory, NO_ERROR, Parser, Parts, most, most_listed};
+use parser::{AWAITS, Cursors, MODULE, Memory, NO_ERROR, Parser, Parts, SURELY_AWAITS, most};
 use std::alloc::Layout;
 use std::mem::MaybeUninit;
 
-/// With `LEAVES` a pass over the tokens makes the nodes of all names and literals before the parser starts, otherwise the parser makes them where it meets them.
+/// The design in two variants.
+//
+// Nothing generic is public: the compiler would have to keep all rules callable for other crates, and rules would call each other through a table.
 #[derive(Default)]
-pub struct Descent<const LEAVES: bool> {
+pub struct Descent {
+    /// Whether a pass over the tokens makes the nodes of all names and literals before the parser starts. Otherwise the parser makes them where it meets them.
+    leaves: bool,
     memory: Memory,
     marks: Marks,
     val: Vec<Val>,
@@ -59,12 +65,12 @@ pub struct Descent<const LEAVES: bool> {
     blank: Blank,
 }
 
-impl<const LEAVES: bool> Design for Descent<LEAVES> {
+impl Design for Descent {
     fn name(&self) -> &'static str {
-        if LEAVES { "descent-leaves" } else { "descent" }
+        if self.leaves { "descent-leaves" } else { "descent" }
     }
     fn about(&self) -> &'static str {
-        if LEAVES {
+        if self.leaves {
             "conventional recursive descent behind a pass that makes the nodes of names and literals"
         } else {
             "conventional recursive descent, a function for every rule"
@@ -74,20 +80,21 @@ impl<const LEAVES: bool> Design for Descent<LEAVES> {
         true
     }
     fn parse<'a>(&mut self, input: &Input<'a, '_>) -> Result<Program<'a>, usize> {
-        let (tree, found) = self.run(input, false);
+        let (tree, found) = self.tree(input, false);
         if input.source_type.is_unambiguous() { self.decide(input, tree, found) } else { tree }
     }
 }
 
-impl<const LEAVES: bool> Descent<LEAVES> {
+impl Descent {
     /// Finds out what a source is that may be a script or a module, and has been read as a module.
     fn decide<'a>(&mut self, input: &Input<'a, '_>, tree: Result<Program<'a>, usize>, found: u32) -> Result<Program<'a>, usize> {
-        let mut module = found & MODULE != 0;
+        let mut module = found & (MODULE | SURELY_AWAITS) != 0;
         let mut tree = tree;
         // `await` can be a name in a script. If the text makes sense in both ways, it is one.
-        if !module && (found & AWAITS != 0 || tree.is_err() && input.kinds[..input.n].contains(&KwAwait)) {
-            match self.run(input, true) {
-                (Ok(script), found) if found & MODULE == 0 => tree = Ok(script),
+        let maybe = if tree.is_ok() { !module && found & AWAITS != 0 } else { found & MODULE == 0 && input.kinds[..input.n].contains(&KwAwait) };
+        if maybe {
+            match self.tree(input, true) {
+                (Ok(script), found) if found & (MODULE | SURELY_AWAITS) == 0 => (tree, module) = (Ok(script), false),
                 _ => module = true,
             }
         }
@@ -97,23 +104,28 @@ impl<const LEAVES: bool> Descent<LEAVES> {
     }
 
     /// The tree and `Parser::found`.
-    fn run<'a>(&mut self, input: &Input<'a, '_>, script: bool) -> (Result<Program<'a>, usize>, u32) {
+    fn tree<'a>(&mut self, input: &Input<'a, '_>, script: bool) -> (Result<Program<'a>, usize>, u32) {
+        if self.leaves { self.run::<true>(input, script) } else { self.run::<false>(input, script) }
+    }
+    fn run<'a, const LEAVES: bool>(&mut self, input: &Input<'a, '_>, script: bool) -> (Result<Program<'a>, usize>, u32) {
         let mut comments = comments(input, &mut self.marks);
         let n = input.n;
-        self.memory.list.reserve(most_listed(n));
+        self.memory.prepare(n, &self.marks);
         self.illegal.clear();
-        let before = if LEAVES { ast_common::leaves::most(input) } else { input.tokens.cooked_bytes().len().next_multiple_of(64) };
-        // SAFETY: the nodes of a token take less than what `most` counts for it, wherever the parser stops. The leaves have room of their own in front
-        // of them.
+        // Nodes go down from the end of the block. The leaves, or just the lexer's decoded text, lie behind them.
+        let behind = if LEAVES { ast_common::leaves::most(input) } else { input.tokens.cooked_bytes().len() }.next_multiple_of(64);
+        // SAFETY: the nodes of a token take less than what `most` counts for it, wherever the parser stops.
         unsafe {
-            let block = input.allocator.alloc_layout(Layout::from_size_align_unchecked(before + most(n) + 64, 64)).as_ptr();
+            let nodes = most(n).next_multiple_of(64);
+            let end = input.allocator.alloc_layout(Layout::from_size_align_unchecked(nodes + behind, 64)).as_ptr().add(nodes);
             let mut parts = Parts {
                 val: self.val.as_ptr(),
-                bump: block.add(before),
-                cooked: block,
+                bump: end,
+                cooked: end,
                 marks: &self.marks,
                 comments: comments.as_mut_slice(),
                 illegal: std::mem::take(&mut self.illegal),
+                read: Cursors::default(),
                 blank: &self.blank,
             };
             if LEAVES {
@@ -121,12 +133,12 @@ impl<const LEAVES: bool> Descent<LEAVES> {
                     self.val = vec![Val(0); (n + 130).next_power_of_two()];
                 }
                 let val = self.val.as_mut_ptr().add(2);
-                let mut leaves = Leaves::new(input, val, block, parts.illegal);
+                let mut leaves = Leaves::new(input, val, end, parts.illegal);
                 leaves.all(input);
-                (parts.val, parts.bump, parts.illegal) = (val, leaves.bump, leaves.illegal);
+                (parts.val, parts.illegal) = (val, leaves.illegal);
             } else {
                 let cooked = input.tokens.cooked_bytes();
-                block.copy_from_nonoverlapping(cooked.as_ptr(), cooked.len());
+                end.copy_from_nonoverlapping(cooked.as_ptr(), cooked.len());
             }
             let mut parser = Parser::<LEAVES>::new(*input, parts, &mut self.memory);
             let mut directives = MaybeUninit::<AVec<Directive>>::uninit();
@@ -144,5 +156,5 @@ impl<const LEAVES: bool> Descent<LEAVES> {
 
 /// The variants to compare, the best one first.
 pub fn all() -> Vec<Box<dyn Design>> {
-    vec![Box::new(Descent::<false>::default()), Box::new(Descent::<true>::default())]
+    vec![Box::new(Descent::default()), Box::new(Descent { leaves: true, ..Default::default() })]
 }

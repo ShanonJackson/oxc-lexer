@@ -42,9 +42,17 @@ static PICK: Pick = {
     Pick(t)
 };
 const SEEDS: u64 = 0x9E37_79B9 | 0x85EB_CA6B << 32;
+/// The most bytes that this holds for.
+pub(crate) const USUAL: u32 = 16;
+/// A token's place, length and text.
+#[derive(Clone, Copy)]
+pub(crate) struct Word {
+    span: u64,
+    pub len: u32,
+    text: *const u8,
+}
 
 /// The hash of a name of more than 16 bytes.
-#[inline(never)]
 unsafe fn long_hash(s: *const u8, len: usize) -> u32 {
     let at = |i: usize| s.add(i).cast::<u32>().read_unaligned();
     let a = at(0) ^ at(len / 3) ^ SEEDS as u32;
@@ -77,15 +85,20 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         }
         self.other_leaf(p, k)
     }
+    /// `this`, `null`, `true` or `false`
+    #[inline(always)]
+    pub(crate) unsafe fn word_literal(&mut self, p: usize, k: u8) -> Val {
+        let node = self.take(16);
+        *node.cast::<u64>() = *self.spans.add(p);
+        *node.cast::<u64>().add(1) = id(p, 0) as u64 | ((k == KwTrue) as u64) << 32;
+        Val::new(*TAGS.get_unchecked(k as usize), node)
+    }
     #[inline(never)]
-    unsafe fn other_leaf(&mut self, p: usize, k: u8) -> Val {
+    pub(crate) unsafe fn other_leaf(&mut self, p: usize, k: u8) -> Val {
         match k {
             String => self.string(p),
             Number | Decimal | Float | Binary | Octal | Hex => self.number(p),
-            KwThis | KwNull | KwTrue | KwFalse | KwSuper => {
-                let node = self.node(16, p, p + 1, id(p, 0), (k == KwTrue) as u32);
-                Val::new(TAGS[k as usize], node)
-            }
+            KwThis | KwNull | KwTrue | KwFalse | KwSuper => self.word_literal(p, k),
             TemplateNoSub => {
                 let quasi = self.element(p).cast();
                 let node = self.node(64, p, p + 1, id(p, 0), 0);
@@ -155,18 +168,53 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         if matches!(self.k(p), IdentEscaped | PrivateIdent | PrivateIdentEscaped) {
             return self.disguised(node, p);
         }
-        let start = self.start(p) as usize;
-        let len = self.end(p) as usize - start;
-        let y = _mm_shuffle_epi8(_mm_loadu_si128(self.src.add(start).cast()), _mm_load_si128(PICK.0.as_ptr().cast::<__m128i>().add(len & 31)));
+        let word = self.word(p);
+        if word.len <= USUAL { self.fill_name(node, p, word, self.usual_hash(word)) } else { self.make_long_name(node, p) }
+    }
+    #[inline(never)]
+    unsafe fn make_long_name(&mut self, node: *mut u8, p: usize) {
+        let word = self.word(p);
+        let hash = long_hash(word.text, word.len as usize);
+        self.fill_name(node, p, word, _mm_cvtsi64_si128(word.len as i64 | (hash as i64) << 32));
+    }
+    /// The name at `p` if it is just an identifier that is not very long.
+    #[inline(always)]
+    pub(crate) unsafe fn usual_name(&mut self, p: usize) -> Option<Val> {
+        if self.k(p) != Ident {
+            return None;
+        }
+        if LEAVES {
+            return Some(*self.val.add(p));
+        }
+        let word = self.word(p);
+        if word.len > USUAL {
+            return None;
+        }
+        let node = self.take(32);
+        self.fill_name(node, p, word, self.usual_hash(word));
+        Some(Val::new(NAME, node))
+    }
+    #[inline(always)]
+    pub(crate) unsafe fn word(&self, p: usize) -> Word {
+        let span = *self.spans.add(p);
+        let start = span as u32;
+        Word { span, len: (span >> 32) as u32 - start, text: self.src.add(start as usize) }
+    }
+    /// Length and hash of a word that is not too long, as they stand in the node.
+    #[inline(always)]
+    pub(crate) unsafe fn usual_hash(&self, word: Word) -> __m128i {
+        let y = _mm_shuffle_epi8(_mm_loadu_si128(word.text.cast()), _mm_load_si128(PICK.0.as_ptr().cast::<__m128i>().add((word.len & 31) as usize)));
         let z = _mm_xor_si128(_mm_xor_si128(y, _mm_unpackhi_epi64(y, y)), _mm_cvtsi64_si128(SEEDS as i64));
         let w = _mm_mul_epu32(z, _mm_srli_epi64::<32>(z));
-        let mut hash = _mm_cvtsi128_si64(_mm_xor_si128(w, _mm_srli_epi64::<32>(w))) as u32;
-        if len > 16 {
-            hash = long_hash(self.src.add(start), len);
-        }
-        self.head(node, p, p + 1, id(p, 0), 0);
-        *node.cast::<u64>().add(2) = self.src as u64 + start as u64;
-        *node.cast::<u64>().add(3) = len as u64 | (hash as u64) << 32;
+        _mm_unpacklo_epi32(_mm_cvtsi32_si128(word.len as i32), _mm_xor_si128(w, _mm_srli_epi64::<32>(w)))
+    }
+    #[inline(always)]
+    pub(crate) unsafe fn fill_name(&self, node: *mut u8, p: usize, word: Word, len_and_hash: __m128i) {
+        let node = node.cast::<u64>();
+        *node = word.span;
+        *node.add(1) = id(p, 0) as u64;
+        *node.add(2) = word.text as u64;
+        _mm_storel_epi64(node.add(3).cast(), len_and_hash);
     }
     /// A name with escapes, or one with a `#`, which does not belong to it.
     #[cold]
@@ -175,8 +223,11 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let text = if self.k(p) == PrivateIdent {
             &self.text(p)[1..]
         } else {
-            let s = self.input.tokens.atoms()[self.read.atoms];
-            self.read.atoms += 1;
+            let (before, at) = self.read.names;
+            let between = |from: usize, to: usize| self.input.kinds[from..to].iter().filter(|&&k| matches!(k, IdentEscaped | PrivateIdentEscaped)).count();
+            let before = if at <= p { before + between(at, p) } else { before - between(p, at) };
+            self.read.names = (before, p);
+            let s = self.input.tokens.atoms()[before];
             self.decoded(s.start(), s.end(), false).as_str().unwrap_or("")
         };
         let mut x = IdentifierName::new(self.span(p, p + 1), "", &self.with(id(p, 0)));
@@ -203,10 +254,12 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         if LEAVES {
             return *self.val.add(p);
         }
-        let node = self.node(40, p, p + 1, id(p, 0), 0);
-        let start = self.start(p) as u64;
-        *node.cast::<u64>().add(2) = self.src as u64 + start;
-        *node.cast::<u64>().add(3) = self.end(p) as u64 - start;
+        let node = self.take(40);
+        let word = self.word(p);
+        *node.cast::<u64>() = word.span;
+        *node.cast::<u64>().add(1) = id(p, 0) as u64;
+        *node.cast::<u64>().add(2) = word.text as u64;
+        *node.cast::<u64>().add(3) = word.len as u64;
         *node.cast::<f64>().add(4) = *self.input.tokens.numbers().get_unchecked(self.read.numbers);
         self.read.numbers += 1;
         Val::new(NUMBER, node)
@@ -228,16 +281,17 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     }
     #[inline(always)]
     unsafe fn make_string(&mut self, node: *mut u8, p: usize) {
-        self.head(node, p, p + 1, id(p, 0), 0);
+        let word = self.word(p);
+        *node.cast::<u64>() = word.span;
+        *node.cast::<u64>().add(1) = id(p, 0) as u64;
         // Where the decoded text starts, where it ends, and in the highest bit whether it holds a surrogate without the other one
         let string = self.input.tokens.strings().as_ptr().add(self.read.strings).cast::<u64>().read_unaligned();
         self.read.strings += 1;
         let from = string as u32 as u64;
-        let start = self.start(p) as u64;
         *node.cast::<u64>().add(2) = self.cooked as u64 + from;
         *node.cast::<u64>().add(3) = (string >> 32 & 0x7FFF_FFFF) - from | string >> 63 << 32;
-        *node.cast::<u64>().add(4) = self.src as u64 + start;
-        *node.cast::<u64>().add(5) = self.end(p) as u64 - start;
+        *node.cast::<u64>().add(4) = word.text as u64;
+        *node.cast::<u64>().add(5) = word.len as u64;
     }
     /// The string at `p` for a typed constructor.
     pub(crate) unsafe fn string_literal(&mut self, p: usize) -> StringLiteral<'a> {

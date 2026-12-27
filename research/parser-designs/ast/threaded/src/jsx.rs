@@ -81,8 +81,7 @@ impl Core {
             if self.kind(close) != JsxLt || self.err != NO {
                 return self.nothing(close);
             }
-            let closing = self.bump;
-            self.bump = closing.add(32);
+            let closing = self.take(32);
             let (e, name) = self.jsx_name(close + 2);
             put(&raw const name, closing.add(16));
             q = self.close(e, JsxTagEnd);
@@ -163,8 +162,7 @@ impl Core {
         let x = self.make(48, self.from(p), 0, id(p, 3), 0);
         let mut q = p + 1;
         if likely(self.kind(q) != Colon) {
-            let name = self.bump;
-            self.bump = name.add(32);
+            let name = self.take(32);
             self.jsx_identifier(name, p);
             put_as(entry(name, 0, 0), x.add(16), tag!(JSXAttributeName::Identifier));
         } else {
@@ -247,8 +245,7 @@ impl Core {
             // A variable starts with something else than a small letter.
             _ if !first.is_ascii_lowercase() && !self.text(p).contains(&b'-') => return (q, with_tag(self.word(p), tag!(JSXElementName::IdentifierReference))),
             _ => {
-                let x = self.bump;
-                self.bump = x.add(32);
+                let x = self.take(32);
                 self.jsx_identifier(x, p);
                 return (q, entry(x, 0, tag!(JSXElementName::Identifier)));
             }

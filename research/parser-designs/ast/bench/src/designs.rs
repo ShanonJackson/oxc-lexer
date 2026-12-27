@@ -33,6 +33,25 @@ impl Design for Judge {
     }
 }
 
+/// The automaton, and conventional recursive descent for the few programs that it refuses.
+#[cfg(all(feature = "automaton", feature = "descent"))]
+struct Both(Box<dyn Design>, Box<dyn Design>);
+#[cfg(all(feature = "automaton", feature = "descent"))]
+impl Design for Both {
+    fn name(&self) -> &'static str {
+        "automaton+descent"
+    }
+    fn about(&self) -> &'static str {
+        "the automaton, and conventional recursive descent for what it refuses"
+    }
+    fn takes(&self, source_type: oxc_span::SourceType) -> bool {
+        self.0.takes(source_type) && self.1.takes(source_type)
+    }
+    fn parse<'a>(&mut self, input: &ast_common::Input<'a, '_>) -> Result<oxc_ast::ast::Program<'a>, usize> {
+        self.0.parse(input).or_else(|_| self.1.parse(input))
+    }
+}
+
 /// The first one is what the others are compared with.
 pub fn all() -> Vec<Box<dyn Design>> {
     #[allow(unused_mut)]
@@ -43,6 +62,8 @@ pub fn all() -> Vec<Box<dyn Design>> {
     all.extend(ast_threaded::all());
     #[cfg(feature = "automaton")]
     all.extend(ast_automaton::all());
+    #[cfg(all(feature = "automaton", feature = "descent"))]
+    all.push(Box::new(Both(ast_automaton::all().swap_remove(0), ast_descent::all().swap_remove(0))));
     #[cfg(feature = "inplace")]
     all.extend(ast_inplace::all());
     all

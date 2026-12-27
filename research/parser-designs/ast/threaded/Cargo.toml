@@ -15,6 +15,12 @@ oxc_syntax = { path = "../../../../crates/oxc_syntax" }
 [features]
 # Prints every step
 trace = []
+# Counts what each part of the work takes
+clock = []
+# Compares what the steps know about where an operand starts with what its node says, and looks whether a token is asked for that has made room already
+checks = []
+# Lanes as long as the program, as where the system has no memory that can be mapped several times
+plain = []
 
 [lints.rust]
 unexpected_cfgs = "allow"

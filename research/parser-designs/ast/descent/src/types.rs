@@ -5,6 +5,7 @@
 //! one, and put everything back if that does not work.
 //!
 //! No rule changes the nodes that the pass over the leaves has made: a token may have been read as a type and be a part of an expression in the end.
+use crate::expressions::Accessor;
 use crate::nodes::*;
 use crate::parser::*;
 use ast_common::kinds::*;
@@ -21,6 +22,10 @@ const TYPE_NAME: u8 = 1;
 const TYPE_END: u8 = 2;
 /// What a type can start with.
 const TYPE_START: u8 = 4;
+/// What starts a function type, perhaps, or is an operator in front of the first member of a union.
+const TYPE_ODD: u8 = 8;
+/// What belongs to the type in front of it, if it is on the same line: `[]`, `[A]`, and `!` and `?` from comments.
+const TYPE_SUFFIX: u8 = 16;
 
 static TYPES: [u8; 256] = {
     let mut t = [0; 256];
@@ -31,13 +36,21 @@ static TYPES: [u8; 256] = {
         if name && !matches!(k, KwKeyof | KwUnique | KwReadonly | KwInfer | KwAsserts) {
             t[i] |= TYPE_NAME;
         }
-        if matches!(k, Comma | RParen | Semi | Eq | Gt | LBrace | RBrace | RBracket | Arrow | Colon | Question | Eof) {
+        if matches!(k, Comma | RParen | Semi | Eq | Gt | LBrace | RBrace | RBracket | Arrow | Colon | Eof) {
             t[i] |= TYPE_END;
         }
-        if name || matches!(k, KwNull | KwTrue | KwFalse | KwThis | KwTypeof | KwNew | KwImport | LBrace | LBracket | LParen | Lt | Pipe | Amp | Minus | String)
+        if matches!(k, LBracket | Bang | Question) {
+            t[i] |= TYPE_SUFFIX;
+        }
+        if name && k != KwConst
+            || matches!(k, KwFunction | Bang | Question)
+            || matches!(k, KwNull | KwTrue | KwFalse | KwThis | KwTypeof | KwNew | KwImport | LBrace | LBracket | LParen | Lt | Pipe | Amp | Minus | String)
             || matches!(k, Number | BigInt | Decimal | Float | Binary | Octal | Hex | TemplateNoSub | TemplateHead)
         {
             t[i] |= TYPE_START;
+        }
+        if matches!(k, LParen | Lt | KwNew | KwAbstract | Pipe | Amp) {
+            t[i] |= TYPE_ODD;
         }
         i += 1;
     }
@@ -64,13 +77,22 @@ static WORDS: [u8; 256] = {
 const REFERENCE: u8 = tag!(TSType::TSTypeReference);
 const LITERAL: u8 = tag!(TSType::TSLiteralType);
 const INFER: u8 = tag!(TSType::TSInferType);
+const UNION: u8 = tag!(TSType::TSUnionType);
+const INTERSECTION: u8 = tag!(TSType::TSIntersectionType);
+const CONDITIONAL: u8 = tag!(TSType::TSConditionalType);
+const OPERATOR: u8 = tag!(TSType::TSTypeOperatorType);
+const FUNCTION_TYPE: u8 = tag!(TSType::TSFunctionType);
+const CONSTRUCTOR_TYPE: u8 = tag!(TSType::TSConstructorType);
+const PREDICATE: u8 = tag!(TSType::TSTypePredicate);
+const NULLABLE: u8 = tag!(TSType::JSDocNullableType);
+const NON_NULLABLE: u8 = tag!(TSType::JSDocNonNullableType);
 /// A `TSTypeName` that is one name.
 const ONE_NAME: u8 = tag!(TSTypeName::IdentifierReference);
 pub(crate) const QUALIFIED: u8 = tag!(TSTypeName::QualifiedName);
 
 /// What type parameters may have in front of them: `const` for functions and classes, `in` and `out` for classes, interfaces and aliases.
-pub(crate) const CONST_ALLOWED: u8 = 1;
-pub(crate) const VARIANCE_ALLOWED: u8 = 2 | 4;
+pub const CONST_ALLOWED: u8 = 1;
+pub const VARIANCE_ALLOWED: u8 = 2 | 4;
 /// How many words a `TSTypeParameter` has.
 const PARAMETER: usize = 10;
 
@@ -80,6 +102,24 @@ const INFERRED: u32 = 1 << 17;
 const PATTERN: u32 = 1 << 18;
 const NO_PATTERN: u32 = 1 << 19;
 const RETURNS: u32 = 1 << 20;
+
+/// The context of the expressions inside of a type, like `[a]: b`: `await` and `yield` are names there.
+const fn in_type(ctx: u32) -> u32 {
+    ctx & !(AWAIT | YIELD)
+}
+
+/// Whether these are options of an import type, `{with: {a: "b", "c": "d"}}`: one property, and in its object only names and strings as keys.
+fn are_options(options: &ObjectExpression) -> bool {
+    let plain = |property: &ObjectPropertyKind| match property {
+        ObjectPropertyKind::ObjectProperty(p) => !p.shorthand && matches!(p.key, PropertyKey::StaticIdentifier(_) | PropertyKey::StaticStringLiteral(_)),
+        _ => false,
+    };
+    let [ObjectPropertyKind::ObjectProperty(only)] = options.properties.as_slice() else { return false };
+    match &only.value {
+        Expression::ObjectExpression(attributes) => !only.shorthand && attributes.properties.iter().all(plain),
+        _ => !only.shorthand,
+    }
+}
 
 impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     #[inline(always)]
@@ -110,9 +150,15 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     // ---- what other rules ask for
 
     /// Any type: a `TSType`.
-    #[inline]
+    //
+    // The functions for types call others only as the last thing they do where that is possible: then they have no registers to save.
+    #[inline(never)]
     pub unsafe fn ty(&mut self, p: usize, ctx: u32) -> (Val, usize) {
-        if self.is_type(p, TYPE_NAME) && self.is_type(p + 1, TYPE_END) { (self.short_type(p), p + 1) } else { self.full_type(p, ctx, true) }
+        if self.is_type(p, TYPE_NAME) && self.is_type(p + 1, TYPE_END) {
+            if let Some(v) = self.short_type(p) { (v, p + 1) } else { self.reference(p, ctx) }
+        } else {
+            self.full_type(p, ctx, true)
+        }
     }
     /// `: T`: a `TSTypeAnnotation`.
     #[inline]
@@ -129,25 +175,35 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
 
     // ---- types
 
-    /// The type that is the token at `p`, for which `TYPE_NAME` holds.
+    /// The type that is just the token at `p`, for which `TYPE_NAME` holds, unless it is an unusual name.
     #[inline(always)]
-    unsafe fn short_type(&mut self, p: usize) -> Val {
+    unsafe fn short_type(&mut self, p: usize) -> Option<Val> {
         let word = WORDS[self.k(p) as usize];
         if word != 255 {
-            return self.bare(word, p, p + 1, id(p, 1));
+            return Some(self.bare(word, p, p + 1, id(p, 1)));
         }
-        let name = self.key_name(p);
+        let name = if LEAVES { Val::new(NAME, self.key_name(p)) } else { self.usual_name(p)? };
         let node = self.node(40, p, p + 1, id(p, 1), 0);
-        Val::new(ONE_NAME, name).write(node.add(16));
+        name.with_tag(ONE_NAME).write(node.add(16));
         *node.cast::<u64>().add(4) = 0;
-        Val::new(REFERENCE, node)
+        Some(Val::new(REFERENCE, node))
     }
 
     /// `cond`: a conditional type may stand here without parentheses.
+    #[inline(never)]
     unsafe fn full_type(&mut self, p: usize, ctx: u32, cond: bool) -> (Val, usize) {
-        if self.full() {
+        if self.is_type(p, TYPE_ODD) || self.is_full() {
+            return self.odd_type(p, ctx, cond);
+        }
+        let (v, q) = self.part(p, ctx, cond);
+        if self.is_type(q, TYPE_END) { (v, q) } else { self.joined_type(p, v, q, ctx, cond) }
+    }
+    #[inline(never)]
+    unsafe fn odd_type(&mut self, p: usize, ctx: u32, cond: bool) -> (Val, usize) {
+        if self.full(p) {
             return self.refuse(p);
         }
+        let ctx = in_type(ctx);
         match self.k(p) {
             LParen if self.is_function_type(p, ctx) => return self.function_type(p, p, null(), ctx),
             Lt => {
@@ -156,11 +212,27 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             }
             KwNew => return self.constructor_type(p, p, ctx),
             KwAbstract if self.k(p + 1) == KwNew => return self.constructor_type(p, p + 1, ctx),
+            Pipe | Amp => {
+                let none = self.nothing();
+                return self.joined_type(p, none, p, ctx, cond);
+            }
             _ => {}
         }
-        let (check, q) = self.joined::<true>(p, ctx, cond);
+        let (v, q) = self.part(p, ctx, cond);
+        self.joined_type(p, v, q, ctx, cond)
+    }
+    /// What can stand behind the first part `v` of a type, which ends in front of `q`: `& B`, `| C`, `extends D ? E : F`. A type that starts with an operator
+    /// has no part in front of it, there `q` is `p`.
+    #[inline(never)]
+    unsafe fn joined_type(&mut self, p: usize, mut v: Val, mut q: usize, ctx: u32, cond: bool) -> (Val, usize) {
+        if self.k(q) == Amp {
+            (v, q) = self.joined::<false>(p, v, q, ctx, cond);
+        }
+        if self.k(q) == Pipe {
+            (v, q) = self.joined::<true>(p, v, q, ctx, cond);
+        }
         if !cond || self.k(q) != KwExtends || self.nl(q) {
-            return (check, q);
+            return (v, q);
         }
         let (extends, question) = self.full_type(q + 1, ctx, false);
         if self.k(question) != Question {
@@ -172,57 +244,80 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         }
         let (no, q) = self.ty(colon + 1, ctx);
         let node = self.node(80, p, q, id(question, 2), NO_SCOPE);
-        check.write(node.add(16));
+        v.write(node.add(16));
         extends.write(node.add(32));
         yes.write(node.add(48));
         no.write(node.add(64));
-        (Val::new(tag!(TSType::TSConditionalType), node), q)
+        (Val::new(CONDITIONAL, node), q)
     }
-    /// `A | B` or, if not `UNION`, `A & B`, which binds tighter. An operator in front of the first type makes one even of a single type.
-    unsafe fn joined<const UNION: bool>(&mut self, p: usize, ctx: u32, cond: bool) -> (Val, usize) {
-        let operator = if UNION { Pipe } else { Amp };
+    /// `A | B` or, if not `OR`, `A & B`, which binds tighter, with an operator at `q` and `v` in front of it. An operator in front of the first type makes a
+    /// node even of a single type.
+    unsafe fn joined<const OR: bool>(&mut self, p: usize, mut v: Val, operator: usize, ctx: u32, cond: bool) -> (Val, usize) {
         let base = self.top;
-        let leading = self.k(p) == operator;
-        let mut q = p + leading as usize;
-        let mut at = p;
-        loop {
-            let (v, e) = if UNION { self.joined::<false>(q, ctx, cond) } else { self.type_operator(q, ctx, cond) };
-            q = e;
-            let more = self.k(q) == operator;
-            if self.top == base {
-                if !more && !leading {
-                    return (v, q);
-                }
-                if !leading {
-                    at = q;
-                }
-            }
+        let mut q = operator;
+        if q != p {
             self.push(v);
-            if !more {
-                break;
-            }
-            q += 1;
         }
-        let node = self.node(40, p, q, id(at, 2), 0);
+        while self.k(q) == if OR { Pipe } else { Amp } {
+            (v, q) = if OR { self.member_of_union(q + 1, ctx, cond) } else { self.part(q + 1, ctx, cond) };
+            self.push(v);
+        }
+        let node = self.node(40, p, q, id(operator, 2), 0);
         self.list(base, node.add(16));
-        (Val::new(if UNION { tag!(TSType::TSUnionType) } else { tag!(TSType::TSIntersectionType) }, node), q)
+        (Val::new(if OR { UNION } else { INTERSECTION }, node), q)
+    }
+    #[inline(always)]
+    unsafe fn member_of_union(&mut self, p: usize, ctx: u32, cond: bool) -> (Val, usize) {
+        let (v, q) = if self.k(p) == Amp { (self.nothing(), p) } else { self.part(p, ctx, cond) };
+        if self.k(q) == Amp { self.joined::<false>(p, v, q, ctx, cond) } else { (v, q) }
     }
 
-    unsafe fn type_operator(&mut self, p: usize, ctx: u32, cond: bool) -> (Val, usize) {
+    /// A type without an operator between types: `A`, `A.B<C>`, `A[]`, `keyof A`.
+    #[inline(never)]
+    unsafe fn part(&mut self, p: usize, ctx: u32, cond: bool) -> (Val, usize) {
+        if !self.is_type(p, TYPE_NAME) {
+            return self.other_part(p, ctx, cond);
+        }
+        let next = self.k(p + 1);
+        if matches!(next, Dot | Lt) {
+            // `a as number < b` compares; `number.a` is a name, `void.a` is not.
+            let k = self.k(p);
+            if WORDS[k as usize] == 255 || next == Dot && k != KwVoid {
+                return self.reference(p, ctx);
+            }
+        }
+        let Some(v) = self.short_type(p) else { return self.reference(p, ctx) };
+        if self.is_type(p + 1, TYPE_SUFFIX) { self.indexed(p, v, p + 1, ctx) } else { (v, p + 1) }
+    }
+    #[inline(never)]
+    unsafe fn other_part(&mut self, p: usize, ctx: u32, cond: bool) -> (Val, usize) {
         let operator = match self.k(p) {
+            // `keyof.a` is a name.
+            KwKeyof | KwUnique | KwReadonly | KwInfer if self.k(p + 1) == Dot => return self.reference(p, ctx),
+            String => {
+                let v = self.string(p).with_tag(tag!(TSLiteral::StringLiteral));
+                let v = self.one(LITERAL, p, p + 1, id(p, 1), 0, v);
+                return if self.is_type(p + 1, TYPE_SUFFIX) { self.indexed(p, v, p + 1, ctx) } else { (v, p + 1) };
+            }
             KwKeyof => TSTypeOperatorOperator::Keyof,
             KwUnique => TSTypeOperatorOperator::Unique,
             KwReadonly => TSTypeOperatorOperator::Readonly,
             KwInfer => return self.inferred_type(p, ctx, cond),
-            _ => return self.primary_type(p, ctx),
+            _ => return self.bracketed_type(p, ctx),
         };
-        if self.full() {
+        self.operator_type(p, operator, ctx, cond)
+    }
+    /// `keyof A`
+    #[inline(never)]
+    unsafe fn operator_type(&mut self, p: usize, operator: TSTypeOperatorOperator, ctx: u32, cond: bool) -> (Val, usize) {
+        if self.full(p) {
             return self.refuse(p);
         }
-        let (v, q) = self.type_operator(p + 1, ctx, cond);
-        (self.one(tag!(TSType::TSTypeOperatorType), p, q, id(p, 2), operator as u32, v), q)
+        let (v, q) = self.part(p + 1, ctx, cond);
+        (self.one(OPERATOR, p, q, id(p, 2), operator as u32, v), q)
     }
     /// `infer A`, `infer A extends B`
+    #[inline(never)]
     unsafe fn inferred_type(&mut self, p: usize, ctx: u32, cond: bool) -> (Val, usize) {
         let name = p + 1;
         if !self.is(name, IDENTISH) {
@@ -306,7 +401,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         *node.cast::<*const u8>().add(3) = params.this;
         *node.cast::<*mut u8>().add(4) = params.node;
         *node.cast::<*const u8>().add(5) = returns;
-        (Val::new(tag!(TSType::TSFunctionType), node), q)
+        (Val::new(FUNCTION_TYPE, node), q)
     }
     /// `=> C`, which is a type annotation as well.
     unsafe fn arrow_and_type(&mut self, arrow: usize, ctx: u32) -> (*const u8, usize) {
@@ -333,19 +428,17 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         *node.cast::<*mut u8>().add(3) = params.node;
         *node.cast::<*const u8>().add(4) = returns;
         *node.cast::<u64>().add(5) = (new != p) as u64;
-        (Val::new(tag!(TSType::TSConstructorType), node), q)
+        (Val::new(CONSTRUCTOR_TYPE, node), q)
     }
-    /// What a function returns: a type or `a is T`, `asserts a`, `asserts a is T`.
+    /// What a function returns: a type or `a is T`. The other predicates, `this is T` and `asserts a is T`, are types like all others for the grammar.
     unsafe fn return_type(&mut self, p: usize, ctx: u32) -> (Val, usize) {
-        let next = self.k(p + 1);
-        if next == KwIs && (self.is(p, IDENTISH) || self.k(p) == KwThis) && !self.nl(p + 1) {
+        if self.k(p + 1) == KwIs && (self.is(p, IDENTISH) || self.k(p) == KwThis) && !self.nl(p + 1) {
             return self.predicate(p, p, ctx);
-        }
-        if self.k(p) == KwAsserts && (self.is(p + 1, IDENTISH) || next == KwThis) && !self.nl(p + 1) {
-            return self.predicate(p, p + 1, ctx);
         }
         self.ty(p, ctx)
     }
+    /// A predicate with the name at `name`, in front of which `asserts` may stand at `p`.
+    #[inline(never)]
     unsafe fn predicate(&mut self, p: usize, name: usize, ctx: u32) -> (Val, usize) {
         let mut q = name + 1;
         let mut annotation = null();
@@ -363,7 +456,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let node = self.node(40, p, q, id(if p < name { p } else { p + 1 }, 2), (p < name) as u32);
         what.write(node.add(16));
         *node.cast::<*const u8>().add(4) = annotation;
-        (Val::new(tag!(TSType::TSTypePredicate), node), q)
+        (Val::new(PREDICATE, node), q)
     }
 
     /// `a.b.c`: a `TSTypeName`.
@@ -394,18 +487,19 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         if self.k(q) == Lt && !self.nl(q) { self.type_arguments(q, ctx) } else { (null(), q) }
     }
 
-    unsafe fn primary_type(&mut self, p: usize, ctx: u32) -> (Val, usize) {
-        let (mut v, mut q) = if !self.is_type(p, TYPE_NAME) {
-            self.other_type(p, ctx)
-        } else if WORDS[self.k(p) as usize] != 255 && (self.k(p + 1) != Dot || self.k(p) == KwVoid) {
-            // `a as number < b` compares; `number.a` is a name, `void.a` is not.
-            (self.short_type(p), p + 1)
-        } else {
-            self.reference(p, ctx)
-        };
-        while self.k(q) == LBracket && !self.nl(q) {
+    /// `[]`, `[B]`, `!`, `?` behind the type `v` that ends in front of `q`
+    #[inline(never)]
+    unsafe fn indexed(&mut self, p: usize, mut v: Val, mut q: usize, ctx: u32) -> (Val, usize) {
+        while self.is_type(q, TYPE_SUFFIX) && !self.nl(q) {
             let open = q;
-            if self.k(open + 1) == RBracket {
+            if self.k(open) != LBracket {
+                let tag = if self.k(open) == Bang { NON_NULLABLE } else { NULLABLE };
+                if tag == NULLABLE && self.may_be_type(open + 1) {
+                    break;
+                }
+                q = open + 1;
+                v = self.one(tag, p, q, id(open, 2), 1, v);
+            } else if self.k(open + 1) == RBracket {
                 q = open + 2;
                 v = self.one(tag!(TSType::TSArrayType), p, q, id(open, 2), 0, v);
             } else {
@@ -416,8 +510,41 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         }
         (v, q)
     }
+    /// `!A`, `?A` and `?` without a type, which only comments should have. TypeScript reads them everywhere, to say so.
+    #[cold]
+    #[inline(never)]
+    unsafe fn commented(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        if self.full(p) {
+            return self.refuse(p);
+        }
+        let first = p + 1;
+        let k = self.k(first);
+        if self.k(p) == Question {
+            if matches!(k, Comma | RBrace | RParen | Gt | Eq | Pipe | TemplateMiddle | TemplateTail | TemplateMiddleCooked | TemplateTailCooked) {
+                return (self.bare(tag!(TSType::JSDocUnknownType), p, first, id(p, 2)), first);
+            }
+            let (v, q) = self.ty(first, ctx);
+            return (self.one(NULLABLE, p, q, id(p, 2), 0, v), q);
+        }
+        // What stands behind the next type belongs to all of this.
+        let (v, q) = if self.is(first, IDENTISH) && (WORDS[k as usize] == 255 || self.k(first + 1) == Dot) {
+            self.reference_alone(first, ctx)
+        } else if WORDS[k as usize] != 255 {
+            (self.bare(WORDS[k as usize], first, first + 1, id(first, 1)), first + 1)
+        } else {
+            self.other_type(first, ctx)
+        };
+        (self.one(NON_NULLABLE, p, q, id(p, 2), 0, v), q)
+    }
     /// `a.b<C>`
+    #[inline(never)]
     unsafe fn reference(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        let (v, q) = self.reference_alone(p, ctx);
+        if self.is_type(q, TYPE_SUFFIX) { self.indexed(p, v, q, ctx) } else { (v, q) }
+    }
+    /// The same without what follows it.
+    #[inline(always)]
+    unsafe fn reference_alone(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         let (name, q) = self.type_name(p);
         let (arguments, q) = self.arguments_of_name(q, ctx);
         let node = self.node(40, p, q, id(p, 1), 0);
@@ -425,22 +552,30 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         *node.cast::<*const u8>().add(4) = arguments;
         (Val::new(REFERENCE, node), q)
     }
+    #[inline(never)]
+    unsafe fn bracketed_type(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        let (v, q) = self.other_type(p, ctx);
+        if self.is_type(q, TYPE_SUFFIX) { self.indexed(p, v, q, ctx) } else { (v, q) }
+    }
     /// The types that start with something else than a name.
     unsafe fn other_type(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         let q = p + 1;
         let literal = match self.k(p) {
-            String => tag!(TSLiteral::StringLiteral),
             Number | Decimal | Float | Binary | Octal | Hex => tag!(TSLiteral::NumericLiteral),
             BigInt => tag!(TSLiteral::BigIntLiteral),
             KwTrue | KwFalse => tag!(TSLiteral::BooleanLiteral),
+            String => tag!(TSLiteral::StringLiteral),
             TemplateNoSub => tag!(TSLiteral::TemplateLiteral),
             KwNull => return (self.bare(tag!(TSType::TSNullKeyword), p, q, id(p, 1)), q),
+            KwThis if self.k(q) == KwIs && !self.nl(q) => return self.predicate(p, p, ctx),
             KwThis => return (self.bare(tag!(TSType::TSThisType), p, q, id(p, 1)), q),
+            KwAsserts if (self.is(q, IDENTISH) || self.k(q) == KwThis) && !self.nl(q) => return self.predicate(p, q, ctx),
+            KwAsserts => return self.reference_alone(p, ctx),
             LBrace => {
                 if self.is_mapped(p) {
                     return self.mapped_type(p, ctx);
                 }
-                let (node, q) = self.type_members(p, ctx);
+                let (node, q) = self.type_members(p, in_type(ctx));
                 return (Val::new(tag!(TSType::TSTypeLiteral), node), q);
             }
             LBracket => return self.tuple(p, ctx),
@@ -451,8 +586,6 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             }
             KwTypeof => return self.query(p, ctx),
             KwImport => return self.import_type(p, ctx),
-            // A predicate, which is no type but where a function returns.
-            KwAsserts if !((self.is(q, IDENTISH) || self.k(q) == KwThis) && !self.nl(q)) => return self.reference(p, ctx),
             Minus if matches!(self.k(q), Number | BigInt | Decimal | Float | Binary | Octal | Hex) => {
                 let number = self.leaf(q);
                 let v = self.one(tag!(TSLiteral::UnaryExpression), p, q + 1, id(p, 2), UnaryOperator::UnaryNegation as u32, number);
@@ -463,10 +596,15 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
                 let q = self.template::<true>(node, p, ctx, false);
                 return (Val::new(tag!(TSType::TSTemplateLiteralType), node), q);
             }
+            Bang | Question => return self.commented(p, ctx),
+            // To the parser of TypeScript a reserved word is as good a name of a type as any.
+            _ if self.is(p, NAMEISH) => return self.reference_alone(p, ctx),
             _ => return self.refuse(p),
         };
         let v = self.leaf(p).with_tag(literal);
-        (self.one(LITERAL, p, q, id(p, 1), 0, v), q)
+        // At a template 1 is for a statement that ends with it.
+        let which = 1 + (self.k(p) == TemplateNoSub) as u32;
+        (self.one(LITERAL, p, q, id(p, which), 0, v), q)
     }
 
     /// `typeof a.b<C>`, `typeof import("a")`
@@ -481,7 +619,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
                 let v = self.leaf(name).with_tag(tag!(TSTypeName::ThisExpression));
                 self.qualified(name, v)
             }
-            _ if self.is(name, IDENTISH) => self.type_name(name),
+            _ if self.is(name, NAMEISH) => self.type_name(name),
             _ => return self.refuse(name),
         };
         let (arguments, q) = if self.k(name) == KwImport { (null(), q) } else { self.arguments_of_name(q, ctx) };
@@ -500,12 +638,16 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let mut q = p + 3;
         let mut options = null();
         if self.k(q) == Comma {
-            q += 1;
-            if self.k(q) == LBrace {
-                let (v, e) = self.object(q, fresh(ctx));
-                options = v.node().cast_const();
-                q = e + (self.k(e) == Comma) as usize;
+            let word = q + 2;
+            if self.k(q + 1) != LBrace || self.k(word) != KwWith && !self.is_word(word, "assert") {
+                return self.refuse(word);
             }
+            let (v, e) = self.object(q + 1, OPERAND | fresh(in_type(ctx)));
+            if self.failed() || !are_options(&*v.node().cast()) {
+                return self.refuse(word);
+            }
+            options = v.node().cast_const();
+            q = e;
         }
         q = self.expect(q, RParen);
         let mut qualifier = Val(NONE_QUALIFIER as u64);
@@ -550,14 +692,16 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
                 self.name_at(node.add(16), p, 0);
                 (v, q) = self.ty(p + 2 + optional as usize, ctx);
                 v.write(node.add(48));
+                if v.tag() == NULLABLE {
+                    q = self.fail(p);
+                }
                 self.head(node, p, q, id(p, 1), optional as u32);
                 v = Val::new(tag!(TSTupleElement::TSNamedTupleMember), node);
             } else {
                 (v, q) = self.ty(p, ctx);
-                // `infer a?` is no type.
-                if self.k(q) == Question && !self.nl(q) && self.k(q - 2) != KwInfer {
-                    q += 1;
-                    v = self.one(tag!(TSTupleElement::TSOptionalType), p, q, id(q - 1, 2), 0, v);
+                // In `keyof a?` or `a | b?` the `?` belongs to the last type in there.
+                if v.tag() == NULLABLE && *v.node().add(12) != 0 && !rest {
+                    v = v.with_tag(tag!(TSTupleElement::TSOptionalType));
                 }
             }
             if rest {
@@ -590,7 +734,8 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let base = self.top;
         let mut q = open + 1;
         loop {
-            if OPERAND && matches!(self.k(q), KwAwait | KwYield) && !self.is_name(q, ctx) {
+            // Reserved words are no types here.
+            if !self.starts_type(q) || OPERAND && matches!(self.k(q), KwAwait | KwYield) && !self.is_name(q, ctx) {
                 q = self.fail(q);
                 break;
             }
@@ -606,6 +751,10 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             }
         }
         let q = self.expect(q, Gt);
+        if self.failed() {
+            // Behind an operand they make no more sense. An attempt that starts further left gets there next.
+            self.note(open, self.err, ctx);
+        }
         let node = self.node(40, open, q, id(open, 2), 0);
         self.list(base, node.add(16));
         (node, q)
@@ -634,10 +783,10 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             LParen | TemplateNoSub | TemplateHead => true,
             Lt | JsxLt | Gt | Ge | RShift | RShiftEq | URShift | URShiftEq | Plus | Minus => false,
             KwIn | KwInstanceof | KwAs | KwSatisfies | Slash => true,
-            LBrace | LBracket | Number | BigInt | Decimal | Float | Binary | Octal | Hex | String | RegExp | Bang | Tilde | PlusPlus | MinusMinus | PrivateIdent
-            | PrivateIdentEscaped | At => self.nl(q),
+            LBrace | LBracket | Number | BigInt | Decimal | Float | Binary | Octal | Hex | String | RegExp | Bang | Tilde | PlusPlus | MinusMinus
+            | PrivateIdent | PrivateIdentEscaped | At => self.nl(q),
             // Keywords that cannot start an expression end it.
-            KwExtends | KwCase | KwCatch | KwDefault | KwElse | KwFinally => true,
+            KwExtends | KwCase | KwCatch | KwDefault | KwElse | KwExport | KwFinally => true,
             k if k == Ident || k == IdentEscaped || k >= KwBreak => self.nl(q),
             _ => true,
         }
@@ -654,7 +803,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
                 let modifier = match self.k(q) {
                     KwConst => CONST_ALLOWED,
                     KwIn => 2,
-                    KwOut if self.is(q + 1, IDENTISH) || self.k(q + 1) == KwIn => 4,
+                    KwOut if !matches!(self.k(q + 1), Comma | Eq | Gt) => 4,
                     _ => break,
                 };
                 if allowed & !seen & modifier == 0 {
@@ -690,7 +839,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         }
         let q = self.expect(q, Gt);
         let node = self.node(40, open, q, id(open, 2), 0);
-        self.structs(base, PARAMETER, node.add(16));
+        self.structs::<PARAMETER>(base, node.add(16));
         (node, q)
     }
     /// A `TSTypeParameter` of its own.
@@ -792,14 +941,22 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         (node, q)
     }
     /// A `TSSignature`.
+    #[inline(always)]
     unsafe fn type_member(&mut self, p: usize, ctx: u32) -> (Val, usize) {
-        let next = self.k(p + 1);
-        if next == Colon && self.is(p, KEY) {
-            let key = self.key(p);
-            let (annotation, q) = self.annotation(p + 1, ctx);
-            return (self.property_signature(p, q, 0, key, annotation), q);
+        // Nearly all of them are like `readonly a?: b`, where nobody can know whether the first and the third token are there.
+        let name = p + (self.k(p) == KwReadonly) as usize;
+        let colon = name + 1 + (self.k(name + 1) == Question) as usize;
+        if self.k(colon) == Colon && self.is(name, KEY) && (name == p || !self.nl(name)) {
+            let key = self.key(name);
+            let (annotation, q) = self.annotation(colon, ctx);
+            let flags = (colon - name - 1) as u32 | ((name - p) as u32) << 8;
+            return (self.property_signature(p, q, flags, key, annotation), q);
         }
-        let k = self.k(p);
+        self.odd_member(p, ctx)
+    }
+    #[inline(never)]
+    unsafe fn odd_member(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        let (k, next) = (self.k(p), self.k(p + 1));
         if matches!(k, LParen | Lt) {
             let s = self.signature(p, ctx);
             let node = self.node(48, p, s.end, id(p, 3), NO_SCOPE);
@@ -823,14 +980,14 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         }
         let readonly = q != p;
         let mut kind = TSMethodSignatureKind::Method;
+        let mut accessor = Accessor::None;
         if self.k(q) == Ident && !self.is(q + 1, ENDS_NAME) {
             match self.text(q) {
-                "get" => (kind, q) = (TSMethodSignatureKind::Get, q + 1),
-                "set" => (kind, q) = (TSMethodSignatureKind::Set, q + 1),
+                "get" => (kind, accessor, q) = (TSMethodSignatureKind::Get, Accessor::Get, q + 1),
+                "set" => (kind, accessor, q) = (TSMethodSignatureKind::Set, Accessor::Set, q + 1),
                 _ => {}
             }
         }
-        let accessor = kind != TSMethodSignatureKind::Method;
         let (key, mut q) = match self.k(q) {
             LBracket if self.k(q + 2) == Colon && self.is(q + 1, IDENTISH) => {
                 let (node, e) = self.index_signature(q, ctx);
@@ -842,10 +999,13 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             _ if self.is(q, KEY) => (self.key(q), q + 1),
             _ => return self.refuse(q),
         };
-        let optional = self.k(q) == Question && !accessor;
+        let optional = self.k(q) == Question && accessor == Accessor::None;
         q += optional as usize;
         if matches!(self.k(q), LParen | Lt) {
             let s = self.signature(q, ctx);
+            if accessor != Accessor::None && !self.failed() && !(s.this.is_null() && Self::fits_accessor(accessor, s.types, s.params, s.returns)) {
+                return self.refuse(q);
+            }
             let node = self.node(72, p, s.end, id(p, 3), NO_SCOPE);
             key.write(node.add(16));
             *node.cast::<*const u8>().add(4) = s.types;
@@ -855,7 +1015,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
             *node.cast::<u64>().add(8) = optional as u64 | (kind as u64) << 8;
             return (Val::new(tag!(TSSignature::TSMethodSignature), node), s.end);
         }
-        if accessor {
+        if accessor != Accessor::None {
             return self.refuse(q);
         }
         let mut annotation = null();
@@ -986,7 +1146,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         }
         let (t, q) = self.ty(p + 1, ctx);
         let q = self.expect(q, Gt);
-        let (v, q) = self.binary(q, POWER, ctx);
+        let (v, q) = self.binary(q, POWER | ctx);
         (self.two(ASSERTION, p, q, id(p, 2), 0, t, v), q)
     }
 }

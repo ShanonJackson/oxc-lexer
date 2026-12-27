@@ -1,5 +1,5 @@
 //! What the steps of the builder share: their state, how one step leads to the next, open brackets, memory.
-use crate::events::{Rest, WINDOW};
+use crate::events::Rest;
 use crate::nodes::Blank;
 use ast_common::raw::{NO_SCOPE, Val};
 use core::arch::x86_64::*;
@@ -11,11 +11,10 @@ pub use ast_common::raw::{NONE_EXPRESSION, NONE_STATEMENT, set_end, vector};
 /// A bracket or function that is open, or a list of statements. What a bracket interrupts is kept here until it closes.
 #[repr(C)]
 pub struct Frame {
-    /// `St::hole`, `St::tab`, `St::pending` and `St::slot` around the bracket.
+    /// `St::hole`, `St::tab` and `St::pending` around the bracket.
     pub hole: *mut u8,
     pub tab: *const F,
     pub pending: u64,
-    pub slot: *mut u8,
     /// The node that the bracket belongs to.
     pub node: *mut u8,
     /// Where its list starts on the stack.
@@ -24,14 +23,15 @@ pub struct Frame {
     pub list: *const F,
     /// What to do about events where an element of a pattern, a parameter or a member of a class can start.
     pub home: *const F,
-    /// The function around a body, the class around its members.
+    /// The function around a body, the class around its members, the clause at hand in a `switch`.
     pub owner: *mut u8,
     /// What a function is for the event behind it.
     pub result: Val,
     /// `Cx::ends` where the function began.
     pub ends: *mut u64,
-    /// The node of the statement at hand, which an expression statement has got before anyone knows that it is one.
+    /// The node of the statement at hand, which an expression statement has got before anyone knows that it is one, and where the statement goes.
     pub stmt: *mut u8,
+    pub slot: *mut u8,
     /// The last `if` that can get an `else`, the last `do` that waits for its `while`, the last `?` that waits for its `:`. Each points to the one before
     /// it, from the last pointer in its node.
     pub ifs: *mut u8,
@@ -39,14 +39,16 @@ pub struct Frame {
     pub conds: *mut u8,
     /// The `try` or `catch` at hand.
     pub attempt: *mut u8,
-    /// The declaration at hand, its last declarator, and where the declarators start on the stack if there are several. In a `switch` the clause at hand.
+    /// The declaration at hand, its last declarator, and where the declarators start on the stack if there are several.
     pub var: *mut u8,
     pub decl: *mut u8,
     pub decls: *mut u8,
     /// Where the sequence at hand is.
     pub root: *mut u8,
-    /// A token: the first one of the body, of a member with a computed key, or `new`.
+    /// The first token of the body, or of a member with a computed key.
     pub token: usize,
+    /// The last `new` that has arguments.
+    pub new: usize,
     /// By level, where the expression is that an operator of this level or a looser one behind it has as its left side.
     pub slots: [*mut u8; 16],
 }
@@ -58,7 +60,7 @@ pub struct St {
     pub ev: *const u32,
     /// The token of the event at hand.
     pub i: usize,
-    /// By token, the expression that ends there. In front of it lies a `Cx`.
+    /// By token, the expression that ends there. Only those around the event exist, see `Ring`.
     pub val: *mut Val,
     pub spans: *const u64,
     /// Free memory.
@@ -70,22 +72,24 @@ pub struct St {
     pub top: *mut u8,
     /// What to do about an event, by its role: this is the place in the grammar.
     pub tab: *const F,
-    /// Where the statement at hand goes.
-    pub slot: *mut u8,
-    /// The levels of the operators whose right side is still open: 4 to 14, and `SEQUENCE`.
+    pub cx: *mut Cx,
+    /// The levels of the operators whose right side is still open: 4 to 14, `PREFIXED` and `SEQUENCE`.
     pub pending: u64,
 }
+/// `++a` or `new a` without arguments
+pub const PREFIXED: usize = 15;
 /// There is a comma in the expression at hand.
 pub const SEQUENCE: u64 = 1 << 1;
 
 /// One step. Steps do not return, they jump to the next one; the last one says where the program was refused, or `DONE_WELL`.
-pub type Step = unsafe extern "rust-preserve-none" fn(*const u32, usize, *mut Val, *const u64, *mut u8, *mut u8, *mut Frame, *mut u8, *const F, *mut u8, u64) -> usize;
+pub type Step =
+    unsafe extern "rust-preserve-none" fn(*const u32, usize, *mut Val, *const u64, *mut u8, *mut u8, *mut Frame, *mut u8, *const F, *mut Cx, u64) -> usize;
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct F(pub Step);
 pub const DONE_WELL: usize = usize::MAX;
 
-/// What does not change or is not needed all the time. It lies directly in front of `val`, so that no register has to point to it.
+/// What does not change or is not needed all the time. It stays where it is from one program to the next.
 #[repr(C)]
 pub struct Cx {
     /// Nodes that end where their last child does: the address, and in the upper 16 bits which word of the node points to that child.
@@ -102,8 +106,8 @@ pub struct Cx {
     pub empty: [u64; 4],
     /// An operand or node that belongs nowhere can be written to this.
     pub scratch: [u64; 4],
-    /// The leaf pass writes this: `val[-1]` is what a token has that ends no expression.
-    pub nothing: [Val; 2],
+    /// What a token has in `val` that ends no expression
+    pub nothing: Val,
 }
 
 macro_rules! step {
@@ -111,49 +115,63 @@ macro_rules! step {
         $(#[$m])*
         pub unsafe extern "rust-preserve-none" fn $name $(<$(const $g: $t),+>)? (
             ev: *const u32, i: usize, val: *mut Val, spans: *const u64, bump: *mut u8, hole: *mut u8, fp: *mut Frame, top: *mut u8, tab: *const F,
-            slot: *mut u8, pending: u64,
+            cx: *mut Cx, pending: u64,
         ) -> usize {
             #[allow(unused_mut)]
-            let mut $z = St { ev, i, val, spans, bump, hole, fp, top, tab, slot, pending };
+            let mut $z = St { ev, i, val, spans, bump, hole, fp, top, tab, cx, pending };
             $body
         }
     };
 }
 macro_rules! go { ($z:ident, $($f:tt)+) => {
-    become $($f)+($z.ev, $z.i, $z.val, $z.spans, $z.bump, $z.hole, $z.fp, $z.top, $z.tab, $z.slot, $z.pending)
+    become $($f)+($z.ev, $z.i, $z.val, $z.spans, $z.bump, $z.hole, $z.fp, $z.top, $z.tab, $z.cx, $z.pending)
 }; }
-/// On to the next event.
-macro_rules! next { ($z:ident) => {{
-    let e = *$z.ev;
-    $z.ev = $z.ev.add(1);
-    $z.i = (e >> 8) as usize;
-    let f = *$z.tab.add((e & 0xFF) as usize);
-    go!($z, (f.0))
-}}; }
+/// The step for the next event, if table `$tab` is the place in the grammar then. A step asks for it first: the processor guesses where the jump at the end
+/// goes, and the sooner it finds out that it was wrong, the less it has done in vain.
+macro_rules! ahead {
+    ($z:ident, $tab:expr) => { ahead!($z, $tab, $z.ev) };
+    ($z:ident, $tab:expr, $ev:expr) => { *$tab.add(*$ev as u8 as usize) };
+}
+/// On to the next event, whose step is `$then` if that is known already.
+macro_rules! next {
+    ($z:ident) => {{
+        let then = ahead!($z, $z.tab);
+        next!($z, then)
+    }};
+    ($z:ident, $then:expr) => {{
+        let then: F = $then;
+        $z.i = (*$z.ev >> 8) as usize;
+        $z.ev = $z.ev.add(1);
+        go!($z, (then.0))
+    }};
+}
 /// The same event once more, as if it had role `$role`.
 macro_rules! as_if { ($z:ident, $role:expr) => {{
     let f = *$z.tab.add($role as usize);
     go!($z, (f.0))
 }}; }
-/// The next event is a bracket that needs nothing done. If it is not known yet because the window ends here, table `$wait` takes care of it.
-macro_rules! skip { ($z:ident, $wait:expr) => {{
-    let known = *$z.ev as u8 != WINDOW;
-    $z.ev = $z.ev.add(known as usize);
-    if !known {
-        $z.tab = $wait.as_ptr();
-    }
+/// The next event is a bracket that needs nothing done. This is where the one behind it is, or the same place again if the bracket is not known yet because
+/// the window ends here.
+macro_rules! behind_bracket { ($z:ident) => { $z.ev.add((*$z.ev as u8 != WINDOW) as usize) }; }
+/// Goes to `$ev`, which `behind_bracket` has found. The place in the grammar is table `$tab` then, or `$wait`, where the bracket is still to come.
+macro_rules! skip { ($z:ident, $ev:expr, $tab:expr, $wait:expr) => {{
+    let ev: *const u32 = $ev;
+    $z.tab = if ev == $z.ev { $wait.as_ptr() } else { $tab };
+    $z.ev = ev;
 }}; }
-macro_rules! cx { ($z:ident) => { (*$z.val.cast::<Cx>().sub(1)) }; }
+macro_rules! cx { ($z:ident) => { (*$z.cx) }; }
 macro_rules! rest { ($z:ident) => { (*cx!($z).rest) }; }
 macro_rules! frame { ($z:ident) => { (*$z.fp) }; }
 macro_rules! kind { ($z:ident, $i:expr) => { *cx!($z).kinds.add($i) }; }
 macro_rules! role { ($z:ident, $i:expr) => { *cx!($z).role.add($i) }; }
 macro_rules! start_of { ($z:ident, $i:expr) => { *$z.spans.add($i).cast::<u32>() }; }
 macro_rules! end_of { ($z:ident, $i:expr) => { *$z.spans.add($i).cast::<u32>().add(1) }; }
-/// The expression that ends in front of the event.
-macro_rules! x { ($z:ident) => { *$z.val.add($z.i).sub(1) }; }
+/// The expression that ends with token `$i`.
+macro_rules! val { ($z:ident, $i:expr) => { *$z.val.wrapping_add($i) }; }
+/// The one that ends in front of the event.
+macro_rules! x { ($z:ident) => { *$z.val.wrapping_add($z.i).wrapping_sub(1) }; }
 /// Whether there is none.
-macro_rules! nothing { ($z:ident, $x:expr) => { $x == *$z.val.sub(1) }; }
+macro_rules! nothing { ($z:ident, $x:expr) => { $x == cx!($z).nothing }; }
 /// The expression in front of the event goes where it belongs.
 macro_rules! operand { ($z:ident) => {{
     let x = x!($z);
@@ -265,7 +283,7 @@ macro_rules! records { ($z:ident, $to:expr, $from:expr, $bytes:expr, $size:liter
 }}; }
 /// A statement may start with token `$j`, and `$slot` is where it goes.
 macro_rules! begin { ($z:ident, $slot:expr, $j:expr) => {{
-    $z.slot = $slot;
+    frame!($z).slot = $slot;
     let n = alloc!($z, 32);
     *n.cast::<u64>() = *$z.spans.add($j);
     frame!($z).stmt = n;
@@ -273,12 +291,12 @@ macro_rules! begin { ($z:ident, $slot:expr, $j:expr) => {{
     $z.pending = 0;
     $z.tab = frame!($z).list;
 }}; }
-/// The statement before token `$j` is complete.
-macro_rules! next_statement { ($z:ident, $j:expr) => {{
+/// The statement before token `$j` is complete. `$then` is the step for the event behind it, by the table of the list.
+macro_rules! next_statement { ($z:ident, $j:expr, $then:expr) => {{
     let slot = $z.top;
     $z.top = slot.add(16);
     begin!($z, slot, $j);
-    next!($z)
+    next!($z, $then)
 }}; }
 /// What has begun as a new statement of the list belongs to the one before.
 macro_rules! unbegin { ($z:ident) => {{
@@ -297,7 +315,16 @@ pub fn unlikely(c: bool) -> bool {
 #[repr(align(16))]
 struct Spread([u8; 16]);
 /// The byte of the tag stays where it is, the address goes to the second half.
-static SPREAD: Spread = Spread([0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1, 2, 3, 4, 5, 6, 7, 0x80]);
+static SPREAD: Spread = {
+    let mut t = [0x80; 16];
+    t[0] = 0;
+    let mut i = 0;
+    while i + ast_common::raw::SHIFT as usize / 8 < 8 {
+        t[8 + i] = i as u8 + ast_common::raw::SHIFT as u8 / 8;
+        i += 1;
+    }
+    Spread(t)
+};
 /// Writes the 16 bytes of an enum at once.
 #[inline(always)]
 pub unsafe fn put(to: *mut u8, v: Val) {
@@ -369,7 +396,7 @@ step!(#[cold]
 more_room(z) {
     let mut t = z;
     let r = &mut rest!(z);
-    crate::events::block(&mut t, r.want);
+    crate::events::new_block(&mut t, r.want);
     z = t;
     let f = r.again.unwrap();
     go!(z, (f.0))

@@ -18,10 +18,13 @@ use crate::types::{AGAIN, CONST_ALLOWED};
 use crate::simd::{V, and, b, eq, gt, ld, likely, lut, min, or, sel, sub, unlikely};
 use ast_common::comments::Marks;
 use ast_common::kinds::*;
+use ast_common::leaves::{Leaves, STRETCH, Turn, most_of};
+use ast_common::{Input, raw::Val};
 use ast_common::raw::{NONE_EXPRESSION, NONE_STATEMENT};
 use ast_common::tag;
 use core::arch::x86_64::*;
 use oxc_ast::ast::*;
+use std::alloc::Layout;
 use std::mem::{MaybeUninit, offset_of, transmute};
 
 pub(crate) const IN: u32 = 1;
@@ -239,12 +242,34 @@ pub(crate) struct Core {
     /// There are templates with escapes that only a tag allows. Those that have one are noted.
     pub escapes: bool,
     pub tagged: *mut Vec<u32>,
+    /// The comments `/* @__PURE__ */` and the like that something has been found for: from one up to another, and the kind.
+    pub applied: *mut Vec<((u32, u32), CommentContent)>,
     /// Attempts that failed, in order: the token and what was tried there. `reached` is the last token that one of them has seen.
     pub vain: *mut Vec<(u32, u32)>,
     pub reached: usize,
     /// Functions may use the stack of the processor down to this address.
     pub floor: usize,
+    /// `info` is there for the tokens in front of this one, `val` for `NEAR` more: a long program gets both in stretches, just before the engine needs them.
+    /// `NO` when all of it is there.
+    pub ready: usize,
+    /// The tokens in front of this one have their leaves.
+    pub made: usize,
+    pub leaves: *mut Leaves,
+    pub input: *const Input<'static, 'static>,
+    /// The first of the marks that `info` does not have yet.
+    pub next_mark: usize,
+    /// The first token that the lanes still have, and how many they have room for.
+    pub low: usize,
+    pub room: usize,
+    /// The tokens in front of this one have had leaves at some time.
+    pub far: usize,
+    /// Where each stretch has begun.
+    pub turns: *mut Vec<Turned>,
+    /// The parentheses that are known to open parameters, in order.
+    pub known: *mut Vec<u32>,
 }
+/// The start of a stretch: the token, the two values in front of it and what the leaf pass knew.
+pub(crate) type Turned = (usize, [u64; 2], Turn);
 const _: () = assert!(size_of::<Core>() <= FRONT - 64);
 /// What of the context goes with the code and not with the place.
 pub(crate) const OWN_CTX: u32 = YIELD_CTX | AWAIT_CTX | RETURN_CTX | ANY | AMBIENT | UNDECIDED;
@@ -325,21 +350,20 @@ pub(crate) unsafe fn copy32(from: *const u8, to: *mut u8) {
 pub(crate) const fn id(token: usize, which: u32) -> u32 {
     ast_common::leaves::id(token, which)
 }
-/// The values from `from` on as enums of 16 bytes, always at least four of them.
+/// The `n` values up to `last` as enums of 16 bytes in front of `end`, always at least four of them, so that most lists need no branch: nothing is there yet.
+/// Each value is loaded for itself, since the last ones have just been written, and a load that takes several stores together has to wait until they are in
+/// the cache.
 #[inline(always)]
-pub(crate) unsafe fn spread(from: *const u64, to: *mut u8, n: usize) {
-    let four = |i: usize| {
-        let x = _mm256_loadu_si256(from.add(i).cast());
-        let y = _mm256_srli_epi64::<16>(x);
-        let (a, b) = (_mm256_unpacklo_epi64(x, y), _mm256_unpackhi_epi64(x, y));
-        _mm256_storeu_si256(to.add(16 * i).cast(), _mm256_permute2x128_si256::<0x20>(a, b));
-        _mm256_storeu_si256(to.add(16 * i + 32).cast(), _mm256_permute2x128_si256::<0x31>(a, b));
-    };
-    four(0);
-    let mut i = 4;
-    while unlikely(i < n) {
-        four(i);
+pub(crate) unsafe fn spread(last: *const u64, end: *mut u8, n: usize) {
+    let mut i = 0;
+    loop {
+        for k in i..i + 4 {
+            put(last.sub(k), end.sub(16 * (k + 1)));
+        }
         i += 4;
+        if likely(i >= n) {
+            break;
+        }
     }
 }
 
@@ -348,7 +372,7 @@ pub(crate) mod t {
     use super::*;
     macro_rules! tags { ($($n:ident = $e:ident::$v:ident)+) => { $(pub const $n: u8 = tag!($e::$v);)+ }; }
     tags! {
-        BOOLEAN = Expression::BooleanLiteral NULL = Expression::NullLiteral NUMERIC = Expression::NumericLiteral BIGINT = Expression::BigIntLiteral
+        NUMERIC = Expression::NumericLiteral BIGINT = Expression::BigIntLiteral
         STRING = Expression::StringLiteral TEMPLATE = Expression::TemplateLiteral IDENT = Expression::Identifier ARRAY = Expression::ArrayExpression
         ARROW = Expression::ArrowFunctionExpression ASSIGN = Expression::AssignmentExpression AWAIT = Expression::AwaitExpression
         BINARY = Expression::BinaryExpression CALL = Expression::CallExpression CHAIN = Expression::ChainExpression CLASS = Expression::ClassExpression
@@ -376,8 +400,6 @@ pub(crate) mod t {
     pub const ACCESSOR: u8 = 203;
     /// `FormalParameters`, as the value in front of `=>`.
     pub const PARAMS: u8 = 201;
-    /// The part of a template.
-    pub const PART: u8 = 0;
     // The bodies of what a `}` ends where a statement could start; a block is 0.
     pub const B_BLOCK: u8 = 0;
     pub const B_DECL: u8 = 210;
@@ -443,13 +465,13 @@ pub(crate) static PREFIX: [u8; 256] = {
 
 // ---------------------------------------------------------------------------------------------- the first pass
 
-/// For every token what follows if it starts a simple operand: the class of the event behind it, or its own and `SELF`; above that the length of the operand plus
+/// For the tokens from `from`, a multiple of 32, up to `to` what follows if they start a simple operand: the class of the event behind it, or its own and `SELF`; above that the length of the operand plus
 /// one.
 #[inline(never)]
-pub(crate) unsafe fn lanes<const TS: bool>(k: *const u8, info: *mut u16, n: usize) {
-    let mut x = classes_at::<TS>(k);
-    let mut i = 0;
-    while i < n + 8 {
+unsafe fn lanes<const TS: bool>(k: *const u8, info: *mut u16, from: usize, to: usize) {
+    let mut x = classes_at::<TS>(k.add(from));
+    let mut i = from;
+    while i < to {
         let c0 = x;
         x = classes_at::<TS>(k.add(i + 32));
         let far = _mm256_permute2x128_si256::<0x21>(c0, x);
@@ -474,6 +496,169 @@ pub(crate) unsafe fn lanes<const TS: bool>(k: *const u8, info: *mut u16, n: usiz
         i += 32;
     }
 }
+/// What `info` has for a token with a comment in front of it that says something. So a step that wants to know what comes next has to look closer, or to leave
+/// it to the next one.
+const MARKED: u16 = (c::MARK | SELF) as u16 | 1 << 8;
+/// The same for the end of the program
+pub(crate) const END: u16 = (c::EOF | SELF) as u16 | 1 << 8;
+/// Between two stretches `val` is so many tokens ahead of `info`, whose entries for them are `MARKED` as well. No step looks further than that.
+pub(crate) const NEAR: usize = 64;
+
+/// So many tokens get their leaves and classes at once: all of this and what the engine writes meanwhile fits into the second cache. Programs that are larger
+/// than the caches take a tenth less time than if all of it was made in advance.
+pub(crate) const AHEAD: usize = if cfg!(feature = "checks") { 128 } else { 2048 };
+/// So many tokens fit into the lanes of a long program, see `window.rs`. What is left of this behind the tokens that something asks for is as far as the engine
+/// can go back without making leaves again.
+pub(crate) const RING: usize = if cfg!(feature = "checks") { 2048 } else { 4096 };
+/// The same for the feature `checks`, which looks whether somebody asks for older ones.
+pub(crate) const ROOM: usize = if cfg!(feature = "checks") { 320 } else { RING };
+/// So many tokens behind the last one that is there may be written as well.
+const MORE: usize = 80;
+
+impl Core {
+    /// `info` and `val` for token `i`, which it gives back. Behind an error nobody goes on: then this is the place in front of the first token, where there is
+    /// the end of the program and a value that can be looked at.
+    #[cold]
+    #[inline(never)]
+    pub(crate) unsafe extern "rust-cold" fn refill(&mut self, i: usize) -> usize {
+        if self.err != NO {
+            return usize::MAX;
+        }
+        // A few behind the end are there with the last ones. The one in front of the first token is always there.
+        while i >= self.ready && i < self.n + 8 {
+            self.prepare(AHEAD);
+        }
+        i
+    }
+    /// Makes the leaves of the next `count` tokens, a multiple of 64, and the classes that can be told then.
+    #[inline(never)]
+    pub(crate) unsafe fn prepare(&mut self, count: usize) {
+        #[cfg(feature = "clock")]
+        let start = core::arch::x86_64::_rdtsc();
+        let (n, from) = (self.n, self.made);
+        let to = n.min(from + count);
+        let (leaves, input) = (&mut *self.leaves, &*self.input);
+        let front = self.base.add(VALUES).cast::<u64>().add(from);
+        (*self.turns).push((from, [*front.sub(2), *front.sub(1)], leaves.turn()));
+        // Tokens that have had leaves before get others in a place of their own: the first ones may belong to something.
+        let (again, bump) = (from < self.far, leaves.bump);
+        if unlikely(again) {
+            let size = most_of(&input.kinds[from..to]);
+            leaves.bump = input.allocator.alloc_layout(Layout::from_size_align_unchecked(size, 64)).as_ptr();
+        }
+        let mut i = from;
+        while i < to {
+            leaves.stretch(input, i, to.min(i + STRETCH));
+            i += STRETCH;
+        }
+        if unlikely(again) {
+            leaves.bump = bump;
+        }
+        self.made = to;
+        self.far = self.far.max(to);
+        self.low = self.low.max((to + MORE).saturating_sub(self.room));
+        #[cfg(feature = "clock")]
+        let middle = core::arch::x86_64::_rdtsc();
+        let (info, val) = (self.base.cast::<u16>(), self.base.add(VALUES).cast::<Val>());
+        let old = from.saturating_sub(NEAR);
+        let until = if to == n {
+            // Behind the last token the engine looks at the values of a few more, which have to be those of no operand.
+            for i in n..n.next_multiple_of(64) + 16 {
+                *val.add(i) = *val.sub(1);
+            }
+            self.ready = NO;
+            n + 8
+        } else {
+            for i in 0..NEAR {
+                *info.add(to - NEAR + i) = MARKED;
+            }
+            self.ready = to - NEAR;
+            to - NEAR
+        };
+        if self.ts { lanes::<true>(self.k, info, old, until) } else { lanes::<false>(self.k, info, old, until) }
+        if self.marked {
+            self.mark();
+        }
+        // Only what is read again has any.
+        let known = &*self.known;
+        let old = old.max(self.low);
+        if unlikely(known.last().is_some_and(|&i| i as usize >= old)) {
+            for &i in &known[known.partition_point(|&i| (i as usize) < old)..] {
+                if (i as usize) < until {
+                    self.opens_parameters(i as usize);
+                }
+            }
+        }
+        #[cfg(feature = "clock")]
+        {
+            let end = core::arch::x86_64::_rdtsc();
+            crate::CLOCK[3] += middle - start;
+            crate::CLOCK[4] += end - middle;
+            crate::INSIDE += end - start;
+        }
+    }
+    /// The tokens from `p` on will be read once more, and the value in front of them is `front`. If they are not there any more, they get their leaves again.
+    #[inline(always)]
+    pub(crate) unsafe fn back_to(&mut self, p: usize, front: u64) {
+        if unlikely(p < self.low + 8) && self.low != 0 {
+            self.back_far(p, front);
+        }
+    }
+    /// The value that token `i` had before. What is not in the lanes gets its leaf when it comes there again.
+    #[inline(always)]
+    pub(crate) unsafe fn value_again(&mut self, i: usize, v: u64) {
+        if likely(i >= self.low && i < self.made) {
+            *self.near(i) = v;
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    unsafe fn back_far(&mut self, p: usize, front: u64) {
+        let turns = &mut *self.turns;
+        let at = turns.partition_point(|x| x.0 + 8 <= p).max(1) - 1;
+        let (from, before, turn) = turns[at];
+        turns.truncate(at);
+        (*self.leaves).turn_to(turn);
+        (self.made, self.low) = (from, from);
+        self.next_mark = (*self.marks).list.partition_point(|m| (m.token as usize) < from.saturating_sub(NEAR));
+        let val = self.base.add(VALUES).cast::<u64>();
+        (*val.add(from).sub(2), *val.add(from).sub(1)) = (before[0], before[1]);
+        while self.made < p + 8 && self.made < self.n {
+            self.prepare(AHEAD);
+        }
+        *val.add(p).sub(1) = front;
+    }
+    /// The comments that say something about what follows.
+    #[cold]
+    #[inline(never)]
+    unsafe fn mark(&mut self) {
+        let list = &(*self.marks).list;
+        while let Some(m) = list.get(self.next_mark)
+            && (m.token as usize) < self.ready
+        {
+            // Behind a dot they say nothing.
+            let i = m.token as usize;
+            if !matches!(*self.k.add(i).sub(1), Dot | OptionalChain) {
+                *self.base.cast::<u16>().add(i) = MARKED;
+            }
+            self.next_mark += 1;
+        }
+    }
+    /// Whether there is no such comment in front of token `i`, although `info` said so: this is where a stretch has ended. Then the next one is there now.
+    #[cold]
+    #[inline(never)]
+    unsafe fn no_mark(&mut self, i: usize) -> bool {
+        let i = self.refill(i);
+        *self.base.cast::<u16>().add(i) != MARKED
+    }
+    /// For the feature `checks`: nobody looks at what is not there yet.
+    #[cfg(feature = "checks")]
+    #[track_caller]
+    pub(crate) unsafe fn there(&self, i: usize) {
+        let ahead = self.ready == NO || i < self.ready + NEAR;
+        assert!(ahead && i >= self.low || i > usize::MAX - 8, "token {i} is not there, {} up to {} are", self.low, self.ready);
+    }
+}
 /// Classes of 32 tokens. What stands behind a dot is a name whatever it is elsewhere, behind `?.` it starts a simple operand.
 #[inline(always)]
 unsafe fn classes_at<const TS: bool>(k: *const u8) -> V {
@@ -486,18 +671,12 @@ unsafe fn classes_at<const TS: bool>(k: *const u8) -> V {
     sel(sel(v, b(c::NAME), and(eq(before, b(Dot)), name)), b(c::ID), and(eq(before, b(OptionalChain)), name))
 }
 
-/// The leaf pass keeps addresses eight bits lower than the engine wants them.
-#[inline(never)]
-pub(crate) unsafe fn shift(val: *mut u64, n: usize) {
-    let mut i = 0;
-    while i < n {
-        let x = _mm256_loadu_si256(val.add(i).cast());
-        let tag = _mm256_and_si256(x, _mm256_set1_epi64x(0xFF));
-        let y = _mm256_and_si256(_mm256_slli_epi64::<8>(x), _mm256_set1_epi64x(!0xFFFF));
-        _mm256_storeu_si256(val.add(i).cast(), _mm256_or_si256(y, tag));
-        i += 4;
-    }
-}
+/// A parenthesized expression, a class
+pub(crate) const GROUP_SIZE: usize = 32;
+pub(crate) const CLASS_SIZE: usize = 144;
+const _: () = assert!(size_of::<ParenthesizedExpression>() == GROUP_SIZE && size_of::<Class>() == CLASS_SIZE);
+/// So far in front of the last node there is nothing for certain.
+pub(crate) const NOWHERE: usize = 256;
 
 /// An address in the stack frame of the caller, or close to it.
 #[inline(always)]
@@ -511,7 +690,7 @@ impl Core {
     #[cold]
     #[inline(never)]
     pub(crate) unsafe fn nothing(&mut self, i: usize) -> (usize, u64) {
-        (self.fail(i), entry(self.bump, 0, 0))
+        (self.fail(i), entry(self.bump.sub(NOWHERE), 0, 0))
     }
     #[cold]
     #[inline(never)]
@@ -519,12 +698,17 @@ impl Core {
         if self.err == NO {
             self.err = i.min(self.n);
             // Whoever asked may still write into what it takes for a node.
-            self.set(self.n.wrapping_sub(1), entry(self.bump, 0, 0));
+            let nowhere = entry(self.bump.sub(NOWHERE), 0, 0);
+            *self.base.add(VALUES).cast::<u64>().sub(1) = nowhere;
+            if self.ready == NO {
+                self.set(self.n.wrapping_sub(1), nowhere);
+            }
         }
         self.n
     }
     /// The value of token `i`, which may be a leaf, is `v` from now on.
     #[inline(always)]
+    #[cfg_attr(feature = "checks", track_caller)]
     pub(crate) unsafe fn set(&mut self, i: usize, v: u64) {
         let at = self.val(i);
         *self.lost = i as u64;
@@ -546,11 +730,24 @@ impl Core {
         true
     }
     #[inline(always)]
-    pub(crate) unsafe fn info(&self, i: usize) -> u16 {
+    #[cfg_attr(feature = "checks", track_caller)]
+    pub(crate) unsafe fn info(&mut self, i: usize) -> u16 {
+        let i = if unlikely(i >= self.ready) { self.refill(i) } else { i };
         *self.base.cast::<u16>().add(i)
     }
+    /// The value of the operand that ends with token `i`.
     #[inline(always)]
-    pub(crate) unsafe fn val(&self, i: usize) -> *mut u64 {
+    #[cfg_attr(feature = "checks", track_caller)]
+    pub(crate) unsafe fn val(&mut self, i: usize) -> *mut u64 {
+        let i = if unlikely(i >= self.ready) { self.refill(i) } else { i };
+        self.near(i)
+    }
+    /// The same if it is certain that it is there.
+    #[inline(always)]
+    #[cfg_attr(feature = "checks", track_caller)]
+    pub(crate) unsafe fn near(&self, i: usize) -> *mut u64 {
+        #[cfg(feature = "checks")]
+        self.there(i);
         self.base.add(VALUES).cast::<u64>().add(i)
     }
     #[inline(always)]
@@ -575,7 +772,7 @@ impl Core {
                 continue;
             }
             let i = p - hop;
-            let w = self.info(i);
+            let w = *self.base.cast::<u16>().add(i);
             if w == x | (hop as u16 + 1) << 8 || w as u8 == c::MARK | SELF && self.class_of(i).wrapping_sub(c::TPL) <= c::NAME - c::TPL && self.operand_end(i) == p {
                 return i;
             }
@@ -728,8 +925,18 @@ macro_rules! step {
     };
 }
 macro_rules! go { ($z:ident, $f:expr) => { become $f($z.base, $z.spans, $z.p, $z.q, $z.c, $z.top, $z.fp, $z.tab, $z.bump) }; }
-macro_rules! val { ($z:ident, $i:expr) => { $z.base.add(VALUES).cast::<u64>().add($i) }; }
-macro_rules! info { ($z:ident, $i:expr) => { *$z.base.cast::<u16>().add($i) }; }
+macro_rules! val { ($z:ident, $i:expr) => {{
+    let i: usize = $i;
+    #[cfg(feature = "checks")]
+    (*$z.s()).there(i);
+    $z.base.add(VALUES).cast::<u64>().add(i)
+}}; }
+macro_rules! info { ($z:ident, $i:expr) => {{
+    let i: usize = $i;
+    #[cfg(feature = "checks")]
+    (*$z.s()).there(i);
+    *$z.base.cast::<u16>().add(i)
+}}; }
 macro_rules! kind { ($z:ident, $i:expr) => { *(*$z.s()).k.add($i) }; }
 macro_rules! is { ($k:expr, $w:expr) => { *IS.as_ptr().add($k as usize) & $w != 0 }; }
 /// Where token `$i` starts and ends in the text.
@@ -738,8 +945,12 @@ macro_rules! end { ($z:ident, $i:expr) => { *$z.spans.add($i).cast::<u32>().add(
 macro_rules! lv { ($t:expr) => { *($t).cast::<u8>().add(1) }; }
 macro_rules! bad { ($z:ident, $i:expr) => { return (*$z.s()).fail($i) }; }
 /// On to the next event: `$part` of the table at hand says what takes care of it. Finds the one behind it.
-macro_rules! next { ($z:ident, $part:expr) => {{
-    let f = *$z.tab.add($z.c + $part);
+macro_rules! next { ($z:ident, $part:expr) => { then!($z, *$z.tab.add($z.c + $part)) }; }
+/// The same when `$f` is what takes care of it.
+macro_rules! then { ($z:ident, $f:expr) => {{
+    let f: F = $f;
+    #[cfg(feature = "checks")]
+    (*$z.s()).there($z.q + 1);
     // Two loads, so that the way from one position to the next is a load and an addition
     let w = $z.base.cast::<u16>().add($z.q + 1).cast::<u8>();
     $z.p = $z.q;
@@ -747,6 +958,12 @@ macro_rules! next { ($z:ident, $part:expr) => {{
     $z.c = *w as usize;
     go!($z, f.0)
 }}; }
+/// Asks what takes care of the next event before anything else is done, if a step knows the place from the start: so a wrong guess of the processor comes out
+/// sooner. `volatile`, or else the compiler reads it where it is needed.
+macro_rules! ahead {
+    ($z:ident, $part:expr) => { ahead!($z, $part, $z.tab) };
+    ($z:ident, $part:expr, $tab:expr) => { $tab.add($z.c + $part).read_volatile() };
+}
 /// An operand is due behind `p`.
 macro_rules! operand { ($z:ident) => { next!($z, A) }; }
 /// An operand ended with `p`, its value is `val[p]`.
@@ -759,15 +976,37 @@ macro_rules! statement { ($z:ident) => { statement!($z, T_STMT) }; ($z:ident, $t
 /// The next event is not the one behind `p` but at or behind token `$i`.
 macro_rules! from_token { ($z:ident, $i:expr) => {{
     let i = $i;
+    #[cfg(feature = "checks")]
+    (*$z.s()).there(i);
     let w = $z.base.cast::<u16>().add(i).cast::<u8>();
     $z.q = (i + *w.add(1) as usize).wrapping_sub(1);
     $z.c = *w as usize;
 }}; }
+/// Classes and values up to token `$i`, for steps that go a long way at once.
+macro_rules! need { ($z:ident, $i:expr) => {
+    if unlikely($i >= (*$z.s()).ready) {
+        (*$z.s()).refill($i);
+    }
+}; }
 /// Token `$i` is the event at hand.
 macro_rules! event_at { ($z:ident, $i:expr) => {{
     $z.p = $i;
     from_token!($z, $z.p + 1);
 }}; }
+/// There is a comment that says something in front of the event at hand, or a stretch has ended there. Then what follows is looked up once more, for `$part`
+/// of the table.
+macro_rules! border { ($z:ident, $part:expr) => {
+    if likely((*$z.s()).no_mark($z.p)) {
+        from_token!($z, $z.p);
+        next!($z, $part)
+    }
+}; }
+/// For steps that have to know how long the operand behind `p` is: finds the next event once more if a stretch has ended there.
+macro_rules! sure { ($z:ident) => {
+    if unlikely($z.c as u8 == c::MARK | SELF) && (*$z.s()).no_mark($z.q) {
+        from_token!($z, $z.p + 1);
+    }
+}; }
 /// `p` does not continue the expression.
 macro_rules! other { ($z:ident) => { go!($z, (*$z.tab).0) }; }
 /// The event at hand once more, for the table that is now the place.
@@ -781,7 +1020,11 @@ macro_rules! after_tail { ($z:ident) => {{
     go!($z, (*$z.tab.add(E + x)).0)
 }}; }
 /// Room for a node.
-macro_rules! new { ($z:ident, $size:expr) => {{ let node = $z.bump; $z.bump = node.add($size); node }}; }
+macro_rules! new { ($z:ident, $size:expr) => {{
+    $z.bump = $z.bump.sub($size);
+    ast_common::raw::soon($z.bump.wrapping_sub(ast_common::raw::SOON));
+    $z.bump
+}}; }
 macro_rules! push { ($z:ident, $e:expr) => {{
     let e: u64 = $e;
     $z.top = $z.top.add(1);
@@ -841,9 +1084,8 @@ macro_rules! shut { ($z:ident) => {{
 macro_rules! list { ($z:ident, $t:expr, $to:expr) => {{
     let (t, to): (*mut u64, *mut u8) = ($t, $to);
     let n = $z.top.offset_from_unsigned(t);
-    let items = $z.bump;
-    spread(t.add(1), items, n);
-    $z.bump = items.add(16 * n);
+    spread($z.top, $z.bump, n);
+    let items = new!($z, 16 * n);
     w64(to, 0, items as u64);
     w64(to, 8, n as u64 | (n as u64) << 32);
     w64(to, 16, (*$z.s()).arena);
@@ -865,6 +1107,11 @@ macro_rules! call { ($z:ident, $($e:tt)+) => {{
         return 0;
     }
     $z.bump = (*s).bump;
+    // Some of them have not looked at more than the kinds of what they have read. The upper bits are flags.
+    let to = i & (NAMESPACE - 1);
+    if unlikely(to >= (*s).ready) {
+        (*s).refill(to);
+    }
     i
 }}; }
 /// The context in the place at hand.
@@ -872,7 +1119,7 @@ macro_rules! ctx { ($z:ident) => { (*$z.s()).ctx | place($z.tab, $z.fp) }; }
 /// The context for a statement at the place at hand; `top` is what it stands on.
 macro_rules! statement_ctx { ($z:ident) => { (*$z.s()).ctx | IN | (*$z.s()).stand($z.tab, $z.top, $z.fp) }; }
 /// A statement with the value `$v` ended in front of token `$i`, where the next event is looked for.
-macro_rules! deliver { ($z:ident, $v:expr, $i:expr) => {{
+macro_rules! deliver { ($z:ident, $v:expr, $i:expr) => { deliver!($z, $v, $i, *T_STMT.as_ptr().add($z.c + S)) }; ($z:ident, $v:expr, $i:expr, $f:expr) => {{
     let (v, i): (u64, usize) = ($v, $i);
     if unlikely(lv!($z.top) >= PLAIN) {
         $z.p = i;
@@ -880,7 +1127,8 @@ macro_rules! deliver { ($z:ident, $v:expr, $i:expr) => {{
         go!($z, unwind)
     }
     push!($z, v);
-    statement!($z)
+    $z.tab = T_STMT.as_ptr();
+    then!($z, $f)
 }}; }
 /// An infix operator at `p`; `$v` is where the value on its left lies.
 macro_rules! infix_node { ($z:ident, $level:expr, $tag:expr, $v:expr) => {{
@@ -912,7 +1160,7 @@ macro_rules! member { ($z:ident) => {{
     if likely(info!($z, i) == c::COLON as u16 | 2 << 8 && is!(kind!($z, i), LEAF_KEY)) {
         let v = *val!($z, i);
         let m = new!($z, 48);
-        w64(m, 0, start(v) as u64);
+        w64(m, 0, from!($z, i) as u64);
         w64(m, 8, id(i + 1, 2) as u64);
         put_as(v, m.add(16), *KEY.as_ptr().add(v as u8 as usize));
         push!($z, entry(m, LOW, t::PROPERTY));
@@ -1023,7 +1271,7 @@ step!(enter_statement, z => { next!(z, S) });
 
 /// The places that functions start the engine for.
 pub(crate) mod place {
-    pub(crate) use super::{T_ALL as ALL, T_DECORATOR as DECORATOR, T_ONE as ONE, T_ONE_NO_IN as ONE_NO_IN, T_ONE_TERN as ONE_TERN, T_UNIT as UNIT};
+    pub(crate) use super::{T_DECORATOR as DECORATOR, T_ONE as ONE, T_ONE_NO_IN as ONE_NO_IN, T_ONE_TERN as ONE_TERN, T_UNIT as UNIT};
 }
 pub(crate) type Place = &'static T;
 

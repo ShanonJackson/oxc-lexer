@@ -94,12 +94,12 @@ const TYPES: &[&str] = &[
     "override", "unique", "any", "string", "object", "out", "module", "global", "undefined", "never",
 ];
 
-/// Pieces of the files with some of their tokens damaged, for so many seconds. What is found is shortened first.
-pub fn fuzz(files: &[File], designs: &mut [Box<dyn Design>], seconds: u64, seed: u64, show: usize) -> bool {
+/// Pieces of the files with some of their tokens damaged, for so many seconds. What is found is shortened first, but not if the pieces are `long`.
+pub fn fuzz(files: &[File], designs: &mut [Box<dyn Design>], seconds: u64, seed: u64, long: bool, show: usize) -> bool {
     let start = std::time::Instant::now();
     let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut tokens = Tokens::new();
-    let mut found = Found::default();
+    let mut found = Found { whole: long, ..Default::default() };
     let mut arenas: [Allocator; 2] = Default::default();
     let (mut n, mut valid) = (0usize, 0usize);
     while start.elapsed().as_secs() < seconds {
@@ -110,8 +110,12 @@ pub fn fuzz(files: &[File], designs: &mut [Box<dyn Design>], seconds: u64, seed:
             continue;
         }
         let pieces = pieces(f, &tokens);
-        for _ in 0..200.min(count) {
-            let most = if random.below(4) == 0 { 120 } else { 30 };
+        for _ in 0..(if long { 20 } else { 200 }).min(count) {
+            // Making what was found short can take a while
+            if start.elapsed().as_secs() >= seconds {
+                break;
+            }
+            let most = if long { 3000 } else if random.below(4) == 0 { 120 } else { 30 };
             let len = 2 + random.below(most);
             // Mostly from the start of a line on
             let mut from = random.below(count);
@@ -202,7 +206,7 @@ pub fn generated(path: &str, designs: &mut [Box<dyn Design>], show: usize) -> bo
             f.lex(&mut tokens);
             let all = pieces(f, &tokens);
             if alone && !survives(|| drop(judge(&all, t, designs, &mut arenas, &mut 0))) {
-                let entry = found.0.entry(("one of them".into(), "crashes".into())).or_default();
+                let entry = found.list.entry(("one of them".into(), "crashes".into())).or_default();
                 entry.0 += 1;
                 let short = shorten(all, |p| !survives(|| drop(judge(p, t, designs, &mut arenas, &mut 0))));
                 if entry.0 == 1 || short.len() < entry.1.len() {
@@ -253,23 +257,36 @@ fn pieces<'t>(f: &'t File, tokens: &Tokens) -> Vec<&'t str> {
 
 /// What went wrong, by design and kind: how often, and the first such program after it was shortened.
 #[derive(Default)]
-struct Found(BTreeMap<(String, String), (usize, String)>);
+struct Found {
+    list: BTreeMap<(String, String), (usize, String)>,
+    /// Programs that would take minutes to shorten
+    whole: bool,
+}
 impl Found {
     fn look(&mut self, program: &[&str], t: SourceType, designs: &mut [Box<dyn Design>], arenas: &mut [Allocator; 2], valid: &mut usize) {
         for (at, key) in judge(program, t, designs, arenas, valid) {
-            let entry = self.0.entry((designs[at].name().to_string(), key.clone())).or_default();
+            let entry = self.list.entry((designs[at].name().to_string(), key.clone())).or_default();
             entry.0 += 1;
             if entry.0 == 1 {
-                entry.1 = join(&shorten(program.to_vec(), |p| judge(p, t, designs, arenas, &mut 0).contains(&(at, key.clone()))));
+                let mut program = program.to_vec();
+                if !self.whole {
+                    program = shorten(program, |p| judge(p, t, designs, arenas, &mut 0).contains(&(at, key.clone())));
+                }
+                entry.1 = join(&program);
             }
         }
     }
-    /// True if a tree was wrong or a valid program refused.
+    /// True if a tree was wrong or a valid program refused. Wrong trees and crashes come first, and all of them.
     fn print(self, show: usize) -> bool {
-        let mut list: Vec<_> = self.0.into_iter().collect();
-        list.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
-        for ((name, key), (count, text)) in list.iter().take(show) {
+        let kind = |key: &str| ["accepts", "refuses"].iter().position(|k| key.starts_with(k)).map_or(0, |i| 2 - i);
+        let mut list: Vec<_> = self.list.into_iter().collect();
+        list.sort_by_key(|((_, key), (count, _))| (kind(key), std::cmp::Reverse(*count)));
+        let shown = list.iter().filter(|((_, key), _)| kind(key) == 0).count().max(show);
+        for ((name, key), (count, text)) in list.iter().take(shown) {
             println!("  {name}: {count} times {key}\n      {text:?}");
+        }
+        if list.len() > shown {
+            println!("  and {} more kinds, see --show", list.len() - shown);
         }
         list.iter().any(|((_, k), _)| !k.starts_with("accepts"))
     }

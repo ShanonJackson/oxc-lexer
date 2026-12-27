@@ -3,13 +3,26 @@ use crate::nodes::*;
 use crate::parser::*;
 use ast_common::kinds::*;
 use ast_common::leaves::id;
-use ast_common::raw::{NO_SCOPE, Val, set_end};
+use ast_common::raw::{NO_SCOPE, Val, vector};
 use ast_common::tag;
 use oxc_ast::ast::*;
 use std::ptr::null_mut;
 
 /// How many words a `VariableDeclarator` and a `SwitchCase` have.
 const SEVEN: usize = 7;
+/// What a `VariableDeclarator` consists of.
+#[derive(Clone, Copy)]
+struct Declarator {
+    start: usize,
+    /// The token behind it.
+    end: usize,
+    name: Val,
+    annotation: *const u8,
+    definite: bool,
+    value: Val,
+}
+/// What there is instead of a statement at the end of a list.
+const NO_STATEMENT: Val = Val(0);
 
 /// The context of what is directly inside of a block.
 const fn nested(ctx: u32) -> u32 {
@@ -21,8 +34,8 @@ const fn body_of_loop(ctx: u32) -> u32 {
 }
 
 impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
-    /// The whole program: its directives and statements as vectors at `directives` and `body`. If the source type does not say whether it is a module, it is read
-    /// as one unless `script` is set, and `found` tells what it is.
+    /// The whole program: its directives and statements as vectors at `directives` and `body`. If the source type does not say whether it is a module, it is
+    /// read as one unless `script` is set, and `found` tells what it is.
     ///
     /// # Safety
     /// Both need room for three words.
@@ -45,10 +58,14 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         }
         let mut p = (self.k(0) == Hashbang) as usize;
         let base = self.top;
-        if self.k(p) == String { p = self.directives(p, ctx, directives) } else { self.empty(directives) }
+        if self.k(p) == String {
+            p = self.directives(p, ctx, directives)
+        } else {
+            self.empty(directives)
+        }
         p = self.statements(p, ctx);
-        if p < self.n {
-            // `}`
+        if p < self.n || self.is_exhausted() {
+            // `}`, or an attempt that had no room
             self.fail(p);
         }
         if self.covers != 0 {
@@ -63,130 +80,83 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     /// Pushes the statements up to a `}` or the end of the file.
     #[inline(always)]
     pub(crate) unsafe fn statements(&mut self, mut p: usize, ctx: u32) -> usize {
-        while !matches!(self.k(p), RBrace | Eof) {
-            let (v, q) = self.statement(p, ctx);
+        loop {
+            let (v, q) = self.statement_or_end(p, ctx);
+            if v == NO_STATEMENT {
+                return q;
+            }
             self.push(v);
             p = q;
         }
-        p
     }
 
     /// Any statement or declaration.
+    #[inline(always)]
     pub unsafe fn statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
-        if self.full() {
-            return self.refuse(p);
+        if matches!(self.k(p), RBrace | Eof) { self.refuse(p) } else { self.statement_or_end(p, ctx) }
+    }
+    /// The same for a list of statements, which may end at `p`. The jump that finds out which statement it is sees that as well, and whoever reads the list
+    /// only has to look at the result, where the processor knows already what comes.
+    //
+    // This leaves the rest to other functions, as the last thing it does, so that it has no registers to save.
+    #[inline(never)]
+    unsafe fn statement_or_end(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        if self.is_full() {
+            // At the end of the file a list has to end all the same.
+            return if p < self.n { self.exhausted(p) } else { (NO_STATEMENT, p) };
         }
-        let k = self.k(p);
-        match k {
-            Ident => return if self.k(p + 1) == Colon { self.labeled(p, ctx) } else { self.expression_statement(p, ctx) },
-            LBrace => {
-                let (node, q) = self.block(p, nested(ctx));
-                return (Val::new(tag!(Statement::BlockStatement), node), q);
+        match self.k(p) {
+            RBrace | Eof => (NO_STATEMENT, p),
+            Ident if self.k(p + 1) != Colon => self.expression_statement(p, ctx),
+            KwThis | LParen => self.expression_statement(p, ctx),
+            LBrace => self.block_statement(p, ctx),
+            KwIf => self.if_statement(p, ctx),
+            KwReturn => self.return_statement(p, ctx),
+            KwVar => self.variables(p, p, VariableDeclarationKind::Var, ctx, true),
+            KwConst if ctx & ALONE == 0 && self.k(p + 1) != KwEnum => self.variables(p, p, VariableDeclarationKind::Const, ctx, true),
+            KwLet if ctx & ALONE == 0 && (self.is(p + 1, IDENTISH) || matches!(self.k(p + 1), LBrace | LBracket)) => {
+                self.variables(p, p, VariableDeclarationKind::Let, ctx, true)
             }
+            KwFunction if ctx & ALONE == 0 => self.function_declaration(p, p, 0, ctx, false),
+            KwFor => self.for_statement(p, ctx),
+            KwThrow => self.throw_statement(p, ctx),
+            KwBreak | KwContinue => self.jump_statement(p, ctx),
+            KwTry => self.try_statement(p, ctx),
+            KwSwitch => self.switch_statement(p, ctx),
+            KwExport if ctx & (OUTER | ALONE) == OUTER => self.export(p, ctx),
+            _ => self.rarer_statement(p, ctx),
+        }
+    }
+    #[inline(never)]
+    unsafe fn rarer_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        match self.k(p) {
             Semi => return (self.bare(tag!(Statement::EmptyStatement), p, p + 1, id(p, 2)), p + 1),
-            KwConst if self.ts && self.k(p + 1) == KwEnum => return self.enumeration(p, ctx),
-            KwVar => return self.variable_statement(p, VariableDeclarationKind::Var, ctx),
-            KwConst => {
-                if ctx & ALONE != 0 {
-                    return self.refuse(p);
-                }
-                return self.variable_statement(p, VariableDeclarationKind::Const, ctx);
-            }
-            KwLet => {
-                let next = self.k(p + 1);
-                if ctx & ALONE == 0 {
-                    if self.is(p + 1, IDENTISH) || matches!(next, LBrace | LBracket) {
-                        return self.variable_statement(p, VariableDeclarationKind::Let, ctx);
-                    }
-                } else if next == LBracket {
-                    return self.refuse(p);
-                }
-                // A name
-            }
-            KwIf => return self.if_statement(p, ctx),
-            KwReturn => {
-                if ctx & RETURN == 0 {
-                    return self.refuse(p);
-                }
-                let mut q = p + 1;
-                let mut v = Val(NONE_EXPRESSION as u64);
-                if !matches!(self.k(q), Semi | RBrace | Eof) && !self.nl(q) {
-                    (v, q) = self.expression(q, fresh(ctx));
-                }
-                let q = self.semicolon(q);
-                return (self.one(tag!(Statement::ReturnStatement), p, q, id(p, 2), 0, v), q);
-            }
-            KwFor => return self.for_statement(p, ctx),
-            KwWhile => {
-                let (test, q) = self.condition(p + 1, ctx);
-                let (body, q) = self.statement(q, body_of_loop(ctx));
-                return (self.two(tag!(Statement::WhileStatement), p, q, id(p, 2), 0, test, body), q);
-            }
-            KwDo => {
-                let (body, q) = self.statement(p + 1, body_of_loop(ctx));
-                let q = self.expect(q, KwWhile);
-                let (test, q) = self.condition(q, ctx);
-                let q = q + (self.k(q) == Semi) as usize;
-                return (self.two(tag!(Statement::DoWhileStatement), p, q, id(p, 2), 0, body, test), q);
-            }
-            KwThrow => {
-                if self.nl(p + 1) {
-                    return self.refuse(p + 1);
-                }
-                let (v, q) = self.expression(p + 1, fresh(ctx));
-                let q = self.semicolon(q);
-                return (self.one(tag!(Statement::ThrowStatement), p, q, id(p, 2), 0, v), q);
-            }
-            KwBreak | KwContinue => {
-                let node = self.take(48);
-                let mut q = p + 1;
-                if self.is_name(q, ctx) && !self.nl(q) {
-                    self.name_at(node.add(16), q, 0);
-                    q += 1;
-                } else {
-                    copy(self.blank.label.as_ptr().cast(), node.add(16), 4);
-                }
-                let q = self.semicolon(q);
-                self.head(node, p, q, id(p, 2), 0);
-                return (Val::new(if k == KwBreak { tag!(Statement::BreakStatement) } else { tag!(Statement::ContinueStatement) }, node), q);
-            }
-            KwTry => return self.try_statement(p, ctx),
-            KwSwitch => return self.switch_statement(p, ctx),
-            KwWith => {
-                let (object, q) = self.condition(p + 1, ctx);
-                let (body, q) = self.statement(q, body_of_loop(ctx));
-                return (self.two(tag!(Statement::WithStatement), p, q, id(p, 2), NO_SCOPE, object, body), q);
-            }
+            // `if (a) const enum b {}` is accepted as well.
+            KwConst => return if self.ts && self.k(p + 1) == KwEnum { self.enumeration(p, ctx) } else { self.refuse(p) },
+            KwLet if self.k(p + 1) == LBracket => return self.refuse(p),
+            KwWhile => return self.while_statement(p, ctx),
+            KwDo => return self.do_statement(p, ctx),
+            KwWith => return self.with_statement(p, ctx),
             KwDebugger => {
                 let q = self.semicolon(p + 1);
                 return (self.bare(tag!(Statement::DebuggerStatement), p, q, id(p, 2)), q);
             }
             KwFunction => {
-                if ctx & ALONE != 0 && (ctx & FUNCTION_TOO == 0 || self.k(p + 1) == Star) {
-                    return self.refuse(p);
-                }
-                return self.function_declaration(p, p, 0, ctx, false);
+                return if ctx & FUNCTION_TOO != 0 && self.k(p + 1) != Star { self.function_declaration(p, p, 0, ctx, false) } else { self.refuse(p) };
             }
-            KwClass | At => {
-                if ctx & ALONE != 0 {
-                    return self.refuse(p);
-                }
-                return self.class_statement(p, ctx);
-            }
+            KwClass | At => return if ctx & ALONE == 0 { self.class_statement(p, ctx) } else { self.refuse(p) },
             KwAsync if self.k(p + 1) == KwFunction && !self.nl(p + 1) => {
-                if ctx & ALONE != 0 {
-                    return self.refuse(p);
-                }
-                return self.function_declaration(p, p + 1, AWAIT, ctx, false);
+                return if ctx & ALONE == 0 { self.function_declaration(p, p + 1, AWAIT, ctx, false) } else { self.refuse(p) };
             }
             KwImport if !matches!(self.k(p + 1), LParen | Dot) => {
                 return if ctx & (OUTER | ALONE) == OUTER { self.import(p, ctx) } else { self.refuse(p) };
             }
-            KwExport => return if ctx & (OUTER | ALONE) == OUTER { self.export(p, ctx) } else { self.refuse(p) },
+            KwExport => return self.refuse(p),
             KwUsing | KwAwait if self.is_using(p) => return self.using_statement(p, ctx),
             KwEnum if self.ts => return if ctx & ALONE == 0 { self.enumeration(p, ctx) } else { self.refuse(p) },
             KwAbstract..=KwUnknown if self.k(p + 1) != Colon => {
-                let (v, q) = self.typescript_statement(p, ctx);
+                // `await` is a name in these declarations, but not in the same behind `export`.
+                let (v, q) = self.typescript_statement(p, ctx & !AWAIT);
                 if q != 0 {
                     // `if (a) type b = c`
                     return if ctx & ALONE == 0 { (v, q) } else { self.refuse(p) };
@@ -200,8 +170,17 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         self.expression_statement(p, ctx)
     }
 
+    #[inline(never)]
     unsafe fn expression_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         let (v, q) = self.expression(p, fresh(ctx));
+        if self.k(q) != Semi {
+            return self.unterminated(p, v, q, ctx);
+        }
+        (self.one(EXPRESSION_STATEMENT, p, q + 1, id(q, 3), 0, v), q + 1)
+    }
+    /// An expression without a semicolon behind it.
+    #[inline(never)]
+    unsafe fn unterminated(&mut self, p: usize, v: Val, q: usize, ctx: u32) -> (Val, usize) {
         // JavaScript has no kind for `using`.
         if q == p + 1 && self.is(q, IDENTISH) && self.is_using(p) {
             return self.using_statement(p, ctx);
@@ -209,10 +188,69 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let q = self.semicolon(q);
         // The last token has this id left, unless it is the end of a template.
         let which = 3 - 2 * matches!(self.k(q - 1), TemplateNoSub | TemplateTail) as u32;
-        (self.one(tag!(Statement::ExpressionStatement), p, q, id(q - 1, which), 0, v), q)
+        (self.one(EXPRESSION_STATEMENT, p, q, id(q - 1, which), 0, v), q)
+    }
+
+    #[inline(never)]
+    unsafe fn return_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        if ctx & RETURN == 0 {
+            return self.refuse(p);
+        }
+        let mut q = p + 1;
+        let mut v = Val(NONE_EXPRESSION as u64);
+        if !matches!(self.k(q), Semi | RBrace | Eof) && !self.nl(q) {
+            (v, q) = self.expression(q, fresh(ctx));
+        }
+        let q = self.semicolon(q);
+        (self.one(tag!(Statement::ReturnStatement), p, q, id(p, 2), 0, v), q)
+    }
+    #[inline(never)]
+    unsafe fn throw_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        if self.nl(p + 1) {
+            return self.refuse(p + 1);
+        }
+        let (v, q) = self.expression(p + 1, fresh(ctx));
+        let q = self.semicolon(q);
+        (self.one(tag!(Statement::ThrowStatement), p, q, id(p, 2), 0, v), q)
+    }
+    /// `break` and `continue`, with a label or without
+    #[inline(never)]
+    unsafe fn jump_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        let node = self.take(48);
+        let mut q = p + 1;
+        if self.is_name(q, ctx) && !self.nl(q) {
+            self.name_at(node.add(16), q, 0);
+            q += 1;
+        } else {
+            copy(self.blank.label.as_ptr().cast(), node.add(16), 4);
+        }
+        let q = self.semicolon(q);
+        self.head(node, p, q, id(p, 2), 0);
+        (Val::new(if self.k(p) == KwBreak { tag!(Statement::BreakStatement) } else { tag!(Statement::ContinueStatement) }, node), q)
+    }
+    #[inline(never)]
+    unsafe fn while_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        let (test, q) = self.condition(p + 1, ctx);
+        let (body, q) = self.statement(q, body_of_loop(ctx));
+        (self.two(tag!(Statement::WhileStatement), p, q, id(p, 2), 0, test, body), q)
+    }
+    #[inline(never)]
+    unsafe fn do_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        let (body, q) = self.statement(p + 1, body_of_loop(ctx));
+        let q = self.expect(q, KwWhile);
+        let (test, q) = self.condition(q, ctx);
+        let q = q + (self.k(q) == Semi) as usize;
+        (self.two(tag!(Statement::DoWhileStatement), p, q, id(p, 2), 0, body, test), q)
+    }
+    #[inline(never)]
+    unsafe fn with_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        let (object, q) = self.condition(p + 1, ctx);
+        let (body, q) = self.statement(q, body_of_loop(ctx));
+        (self.two(tag!(Statement::WithStatement), p, q, id(p, 2), NO_SCOPE, object, body), q)
     }
 
     /// `a: b`
+    #[inline(never)]
     unsafe fn labeled(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         let node = self.take(64);
         self.name_at(node.add(16), p, 0);
@@ -224,6 +262,11 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         (Val::new(tag!(Statement::LabeledStatement), node), q)
     }
 
+    #[inline(never)]
+    unsafe fn block_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
+        let (node, q) = self.block(p, nested(ctx));
+        (Val::new(tag!(Statement::BlockStatement), node), q)
+    }
     /// `{ .. }`: a `BlockStatement`.
     pub(crate) unsafe fn block(&mut self, open: usize, ctx: u32) -> (*mut u8, usize) {
         if self.k(open) != LBrace {
@@ -248,6 +291,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         (v, self.expect(q, RParen))
     }
 
+    #[inline(never)]
     unsafe fn if_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         let (test, q) = self.condition(p + 1, ctx);
         let ctx = ctx | ALONE | FUNCTION_TOO;
@@ -259,6 +303,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         (self.three(tag!(Statement::IfStatement), p, q, id(p, 2), test, consequent, alternate), q)
     }
 
+    #[inline(never)]
     unsafe fn try_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         let ctx = nested(ctx);
         let (block, mut q) = self.block(p + 1, ctx);
@@ -299,6 +344,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         (Val::new(tag!(Statement::TryStatement), node), q)
     }
 
+    #[inline(never)]
     unsafe fn switch_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         let (discriminant, q) = self.condition(p + 1, ctx);
         let mut q = self.expect(q, LBrace);
@@ -329,14 +375,14 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let q = self.expect(q, RBrace);
         let node = self.node(56, p, q, id(p, 2), NO_SCOPE);
         discriminant.write(node.add(16));
-        self.structs(base, SEVEN, node.add(32));
+        self.structs::<SEVEN>(base, node.add(32));
         (Val::new(tag!(Statement::SwitchStatement), node), q)
     }
 
     /// `/* @__NO_SIDE_EFFECTS__ */` in front of token `p` applies to the function that the statement `v` declares, exports or gives a name to with `const`.
     #[inline(never)]
     pub(crate) unsafe fn apply_to_statement(&mut self, p: usize, mut v: Val) {
-        while !self.failed() && self.no_side_effects(p).is_some() {
+        while !self.failed() && self.is_marked(p) {
             let node = v.node();
             v = match v.tag() {
                 EXPORT_DECLARATION => Val::read(node.add(16)),
@@ -362,86 +408,110 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
 
     // ---- variables
 
-    unsafe fn variable_statement(&mut self, p: usize, kind: VariableDeclarationKind, ctx: u32) -> (Val, usize) {
-        let (node, q) = self.variables(p, p, kind, ctx);
-        let (v, q) = self.end_of_variables(node, q);
-        if self.marked {
+    /// `var a = 1, {b} = c;` with the keyword at `p`. If this is not a statement it ends in front of the semicolon.
+    #[inline(never)]
+    unsafe fn variables(&mut self, first: usize, p: usize, kind: VariableDeclarationKind, ctx: u32, statement: bool) -> (Val, usize) {
+        let d = self.declarator(p + 1, true, ctx);
+        if self.k(d.end) == Comma {
+            return self.list_of_variables(first, p, kind, ctx, statement, d);
+        }
+        // Most declarations have one variable, whose node goes behind the other one.
+        let q = if statement { self.semicolon(d.end) } else { d.end };
+        let node = self.node(40 + 8 * SEVEN, first, q, id(p, 2), kind as u32);
+        vector(node.add(16), node.add(40), 1, self.arena);
+        self.write_declarator(node.add(40), d);
+        self.declared(p, node, q, statement)
+    }
+    #[inline(never)]
+    unsafe fn list_of_variables(
+        &mut self,
+        first: usize,
+        p: usize,
+        kind: VariableDeclarationKind,
+        ctx: u32,
+        statement: bool,
+        mut d: Declarator,
+    ) -> (Val, usize) {
+        let base = self.top;
+        loop {
+            self.write_declarator(self.top.cast(), d);
+            self.top = self.top.add(SEVEN);
+            if self.k(d.end) != Comma {
+                break;
+            }
+            d = self.declarator(d.end + 1, false, ctx);
+        }
+        let q = if statement { self.semicolon(d.end) } else { d.end };
+        let node = self.node(40, first, q, id(p, 2), kind as u32);
+        self.structs::<SEVEN>(base, node.add(16));
+        self.declared(p, node, q, statement)
+    }
+    #[inline(always)]
+    unsafe fn declared(&mut self, p: usize, node: *mut u8, q: usize, statement: bool) -> (Val, usize) {
+        let v = Val::new(VARIABLES, node);
+        if statement && self.is_marked(p) {
             self.apply_to_statement(p, v);
         }
         (v, q)
     }
+    /// `a: b = c`
     #[inline(always)]
-    unsafe fn end_of_variables(&mut self, node: *mut u8, q: usize) -> (Val, usize) {
-        let q = self.semicolon(q);
-        set_end(node, self.end(q - 1));
-        (Val::new(VARIABLES, node), q)
-    }
-    /// `var a = 1, {b} = c` with the keyword at `p`, but without the `;`: a `VariableDeclaration`.
-    pub(crate) unsafe fn variables(&mut self, first: usize, p: usize, kind: VariableDeclarationKind, ctx: u32) -> (*mut u8, usize) {
-        let base = self.top;
-        let mut q = p + 1;
-        loop {
-            let entry = self.top;
-            self.top = entry.add(SEVEN);
-            let start = q;
-            let (v, e) = self.binding(q, ctx);
-            q = e;
-            // A pattern needs a value unless it stands in the head of a for-in or for-of loop.
-            let needs_value = v.tag() != BOUND && self.k(q) != Colon;
-            let (mut annotation, mut definite) = (std::ptr::null(), false);
-            if self.ts {
-                if self.k(q) == Bang && self.k(q + 1) == Colon && v.tag() == BOUND && !self.nl(q) {
-                    definite = true;
-                    q += 1;
-                }
-                if self.k(q) == Colon {
-                    (annotation, q) = self.annotation(q, ctx);
-                }
+    unsafe fn declarator(&mut self, start: usize, is_first: bool, ctx: u32) -> Declarator {
+        let (name, mut q) = self.binding(start, ctx);
+        // A pattern needs a value unless it stands in the head of a for-in or for-of loop.
+        let needs_value = name.tag() != BOUND && self.k(q) != Colon;
+        let (mut annotation, mut definite) = (std::ptr::null(), false);
+        if self.ts {
+            if self.k(q) == Bang && self.k(q + 1) == Colon && name.tag() == BOUND && !self.nl(q) {
+                definite = true;
+                q += 1;
             }
-            let mut value = Val(NONE_EXPRESSION as u64);
-            if self.k(q) == Eq {
-                (value, q) = self.binary(q + 1, COMMA, ctx);
-            } else if needs_value && ctx & AMBIENT == 0 && (ctx & IN != 0 || start != p + 1 || !matches!(self.k(q), KwOf | KwIn)) {
-                q = self.fail(q);
+            if self.k(q) == Colon {
+                (annotation, q) = self.annotation(q, ctx);
             }
-            self.head(entry.cast(), start, q, id(start, 3), definite as u32);
-            v.write(entry.add(2).cast());
-            *entry.add(4) = annotation as u64;
-            value.write(entry.add(5).cast());
-            if self.k(q) != Comma {
-                break;
-            }
-            q += 1;
         }
-        let node = self.node(40, first, q, id(p, 2), kind as u32);
-        self.structs(base, SEVEN, node.add(16));
-        (node, q)
+        let mut value = Val(NONE_EXPRESSION as u64);
+        if self.k(q) == Eq {
+            (value, q) = self.binary(q + 1, ctx);
+        } else if needs_value && ctx & AMBIENT == 0 && (ctx & IN != 0 || !is_first || !matches!(self.k(q), KwOf | KwIn)) {
+            q = self.fail(q);
+        }
+        Declarator { start, end: q, name, annotation, definite, value }
+    }
+    #[inline(always)]
+    unsafe fn write_declarator(&self, to: *mut u8, d: Declarator) {
+        self.head(to, d.start, d.end, id(d.start, 3), d.definite as u32);
+        d.name.write(to.add(16));
+        *to.add(32).cast::<*const u8>() = d.annotation;
+        d.value.write(to.add(40));
     }
 
-    /// Whether `using a` or `await using a` stands at `p`.
+    /// Whether `using a` or `await using a` stands at `p`. In `for (using of b)` it is a name.
     #[inline(never)]
     unsafe fn is_using(&self, p: usize) -> bool {
         let q = p + (self.k(p) == KwAwait) as usize;
         let word = self.k(q) == KwUsing || !self.ts && self.is_word(q, "using");
-        word && self.is(q + 1, IDENTISH) && (self.k(q + 1) != KwOf || self.k(q + 2) == Eq) && (q == p || !self.nl(q)) && !self.nl(q + 1)
+        let name = self.is(q + 1, IDENTISH) && (self.k(q + 1) != KwOf || q > p || self.k(q + 2) == Eq);
+        word && name && (q == p || !self.nl(q)) && !self.nl(q + 1)
     }
     unsafe fn using_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         if ctx & ALONE != 0 {
             return self.refuse(p);
         }
-        let (node, q) = self.using_variables(p, ctx);
-        self.end_of_variables(node, q)
+        self.using_variables(p, ctx, true)
     }
-    unsafe fn using_variables(&mut self, p: usize, ctx: u32) -> (*mut u8, usize) {
+    unsafe fn using_variables(&mut self, p: usize, ctx: u32, statement: bool) -> (Val, usize) {
         let await_too = self.k(p) == KwAwait;
         if await_too {
             self.is_module(ctx);
         }
-        self.variables(p, p + await_too as usize, if await_too { VariableDeclarationKind::AwaitUsing } else { VariableDeclarationKind::Using }, ctx)
+        let kind = if await_too { VariableDeclarationKind::AwaitUsing } else { VariableDeclarationKind::Using };
+        self.variables(p, p + await_too as usize, kind, ctx, statement)
     }
 
     // ---- loops
 
+    #[inline(never)]
     unsafe fn for_statement(&mut self, p: usize, ctx: u32) -> (Val, usize) {
         let mut open = p + 1;
         let await_too = self.k(open) == KwAwait;
@@ -461,23 +531,21 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
         let declares = match self.k(q) {
             Semi => false,
             KwVar | KwConst => true,
-            KwLet => {
-                self.is(q + 1, IDENTISH) && next != KwOf || matches!(next, LBrace | LBracket) || next == KwOf && self.k(q + 2) != RParen
-            }
+            KwLet => self.is(q + 1, IDENTISH) && next != KwOf || matches!(next, LBrace | LBracket) || next == KwOf && self.k(q + 2) != RParen,
             KwUsing | KwAwait => self.is_using(q),
             Ident => self.is(q + 1, IDENTISH) && self.is_using(q),
             _ => false,
         };
         if declares {
-            let (node, e) = match self.k(q) {
-                KwVar => self.variables(q, q, VariableDeclarationKind::Var, outside),
-                KwLet => self.variables(q, q, VariableDeclarationKind::Let, outside),
-                KwConst => self.variables(q, q, VariableDeclarationKind::Const, outside),
-                _ => self.using_variables(q, outside),
+            let (v, e) = match self.k(q) {
+                KwVar => self.variables(q, q, VariableDeclarationKind::Var, outside, false),
+                KwLet => self.variables(q, q, VariableDeclarationKind::Let, outside, false),
+                KwConst => self.variables(q, q, VariableDeclarationKind::Const, outside, false),
+                _ => self.using_variables(q, outside, false),
             };
             q = e;
-            left = Val::new(tag!(ForStatementInit::VariableDeclaration), node);
-            if matches!(self.k(q), KwOf | KwIn) && !self.failed() && !self.is_one_binding(node, self.k(start) == KwVar && self.k(q) == KwIn) {
+            left = v.with_tag(tag!(ForStatementInit::VariableDeclaration));
+            if matches!(self.k(q), KwOf | KwIn) && !self.failed() && !self.is_one_binding(v.node(), self.k(start) == KwVar && self.k(q) == KwIn) {
                 return self.refuse(q);
             }
         } else if self.k(q) != Semi {
@@ -498,7 +566,7 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
                 }
                 self.target(left)
             };
-            let (right, e) = if k == KwOf { self.binary(q + 1, COMMA, fresh(ctx)) } else { self.expression(q + 1, fresh(ctx)) };
+            let (right, e) = if k == KwOf { self.binary(q + 1, fresh(ctx)) } else { self.expression(q + 1, fresh(ctx)) };
             let e = self.expect(e, RParen);
             let (body, e) = self.statement(e, body_of_loop(ctx));
             let node = self.node(if k == KwOf { 72 } else { 64 }, p, e, id(p, 2), NO_SCOPE);
@@ -533,6 +601,6 @@ impl<'a, const LEAVES: bool> Parser<'a, '_, LEAVES> {
     unsafe fn is_one_binding(&self, node: *const u8, annex_b: bool) -> bool {
         let (declarator, len) = items(node.add(16));
         let named = *declarator.add(16) == BOUND;
-        len == 1 && (*declarator.add(40) == NONE_EXPRESSION || annex_b && named) && *declarator.add(32).cast::<u64>() == 0
+        len == 1 && (*declarator.add(40) == NONE_EXPRESSION || annex_b && named)
     }
 }

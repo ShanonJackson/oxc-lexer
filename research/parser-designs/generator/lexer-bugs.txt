@@ -12,6 +12,16 @@ tsm class a{b<\nconst T extends c<d<e>>>(){}}
 #    Behind an import type
 tsm let a:import('b')<c<d>>
 tsm let a:import('b')<<c>()=>d>
+#    Behind a type with `!` or `?`, which only comments should have: the parser of TypeScript reads them everywhere
+tsm a<b<!c>>(d)
+tsm let a:b<c<d?>>
+#    Behind `asserts`, which the parser reads in every type, and behind a name with an escape
+tsm x<y<asserts b>>()
+tsm c<a<a\u{62}<b>>>(d)
+#    In what a class or an interface extends or implements, `<<` only
+tsm class a extends b<<c>()=>d>{}
+tsm class a implements b<<c>()=>d>{}
+tsm interface a extends b<<c>()=>d>{}
 #    A blank or a line break in front of `>=` or `>=>`
 tsm type x<a >=y
 tsm let x:a<b >=c
@@ -46,8 +56,15 @@ tsm let a:b<{[c<d<e>>f]:g}>
 tsxm let a:of<b>
 tsxm let a:typeof of<b>
 tsxm type a=yield<b>
+#    A type parameter whose name has an escape is taken for an element, too
+tsxm <a\u{62},>(c)=>d
 #    JSX: a comparison behind `--` in the default of an object pattern is taken for an element
 jsxs ({a=(a)--<b}=c)
+#    JSX: a comparison behind a class or function in parentheses behind `export default`, too
+jsxm export default(class{}<a)
+jsxm export default(function(){}<a)
+#    TSX: a function type with type parameters is taken for an element as the return type of an arrow function in a conditional
+tsxm a?(b):<c>()=>d=>e:f
 
 # 4. A division is taken for a regular expression: behind the `}` of a class or function
 jss for(;class a{}/1;)b
@@ -95,3 +112,10 @@ tsm let x:abstract\n/r/g
 #    `gt_run_split` (src/pipeline/coalesce/mod.rs) measures the run of `>` only inside of one window of 64 bytes. In front of a `(` that is no
 #    error but another program. Their time grows with the square of the depth (`Walk::step_word`, src/pipeline/disambiguate/context/walker.rs):
 #    262,000 levels, 0.8 MB, take 18 seconds. Only somebody who wants to slow you down writes that.
+#    `Frame::jsx_depth` (src/pipeline/disambiguate/context/jsx.rs, line 58), the number of `<` that are open inside of a tag, is a `u8` that is
+#    increased without a check. A damaged program has made a build with overflow checks panic there; I have not found a short one that does.
+
+# 7. Comments. `-->` at the start of a line begins one in scripts, but not if JSX is on.
+jsxs a\n--> b
+#    A block comment whose only line break is U+2028 or U+2029 has the kind `SingleLineBlock`, in `oxc_parser` it is `MultiLineBlock`
+#    (`has_nl_cr`, src/pipeline/carve/comments.rs).
